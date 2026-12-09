@@ -2,3 +2,4 @@
 =gnome-extra/gnome-software-50* ~amd64
 =media-gfx/loupe-49* ~amd64
 =media-gfx/loupe-50* ~amd64
+=media-libs/libdisplay-info-0.4* ~amd64

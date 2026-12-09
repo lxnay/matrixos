@@ -2,3 +2,4 @@
 =media-libs/mesa-26* ~amd64
 =dev-util/mesa_clc-26* ~amd64
 ~dev-util/sysprof-capture-49.0 ~amd64
+media-libs/venus-protocol ~amd64
