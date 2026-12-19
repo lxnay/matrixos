@@ -41,6 +41,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
   - **Cgroup v2 worker pools**: `cgroups.WorkerPool` enforces memory + CPU (`cpuset` or `cpu.max`) isolation for parallel seeders via `clone3(CLONE_INTO_CGROUP)` (`SysProcAttr`). Parent cgroup directories must be unique per pool instance within a process, and `Close()` must synchronize cleanly against concurrent `BoostWorker`/`UnboostWorker`/`SysProcAttr`.
 
 ### Safety, Testing & Dependency Injection Conventions
+- **Small, focused functions**: Keep functions short, single-purpose, and easy to scan (target ~15–40 lines). Break multi-step logic into small helpers and share common setup/lookup tables instead of writing long, monolithic functions or duplicating boilerplate.
 - **Rootfs safety**: Always guard destructive operations (`rm -rf`, mounts, chroot staging) with `filesystems.CheckDirIsRoot` or path validation so an empty/misconfigured path can never target `/`.
 - **Command execution**: Inject `runner.Func` / `runner.ChrootRunFunc` (defaulting to `runner.Run` / `runner.ChrootRun`) instead of hardcoding `exec.Command` directly in library packages, so unit tests can mock subprocesses without root or external binaries.
 - **Output writers**: Route library output through injected `io.Writer`s (`stdout`/`stderr`, synchronized for concurrent use) rather than writing directly to `os.Stdout`/`os.Stderr`, so parallel workers can buffer and prefix logs cleanly and commands can mirror output to log files.
@@ -78,7 +79,8 @@ Before declaring any change done or committing it, review your own diff line by 
    - **File permissions**: Replacing `os.Create` (`0666 &^ umask`) with `os.CreateTemp` silently changes permissions to `0600`. Always preserve or explicitly set file modes before atomic rename.
    - **Call-site assumptions**: Grep all callers of any modified helper before changing signatures, return semantics, error messages, or side effects.
    - **Edge cases**: Check nil receivers/options, empty slices/maps, zero/negative timeouts, `Parallelism <= 0`, idempotent `Close()`/`Disarm()`/`Cleanup()`, and LIFO `defer` ordering (e.g. flush writers before closing log files; cancel contexts before waiting on child processes).
-4. **Formatting & static checks**:
+4. **Function size, formatting & static checks**:
+   - Check that no newly added or modified function grew unnecessarily long or monolithic; decompose multi-phase blocks into small, single-purpose helpers.
    - Run `gofmt -l vector/` (must be empty on all modified files; keep formatting clean).
    - Run `go vet ./vector/...` (must report zero warnings, including `copylocks`).
 
