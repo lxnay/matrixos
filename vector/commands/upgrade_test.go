@@ -1200,3 +1200,255 @@ func TestUpgradeDeploymentRoot_UsesSerialNotIndex(t *testing.T) {
 		t.Errorf("deploymentRoot(ccc) = %q, want %q (must use Serial, not Index)", gotC, wantC)
 	}
 }
+
+func runUpgradeWithBootloaderConfig(t *testing.T, h *upgradeHarness, fx *bootloaderFixture, args ...string) (string, error) {
+	t.Helper()
+	cfg := &config.MockConfig{Items: map[string][]string{
+		"Imager.EfiRoot":                {fx.efiRoot},
+		"Imager.EfiCertificateFileName": {"secureboot.crt"},
+	}}
+	cmd, err := newTestUpgradeCommandWithConfig(h.mock, cfg, args)
+	if err != nil {
+		t.Fatalf("newTestUpgradeCommandWithConfig failed: %v", err)
+	}
+	return runCaptureCombined(func() error { return cmd.Run() })
+}
+
+func TestUpgradeWarnsWhenBootloaderOutdated(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+	tmpDir := t.TempDir()
+	newCommitDeployment(h, tmpDir)
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withGrubSrc: true,
+		withShimSrc: true,
+		espGrub:     true,
+		espMOK:      true,
+	})
+	existingGrub := filepath.Join(fx.grubDir, "GRUBX64.EFI")
+
+	output, err := runUpgradeWithBootloaderConfig(t, h, fx, "-y")
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	expected := []string{
+		"Upgrade successful!",
+		"Bootloader updates are available in the deployed commit (GRUB, shim):",
+		existingGrub,
+		filepath.Join(fx.grubDir, "mmx64.efi"),
+		filepath.Join(fx.grubDir, "shimx64.efi"),
+		"Run 'vector upgrade --update-bootloader' to update them.",
+	}
+	for _, s := range expected {
+		if !strings.Contains(output, s) {
+			t.Errorf("Missing expected output %q\nGot:\n%s", s, output)
+		}
+	}
+
+	// Read-only check must not modify the ESP.
+	got, err := os.ReadFile(existingGrub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old grub" {
+		t.Errorf("GRUBX64.EFI must stay untouched without --update-bootloader, got %q", got)
+	}
+}
+
+func TestUpgradeNoWarningWhenBootloaderUpToDate(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+	tmpDir := t.TempDir()
+	newCommitDeployment(h, tmpDir)
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withGrubSrc: true,
+		withShimSrc: true,
+		espGrub:     true,
+		espMOK:      true,
+	})
+	// Match all ESP files to the new deployment.
+	for name, content := range map[string]string{
+		"GRUBX64.EFI": "new grub",
+		"mmx64.efi":   "new mok",
+		"shimx64.efi": "new shim",
+	} {
+		if err := os.WriteFile(filepath.Join(fx.grubDir, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	output, err := runUpgradeWithBootloaderConfig(t, h, fx, "-y")
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if strings.Contains(output, "Bootloader updates are available") {
+		t.Errorf("Unexpected bootloader warning when ESP matches deployment:\n%s", output)
+	}
+}
+
+func TestUpgradeNoWarningWhenUpdateBootloaderPassed(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+	tmpDir := t.TempDir()
+	newCommitDeployment(h, tmpDir)
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withGrubSrc: true,
+		withShimSrc: true,
+		espGrub:     true,
+		espMOK:      true,
+	})
+
+	output, err := runBootloaderUpgrade(t, h, fx)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if strings.Contains(output, "Bootloader updates are available") {
+		t.Errorf("Warning must not be printed when --update-bootloader was passed:\n%s", output)
+	}
+}
+
+func TestUpgradeWarnsWhenAlreadyUpToDateAndBootloaderOutdated(t *testing.T) {
+	h := setupUpgradeHarness(t, mockNewSHA, mockNewSHA)
+	defer h.cleanup()
+	tmpDir := t.TempDir()
+	h.mock.Deployments[0].Checksum = mockNewSHA
+	h.mock.Root_ = tmpDir
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withGrubSrc: true,
+		withShimSrc: true,
+		espGrub:     true,
+		espMOK:      true,
+	})
+	// Different file size exercises the size fast-path in filesIdentical.
+	if err := os.WriteFile(filepath.Join(fx.grubDir, "GRUBX64.EFI"), []byte("older-grub-longer"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain upgrade when already up to date warns about stale ESP binaries.
+	output, err := runUpgradeWithBootloaderConfig(t, h, fx)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !strings.Contains(output, "System is already up to date.") {
+		t.Errorf("Expected up-to-date message, got:\n%s", output)
+	}
+	if !strings.Contains(output, "Bootloader updates are available in the deployed commit (GRUB, shim):") {
+		t.Errorf("Expected bootloader warning when ESP is stale, got:\n%s", output)
+	}
+
+	// Applying --update-bootloader clears the warning on subsequent runs.
+	if _, err := runUpgradeWithBootloaderConfig(t, h, fx, "--update-bootloader"); err != nil {
+		t.Fatalf("Run --update-bootloader failed: %v", err)
+	}
+	output2, err := runUpgradeWithBootloaderConfig(t, h, fx)
+	if err != nil {
+		t.Fatalf("Second plain Run failed: %v", err)
+	}
+	if strings.Contains(output2, "Bootloader updates are available") {
+		t.Errorf("Warning must clear after --update-bootloader, got:\n%s", output2)
+	}
+}
+
+func TestUpgradeWarnsSystemdBootOutdated(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+	tmpDir := t.TempDir()
+	newCommitDeployment(h, tmpDir)
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withSystemdSrc: true,
+		espSystemd:     true,
+	})
+
+	output, err := runUpgradeWithBootloaderConfig(t, h, fx, "-y")
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !strings.Contains(output, "Bootloader updates are available in the deployed commit (systemd-boot):") {
+		t.Errorf("Expected systemd-boot warning, got:\n%s", output)
+	}
+	if !strings.Contains(output, filepath.Join(fx.sdDir, "systemd-bootx64.efi")) {
+		t.Errorf("Expected systemd-bootx64.efi in warning, got:\n%s", output)
+	}
+}
+
+func TestUpgradeWarningSkipsUnverifiedBinaries(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+	useFailingSbverify(t)
+	tmpDir := t.TempDir()
+	newCommitDeployment(h, tmpDir)
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withGrubSrc: true,
+		withShimSrc: true,
+		espGrub:     true,
+		espMOK:      true,
+	})
+
+	output, err := runUpgradeWithBootloaderConfig(t, h, fx, "-y")
+	if err != nil {
+		t.Fatalf("Upgrade without --update-bootloader must not fail on sbverify mismatch: %v", err)
+	}
+	if strings.Contains(output, "Bootloader updates are available") {
+		t.Errorf("Unverified binaries (e.g. other OS on shared ESP) must not trigger warning:\n%s", output)
+	}
+}
+
+func TestUpgradeWarningDualBootSkipsShim(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+	tmpDir := t.TempDir()
+	newCommitDeployment(h, tmpDir)
+
+	fx := buildBootloaderFixture(t, tmpDir, bootloaderFixtureOpts{
+		withGrubSrc:    true,
+		withSystemdSrc: true,
+		withShimSrc:    true,
+		espGrub:        true,
+		espSystemd:     true,
+		espMOK:         true,
+	})
+	// GRUB and systemd-boot already match; only shim differs.
+	if err := os.WriteFile(filepath.Join(fx.grubDir, "GRUBX64.EFI"), []byte("new grub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fx.sdDir, "systemd-bootx64.efi"), []byte("new sd-boot"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := runUpgradeWithBootloaderConfig(t, h, fx, "-y")
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if strings.Contains(output, "Bootloader updates are available") {
+		t.Errorf("Dual-boot ESP skips shim refresh, so stale shim must not warn:\n%s", output)
+	}
+}
+
+func TestUpgradeWarningBestEffortOnMissingEfiOrCert(t *testing.T) {
+	h := setupUpgradeHarness(t, mockCurrentSHA, mockNewSHA)
+	defer h.cleanup()
+
+	cfg := &config.MockConfig{Items: map[string][]string{
+		"Imager.EfiRoot":                {filepath.Join(t.TempDir(), "nonexistent")},
+		"Imager.EfiCertificateFileName": {"secureboot.crt"},
+	}}
+	cmd, err := newTestUpgradeCommandWithConfig(h.mock, cfg, []string{"-y"})
+	if err != nil {
+		t.Fatalf("newTestUpgradeCommandWithConfig failed: %v", err)
+	}
+
+	output, err := runCaptureCombined(func() error { return cmd.Run() })
+	if err != nil {
+		t.Fatalf("Upgrade must succeed even if EfiRoot is missing: %v", err)
+	}
+	if strings.Contains(output, "Bootloader updates are available") {
+		t.Errorf("Expected no bootloader warning when EfiRoot is missing:\n%s", output)
+	}
+}
