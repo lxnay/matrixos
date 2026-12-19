@@ -2,5 +2,6 @@ sys-kernel/gentoo-kernel
 sys-kernel/gentoo-kernel-bin
 virtual/dist-kernel::gentoo
 
-# Prefer matrixos grub over gentoo
+# Prefer matrixos grub and shim over gentoo
 sys-boot/grub::gentoo
+sys-boot/shim::gentoo
