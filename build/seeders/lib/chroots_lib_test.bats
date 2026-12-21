@@ -240,11 +240,39 @@ exit 0' > "${STUB_BIN}/env-update"
     [ "$status" -eq 1 ]
 }
 
-# --- default_build_everything error paths ---
+# --- default_build_everything ---
 
 @test "default_build_everything fails with empty seeder name" {
     run chroots_lib.default_build_everything ""
     [ "$status" -eq 1 ]
+}
+
+@test "default_build_everything passes --with-bdeps=y and packages from packages.conf" {
+    mkdir -p "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome"
+    cat > "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome/packages.conf" << 'EOF'
+# comment line
+
+media-libs/mesa
+media-video/pipewire
+EOF
+
+    cat > "${STUB_BIN}/emerge" << 'EOF'
+#!/bin/bash
+echo "EMERGE_CALLED: $*"
+EOF
+    chmod +x "${STUB_BIN}/emerge"
+
+    cat > "${STUB_BIN}/env-update" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+    chmod +x "${STUB_BIN}/env-update"
+
+    run chroots_lib.default_build_everything "20-gnome"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"EMERGE_CALLED:"* ]]
+    [[ "$output" == *"--update --newuse --deep --with-bdeps=y -v"* ]]
+    [[ "$output" == *"media-libs/mesa media-video/pipewire"* ]]
 }
 
 # --- rebuild_before_portage_counter error path ---

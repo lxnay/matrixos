@@ -239,7 +239,10 @@ chroots_lib.default_build_everything() {
     for p in "${packages[@]}"; do
         echo ">> ${p}"
     done
-    chroots_lib.generic_build --update --newuse --deep -v "${packages[@]}"
+    # Include BDEPENDs even when emerging cached binpkgs so -full branches
+    # remain deterministic and ready for local source builds (PostCleanShrink
+    # still strips build deps for non-full branches via --depclean --with-bdeps=n).
+    chroots_lib.generic_build --update --newuse --deep --with-bdeps=y -v "${packages[@]}"
 }
 
 chroots_lib.default_clean_temporary_artifacts() {
