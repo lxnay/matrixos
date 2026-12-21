@@ -26,30 +26,67 @@ _is_cosmic() {
     _is_seed "cosmic"
 }
 
+_journalctl_boot() {
+    # Pass -m (--merge) with an explicit _BOOT_ID filter instead of -b:
+    # test.setupOS runs systemd-firstboot --reset which removes /etc/machine-id
+    # (breaking plain `journalctl -b`), and journalctl rejects combining -m with -b.
+    local boot_id=""
+    if [ -r /proc/sys/kernel/random/boot_id ]; then
+        boot_id=$(tr -d '-' < /proc/sys/kernel/random/boot_id || true)
+    fi
+    if [ -n "${boot_id}" ]; then
+        journalctl -m --no-pager "${@}" "_BOOT_ID=${boot_id}" 2>&1 || true
+    else
+        journalctl -m --no-pager "${@}" 2>&1 || true
+    fi
+}
+
+_dump_failed_units() {
+    echo "Systemd manager state:"
+    systemctl status --no-pager 2>&1 | head -n 10 || true
+
+    echo "Failed systemd units:"
+    systemctl list-units --all --state=failed --no-pager --plain --full 2>&1 || true
+
+    local unit
+    local units=()
+    while read -r unit _; do
+        if [[ -n "${unit}" ]]; then
+            units+=("${unit}")
+        fi
+    done < <(systemctl list-units --all --state=failed --no-legend --no-pager --plain --full 2>/dev/null)
+
+    if [ "${#units[@]}" -gt 0 ]; then
+        for unit in "${units[@]}"; do
+            echo "Status for failed unit ${unit}:"
+            systemctl status --no-pager --full -- "${unit}" 2>&1 || true
+            echo "Journal for failed unit ${unit}:"
+            _journalctl_boot -n 100 --unit="${unit}"
+        done
+    else
+        echo "No currently failed units; dumping boot error/warning journal entries:"
+        _journalctl_boot -p warning..emerg -n 100
+    fi
+}
+
 _dump_logs() {
     echo "Collecting systemctl status for debugging:"
-    systemctl status --no-pager &> /tmp/systemctl_status.log
-    cat /tmp/systemctl_status.log
+    systemctl status --no-pager 2>&1 || true
 
     echo "Listing failed units:"
-    systemctl --failed &> /tmp/systemctl_failed.log
-    cat /tmp/systemctl_failed.log
+    systemctl list-units --all --state=failed --no-pager --plain --full 2>&1 || true
 
     echo "Journalctl -xb output:"
-    journalctl -xb &> /tmp/journalctl.log
-    cat /tmp/journalctl.log
+    _journalctl_boot -x
 
     echo "blkid output:"
-    blkid &> /tmp/blkid.log
-    cat /tmp/blkid.log
+    blkid 2>&1 || true
 
     echo "mount output:"
-    mount &> /tmp/mount.log
-    cat /tmp/mount.log
+    mount 2>&1 || true
 
     echo "/proc/self/mountinfo output:"
-    cat /proc/self/mountinfo &> /tmp/mountinfo.log
-    cat /tmp/mountinfo.log
+    cat /proc/self/mountinfo 2>&1 || true
 }
 
 test.start_sshd() {
@@ -123,13 +160,14 @@ test.portage() {
 
 test.wait_boot_complete() {
     echo "Waiting for boot to complete..."
-    systemctl is-system-running --wait || {
-        local status
-        status=$(systemctl is-system-running || echo "unknown")
+    local status
+    if ! status=$(systemctl is-system-running --wait); then
+        status="${status:-unknown}"
         echo "System did not reach 'running' state, current state: ${status}"
+        _dump_failed_units || true
         return 1
-    }
-    echo "Boot complete, system is running."
+    fi
+    echo "Boot complete, system is ${status}."
 }
 
 test.systemctl_status() {
@@ -256,4 +294,6 @@ main() {
     return "${exit_st}"
 }
 
-main "${@}"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "${@}"
+fi

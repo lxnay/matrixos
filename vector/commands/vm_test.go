@@ -3,6 +3,7 @@ package commands
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -626,5 +627,224 @@ func TestBudgetRemainingBudgetWinsOverCap(t *testing.T) {
 	}
 	if got <= 0 {
 		t.Errorf("expected positive result, got %v", got)
+	}
+}
+
+// --- matchTestResult & ExpectTestResult ---
+
+func TestMatchTestResult(t *testing.T) {
+	tests := []struct {
+		name     string
+		buf      string
+		eof      bool
+		wantCode int
+		wantEnd  int
+		wantOK   bool
+	}{
+		{
+			name:     "start of buffer with CRLF",
+			buf:      "TEST_RESULT:0\r\n",
+			wantCode: 0,
+			wantEnd:  15,
+			wantOK:   true,
+		},
+		{
+			name:     "after newline with LF",
+			buf:      "logs\nTEST_RESULT:42\ntrailing",
+			wantCode: 42,
+			wantEnd:  20,
+			wantOK:   true,
+		},
+		{
+			name:     "CR-only terminator",
+			buf:      "logs\rTEST_RESULT:7\rnext",
+			wantCode: 7,
+			wantEnd:  19,
+			wantOK:   true,
+		},
+		{
+			name:     "ignores echoed printf command and matches real line",
+			buf:      "root@matrixos # printf '\\nTEST_RESULT:%d\\n' \"${?}\"\r\n\r\nTEST_RESULT:0\r\n",
+			wantCode: 0,
+			wantEnd:  69,
+			wantOK:   true,
+		},
+		{
+			name:   "rejects mid-line spoof",
+			buf:    "Dec 21 proc[1]: TEST_RESULT:0\r\n",
+			wantOK: false,
+		},
+		{
+			name:   "rejects trailing non-digits",
+			buf:    "TEST_RESULT:0foo\n",
+			wantOK: false,
+		},
+		{
+			name:     "skips overflowing integer and finds subsequent valid result",
+			buf:      "TEST_RESULT:99999999999999999999999\nTEST_RESULT:0\n",
+			wantCode: 0,
+			wantEnd:  50,
+			wantOK:   true,
+		},
+		{
+			name:   "waits on incomplete line before EOF",
+			buf:    "TEST_RESULT:1",
+			eof:    false,
+			wantOK: false,
+		},
+		{
+			name:     "accepts trailing result at clean EOF without newline",
+			buf:      "TEST_RESULT:2",
+			eof:      true,
+			wantCode: 2,
+			wantEnd:  13,
+			wantOK:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, end, ok := matchTestResult(tc.buf, tc.eof)
+			if ok != tc.wantOK || code != tc.wantCode || end != tc.wantEnd {
+				t.Errorf("matchTestResult(%q, %v) = (%d, %d, %v), want (%d, %d, %v)",
+					tc.buf, tc.eof, code, end, ok, tc.wantCode, tc.wantEnd, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestExpectTestResultSuccessIgnoresEchoedCommand(t *testing.T) {
+	vm, fakeStdout, fakeStdin := newTestVMDriver()
+	defer fakeStdin.Close()
+
+	go func() {
+		_, _ = fakeStdout.Write([]byte("root@matrixos /tmp/tests # printf '\\nTEST_RESULT:%d\\n' \"${?}\"\r\n"))
+		_, _ = fakeStdout.Write([]byte("\r\nTEST_RESULT:0\r\ntrailing"))
+		fakeStdout.Close()
+	}()
+
+	code, err := vm.ExpectTestResult(2 * time.Second)
+	if err != nil {
+		t.Fatalf("ExpectTestResult failed: %v", err)
+	}
+	if code != 0 {
+		t.Errorf("expected exit code 0, got %d", code)
+	}
+	if err := vm.Expect("trailing", 2*time.Second); err != nil {
+		t.Errorf("expected remaining buffer to preserve trailing bytes: %v", err)
+	}
+}
+
+func TestExpectTestResultNonZeroFailsFast(t *testing.T) {
+	vm, fakeStdout, fakeStdin := newTestVMDriver()
+	done := make(chan struct{})
+	defer func() {
+		close(done)
+		fakeStdout.Close()
+		fakeStdin.Close()
+		<-vm.pumpDone
+	}()
+
+	go func() {
+		_, _ = fakeStdout.Write([]byte("root@matrixos /tmp/tests # printf '\\nTEST_RESULT:%d\\n' \"${?}\"\r\n"))
+		_, _ = fakeStdout.Write([]byte("\r\nTEST_RESULT:1\r\n"))
+		<-done
+	}()
+
+	start := time.Now()
+	code, err := vm.ExpectTestResult(3 * time.Second)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ExpectTestResult returned unexpected error: %v", err)
+	}
+	if code != 1 {
+		t.Errorf("expected exit code 1, got %d", code)
+	}
+	if elapsed > time.Second {
+		t.Errorf("ExpectTestResult did not fail fast: took %v", elapsed)
+	}
+}
+
+func TestExpectTestResultMultiDigitAcrossChunks(t *testing.T) {
+	vm, fakeStdout, fakeStdin := newTestVMDriver()
+	defer fakeStdin.Close()
+
+	go func() {
+		_, _ = fakeStdout.Write([]byte("\nTEST_RESULT:1"))
+		_, _ = fakeStdout.Write([]byte("27\n"))
+		fakeStdout.Close()
+	}()
+
+	code, err := vm.ExpectTestResult(2 * time.Second)
+	if err != nil {
+		t.Fatalf("ExpectTestResult failed: %v", err)
+	}
+	if code != 127 {
+		t.Errorf("expected exit code 127, got %d", code)
+	}
+}
+
+func TestExpectTestResultAtEOFWithoutNewline(t *testing.T) {
+	vm, fakeStdout, fakeStdin := newTestVMDriver()
+	defer fakeStdin.Close()
+
+	go func() {
+		_, _ = fakeStdout.Write([]byte("TEST_RESULT:2"))
+		fakeStdout.Close()
+	}()
+
+	code, err := vm.ExpectTestResult(2 * time.Second)
+	if err != nil {
+		t.Fatalf("ExpectTestResult failed: %v", err)
+	}
+	if code != 2 {
+		t.Errorf("expected exit code 2, got %d", code)
+	}
+}
+
+func TestExpectTestResultTimeout(t *testing.T) {
+	vm, fakeStdout, fakeStdin := newTestVMDriver()
+	done := make(chan struct{})
+	defer func() {
+		close(done)
+		fakeStdout.Close()
+		fakeStdin.Close()
+		<-vm.pumpDone
+	}()
+
+	go func() {
+		_, _ = fakeStdout.Write([]byte("printf '\\nTEST_RESULT:%d\\n' \"${?}\"\r\nstill running...\r\n"))
+		<-done
+	}()
+
+	code, err := vm.ExpectTestResult(150 * time.Millisecond)
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+	if code != -1 {
+		t.Errorf("expected code -1 on timeout, got %d", code)
+	}
+	if !strings.Contains(err.Error(), "timeout waiting for pattern") {
+		t.Errorf("expected timeout error, got: %v", err)
+	}
+}
+
+func TestExpectTestResultReadErrorDoesNotAcceptTruncatedCode(t *testing.T) {
+	vm, fakeStdout, fakeStdin := newTestVMDriver()
+	defer fakeStdin.Close()
+	pw := fakeStdout.(*io.PipeWriter)
+	readErr := errors.New("simulated serial read error")
+
+	go func() {
+		_, _ = pw.Write([]byte("TEST_RESULT:1"))
+		_ = pw.CloseWithError(readErr)
+	}()
+
+	code, err := vm.ExpectTestResult(2 * time.Second)
+	if !errors.Is(err, readErr) {
+		t.Fatalf("expected read error %v, got code=%d err=%v", readErr, code, err)
+	}
+	if code != -1 {
+		t.Errorf("expected code -1 on read error, got %d", code)
 	}
 }
