@@ -6,10 +6,10 @@ This document defines the engineering, architecture, and verification standards 
 
 matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. The build pipeline runs in three stages: **Seeder -> Releaser -> Imager**, orchestrated by the Go CLI in `vector/`.
 
-- `vector/` — Go CLI (`vector/main.go`, `vector/commands/`, `vector/lib/`). User-facing commands (`upgrade`, `flash`, `setupOS`, `readwrite`, `jailbreak`, `branch`, `kargs`, `cfg`) and build/dev commands (`build seeds|release|releases|image|images|all`, `dev enter|janitor|check|vm`).
+- `vector/` — Go CLI (`vector/main.go`, `vector/commands/`, `vector/lib/`) and VM smoke-test suite (`vector/tests/`). User-facing commands (`upgrade`, `flash`, `setupOS`, `readwrite`, `jailbreak`, `branch`, `kargs`, `cfg`) and build/dev commands (`build seeds|release|releases|image|images|all`, `dev enter|janitor|check|vm`). Note that `vector dev vm` packs `vector/tests/vm-suite/` wholesale into the `TESTDATA` ext4 image (`mkfs.ext4 -d`), so host-side BATS tests must live in `vector/tests/`, not `vector/tests/vm-suite/`.
 - `build/` — Seeder layer definitions (`build/seeders/00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`), shared shell libraries (`build/seeders/lib/{preppers_lib.sh,chroots_lib.sh}`), and the unshare/chroot PID-1 entrypoint (`build/init/init.sh`).
 - `release/` — Releaser hooks (`release/hooks/`) and service configs (`release/services/`), following the `OSNAME/ARCH/SEEDER_NAME.{sh,conf}` convention.
-- `image/` — Imager hooks (`image/hooks/`) for partitioning, bootloaders, and image creation, plus VM test definitions.
+- `image/` — Bootloader configs (`image/boot/`), imager hooks (`image/hooks/`) for partitioning, bootloaders, and image creation, and image test runners (`image/tests/`).
 - `conf/` — INI configuration files: `conf/matrixos.conf` (build/base config) and `conf/client.conf` (deployed-system overlay with `ParentConfig=matrixos.conf`), plus `*.conf.d/*.conf` drop-in overrides. Toolkit root discovery walks up from CWD looking for the `.matrixos` marker file (falling back to `/etc/matrixos/conf` when `config.SystemSearchPathEnabled` is true).
 - `dev/` — Developer wrapper scripts (`dev/build.sh`, `dev/test.sh`, `dev/cdn_pusher.example.sh`) and their BATS tests.
 - `pubkeys/` — Public GPG and SecureBoot keys.
@@ -37,7 +37,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
   - **OSTree repository mutations**: Concurrent `ostree` repo operations (`InitRepo`, `MaybeInitializeRemote`, `Commit`, `Prune`, `GenerateStaticDelta`, `UpdateSummary`) targeting the same `repoDir` must be serialized per canonical repo path via `ostree.LockRepo` to avoid lock contention, TOCTOU races, and summary corruption.
   - **Host-side LUKS device-mapper names**: In `ParallelImage`, each worker must receive a unique host-side `Imager.EncryptedRootFsName` so concurrent `cryptsetup open` / `Cleanup` calls never collide on `/dev/mapper/<name>`. Note that guest kernel boot args use `rd.luks.uuid=<UUID>` (`imager/bootloader.go`), not the host mapper name.
   - **Loop devices**: `filesystems.Loop.Attach()` serializes `LOOP_CTL_GET_FREE` -> `LOOP_SET_FD` with `attachMu` and retries on cross-process `EBUSY`. Always read device paths through synchronized accessors rather than racing on struct fields.
-  - **Signal handling**: `commands.SignalGuard` coordinates nested guards via a process-wide LIFO stack (`signalMu` / `signalStack`) so inner guards (e.g. `all` calling `seeds`/`releases`/`images`) never clobber outer signal handlers or leak cleanups. Preserve `Disarm()` no-op semantics on unarmed guards.
+  - **Signal handling**: `commands.SignalGuard` coordinates nested guards via a process-wide LIFO stack (`activeGuards`, serialized with per-guard `cleanupMu`) so inner guards (e.g. `all` calling `seeds`/`releases`/`images`) never clobber outer signal handlers or leak cleanups. Preserve `Disarm()` no-op semantics on unarmed guards.
   - **Cgroup v2 worker pools**: `cgroups.WorkerPool` enforces memory + CPU (`cpuset` or `cpu.max`) isolation for parallel seeders via `clone3(CLONE_INTO_CGROUP)` (`SysProcAttr`). Parent cgroup directories must be unique per pool instance within a process, and `Close()` must synchronize cleanly against concurrent `BoostWorker`/`UnboostWorker`/`SysProcAttr`.
 
 ### Safety, Testing & Dependency Injection Conventions
@@ -47,11 +47,16 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 - **Output writers**: Route library output through injected `io.Writer`s (`stdout`/`stderr`, synchronized for concurrent use) rather than writing directly to `os.Stdout`/`os.Stderr`, so parallel workers can buffer and prefix logs cleanly and commands can mirror output to log files.
 - **Interface conformance**: Keep compile-time interface assertions (`var _ IFoo = (*Foo)(nil)` and mock checks) on library implementations and mocks.
 - **Lifecycle cleanups in commands**: Unit tests may invoke internal command methods (e.g. `EnterCommand.run()`) directly without going through `RunWithGuard`; verify test call paths before removing local `defer Cleanup()` calls.
+- **Upgrade ESP rollback safety**: Keep `--update-bootloader` opt-in in `vector upgrade`; normal upgrades may warn on outdated ESP bootloader binaries but must not silently mutate the ESP.
 
-## 4. Shell & BATS Conventions
+## 4. Shell, Systemd & BATS Conventions
 
-- All bash scripts (`build/`, `release/`, `image/`, `dev/`) must use `set -eu` and quote variable expansions (`"${var}"`).
-- `build/init/init.sh` runs as PID 1 inside `unshare` namespaces and bind-mounts host caches (`SEEDER_DISTFILES_DIR`, `SEEDER_BINPKGS_DIR`, `SEEDER_PRIVATE_GIT_REPO_PATH`, `IMAGER_EFI_MOUNT`, `IMAGER_BOOT_MOUNT`) with `--make-private` before `exec`ing into the target chroot script. Keep its env var contract in sync with `vector/lib/runner/` and `vector/lib/{seeder,releaser,imager}/`.
+- All bash scripts (`build/`, `release/`, `image/`, `vector/tests/`, `dev/`) must use `set -eu` and quote variable expansions (`"${var}"`).
+  - Prefer `if [[ cond ]]; then ...; fi` over `[[ cond ]] && ...` (which exits `1` when false under `set -e`).
+  - Always terminate options with `--` (or `--unit="${unit}"`) before dynamic unit/file arguments to `systemctl`/`journalctl` — real systemd units such as `-.mount` begin with `-`.
+  - Never write predictable `/tmp/*.log` filenames as `root`; stream directly to stdout or use `mktemp`.
+- **Systemd service ordering**: `power-profiles-daemon.service` orders itself `After=multi-user.target`. Any service installed under `multi-user.target.wants` that declares `After=power-profiles-daemon.service` must also set `After=multi-user.target`, otherwise systemd breaks the ordering cycle by deleting the job and can report `State: degraded` even with `Failed: 0 units`.
+- `build/init/init.sh` runs as PID 1 inside `unshare` namespaces and bind-mounts host caches (`SEEDER_DISTFILES_DIR`, `SEEDER_BINPKGS_DIR`, `SEEDER_PRIVATE_GIT_REPO_PATH`, `IMAGER_EFI_MOUNT`, `IMAGER_BOOT_MOUNT`, `IMAGER_EFI_ROOT`, `IMAGER_BOOT_ROOT`) with `--make-private` before `exec`ing into the target chroot script. Keep its env var contract in sync with `vector/lib/runner/` and `vector/lib/{seeder,releaser,imager}/`.
 - Shell tests use BATS (`*_test.bats` under `build/`, `vector/`, and `dev/`) and are discovered and executed by `./dev/test.sh`.
 
 ## 5. Never Rely on the User to Catch Your Bugs
@@ -59,6 +64,8 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 Do not treat the user as a second-pass reviewer for correctness, deadlocks, or missing edge cases. Perform a full adversarial self-audit of your own diff **before** reporting completion.
 
 If an audit or task identifies multiple issues in scope, fix all of them (or explicitly confirm scope before stopping) rather than silently omitting harder fixes.
+
+Before claiming any repo/file state or recommending remaining follow-up actions at wrap-up, verify every referenced path (including sibling repos like `matrixos-overlay` or `zenpower`) directly on disk rather than inferring from earlier turns.
 
 ## 6. Reproduce-First Rule for Bugs and Race Conditions
 
@@ -104,7 +111,7 @@ go test -race -count=3 ./vector/<pkg>
 
 **Known host-environment test caveats:**
 - Root-only tests (such as loop/mount integration tests) skip automatically when `os.Getuid() != 0`.
-- `TestAddRemoteToRootfs` in `vector/lib/ostree/repo_test.go` checks for `"/sysroot"` on the host filesystem and fails on non-matrixOS hosts where `/sysroot` does not exist.
+- `TestAddRemoteToRootfs` in `vector/lib/ostree/repo_test.go` checks for `"/sysroot"` on the host filesystem and fails on non-matrixOS hosts where `/sysroot` does not exist. Because `./dev/test.sh` uses `set -eu` and runs `go test ./...` before BATS, it aborts before running BATS on those hosts — run BATS directly (`find build vector dev -name '*_test.bats' -print0 | sort -z | xargs -0 bats`) to verify shell tests.
 - Report exact test outcomes transparently, including any pre-existing host-environment failures (never hide or gloss over failures).
 
 ## 9. Git & Commit Hygiene
