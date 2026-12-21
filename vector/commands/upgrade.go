@@ -1,11 +1,12 @@
 package commands
 
 import (
+	"crypto/sha256"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -24,14 +25,31 @@ var (
 	// Its presence in an EFI directory is our signal that shim is actually
 	// deployed there (and therefore that the directory's BOOTX64.EFI is the
 	// shim binary, not e.g. systemd-boot's fallback).
-	shimMOKManager = "mmx64.efi"
-	bootloaders    = []string{
-		grubEfiBinary,
-		systemdBootEfiBinary,
+	shimMOKManager  = "mmx64.efi"
+	shimShareRelDir = "/usr/share/shim"
+	bootloaderSpecs = map[string]bootloaderSpec{
+		grubEfiBinary:        {label: "GRUB", relSrc: "/usr/lib/grub/grub-x86_64.efi.signed"},
+		systemdBootEfiBinary: {label: "systemd-boot", relSrc: "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed"},
 	}
 	// pagerBinary is the pager command to use for long output.
 	pagerBinary = "less"
 )
+
+type bootloaderSpec struct {
+	label  string
+	relSrc string
+}
+
+type efiContext struct {
+	efiRoot    string
+	sbCertPath string
+	newRoot    string
+}
+
+type efiHit struct {
+	path string
+	name string
+}
 
 // UpgradeCommand is a command for upgrading the system
 type UpgradeCommand struct {
@@ -140,7 +158,11 @@ func (c *UpgradeCommand) Run() error {
 		c.Printf("\n%s%sSystem is already up to date.%s\n",
 			c.cGreen, c.iconCheck, c.cReset)
 		if !c.force {
-			return updateBootloader()
+			if c.updBootloader {
+				return updateBootloader()
+			}
+			c.warnIfBootloaderOutdated(newCommit)
+			return nil
 		}
 		c.Printf("\n%s%sForcing update despite no changes...%s\n",
 			c.cYellow, c.iconWarn, c.cReset)
@@ -188,6 +210,10 @@ func (c *UpgradeCommand) Run() error {
 
 	c.Printf("\n%s%sUpgrade successful!%s\n", c.cGreen, c.iconCheck, c.cReset)
 
+	if !c.updBootloader {
+		c.warnIfBootloaderOutdated(newCommit)
+	}
+
 	c.Printf("%s%sPlease reboot at your earliest convenience.%s\n",
 		c.cYellow, c.iconWarn, c.cReset)
 	return nil
@@ -229,59 +255,53 @@ func (c *UpgradeCommand) updateBootloader(commit string) error {
 	return nil
 }
 
-// updateEfiBinaries discovers and refreshes every supported bootloader binary
-// already deployed under Imager.EfiRoot. GRUBX64.EFI and systemd-bootx64.efi
-// are each replaced from their canonical location inside the new ostree
-// deployment. Shim binaries are refreshed independently and only on EFI dirs
-// where shim is actually deployed (signalled by the presence of mmx64.efi).
-func (c *UpgradeCommand) updateEfiBinaries(commit string) error {
+// resolveEfiContext validates Imager.EfiRoot, the SecureBoot certificate, and
+// the target deployment rootfs for commit.
+func (c *UpgradeCommand) resolveEfiContext(commit string) (efiContext, error) {
+	if c.cfg == nil {
+		return efiContext{}, fmt.Errorf("config is not initialized")
+	}
 	efiRoot, err := c.cfg.GetItem("Imager.EfiRoot")
 	if err != nil {
-		return fmt.Errorf("failed to get EfiRoot from config: %w", err)
+		return efiContext{}, fmt.Errorf("failed to get EfiRoot from config: %w", err)
 	}
 	if efiRoot == "" {
-		return fmt.Errorf("Imager.EfiRoot is not configured in matrixos.conf")
+		return efiContext{}, fmt.Errorf("Imager.EfiRoot is not configured in matrixos.conf")
 	}
-	efiStat, err := os.Stat(efiRoot)
-	if err != nil {
-		return fmt.Errorf("failed to stat Imager.EfiRoot path: %w", err)
-	}
-	if !efiStat.IsDir() {
-		return fmt.Errorf("Imager.EfiRoot path is not a directory: %s", efiRoot)
+	if st, err := os.Stat(efiRoot); err != nil {
+		return efiContext{}, fmt.Errorf("failed to stat Imager.EfiRoot path: %w", err)
+	} else if !st.IsDir() {
+		return efiContext{}, fmt.Errorf("Imager.EfiRoot path is not a directory: %s", efiRoot)
 	}
 
-	sbCertFileName, err := c.cfg.GetItem("Imager.EfiCertificateFileName")
+	certName, err := c.cfg.GetItem("Imager.EfiCertificateFileName")
 	if err != nil {
-		return fmt.Errorf("failed to get EfiCertificateFileName from config: %w", err)
+		return efiContext{}, fmt.Errorf("failed to get EfiCertificateFileName from config: %w", err)
 	}
-	if sbCertFileName == "" {
-		return fmt.Errorf("Imager.EfiCertificateFileName is not configured in matrixos.conf")
+	if certName == "" {
+		return efiContext{}, fmt.Errorf("Imager.EfiCertificateFileName is not configured in matrixos.conf")
 	}
-
-	sbCertPath := filepath.Join(efiRoot, sbCertFileName)
-	if _, err := os.Stat(sbCertPath); os.IsNotExist(err) {
-		return fmt.Errorf("certificate file not found at: %s", sbCertPath)
-	} else if err != nil {
-		return fmt.Errorf("failed to stat SecureBoot certificate file: %w", err)
+	certPath := filepath.Join(efiRoot, certName)
+	if _, err := os.Stat(certPath); err != nil {
+		return efiContext{}, fmt.Errorf("certificate file unavailable at %s: %w", certPath, err)
 	}
 
 	newRoot, err := c.deploymentRoot(commit)
 	if err != nil {
-		return err
+		return efiContext{}, err
 	}
+	return efiContext{efiRoot: efiRoot, sbCertPath: certPath, newRoot: newRoot}, nil
+}
 
-	type efiHit struct{ dir, name string }
+// collectBootloaders finds and sbverify-checks deployed GRUB/systemd-boot EFI
+// binaries under efiRoot.
+func (c *UpgradeCommand) collectBootloaders(efiRoot, sbCertPath string) ([]efiHit, error) {
 	var hits []efiHit
-	err = filepath.WalkDir(efiRoot, func(
-		path string, d os.DirEntry, err error,
-	) error {
-		if err != nil {
+	err := filepath.WalkDir(efiRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
 			return err
 		}
-		if d.IsDir() {
-			return nil
-		}
-		if !slices.Contains(bootloaders, d.Name()) {
+		if _, ok := bootloaderSpecs[d.Name()]; !ok {
 			return nil
 		}
 		c.Printf("   Found EFI file: %s%s%s\n", c.cBlue, path, c.cReset)
@@ -289,52 +309,49 @@ func (c *UpgradeCommand) updateEfiBinaries(commit string) error {
 		cmd := execCommand("sbverify", "--cert", sbCertPath, path)
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
-			c.PrintErrf(
-				"   %s%sError verifying EFI file %s: %v%s\n",
+			c.PrintErrf("   %s%sError verifying EFI file %s: %v%s\n",
 				c.cRed, c.iconError, path, err, c.cReset)
 			return fmt.Errorf("sbverify failed for %s: %w", path, err)
 		}
-		c.Printf("   %sVerified EFI file: %s%s%s\n",
-			c.iconCheck, c.cGreen, path, c.cReset)
-		hits = append(hits, efiHit{dir: filepath.Dir(path), name: d.Name()})
+		c.Printf("   %sVerified EFI file: %s%s%s\n", c.iconCheck, c.cGreen, path, c.cReset)
+		hits = append(hits, efiHit{path: path, name: d.Name()})
 		return nil
 	})
+	return hits, err
+}
+
+// updateEfiBinaries discovers and refreshes every supported bootloader binary
+// already deployed under Imager.EfiRoot. Shim binaries are refreshed only on
+// EFI dirs hosting mmx64.efi and skipped if GRUB and systemd-boot coexist.
+func (c *UpgradeCommand) updateEfiBinaries(commit string) error {
+	ctx, err := c.resolveEfiContext(commit)
+	if err != nil {
+		return err
+	}
+	hits, err := c.collectBootloaders(ctx.efiRoot, ctx.sbCertPath)
 	if err != nil {
 		return fmt.Errorf("failed to collect bootloaders: %w", err)
 	}
 
-	var haveGrub, haveSystemd bool
+	seen := make(map[string]bool)
 	for _, h := range hits {
-		c.Printf("   %sUpdating bootloader binaries in %s...\n",
-			c.iconPackage, h.dir)
-		switch h.name {
-		case grubEfiBinary:
-			haveGrub = true
-			if err := c.updateBootloaderBinary(
-				"GRUB", newRoot, "/usr/lib/grub/grub-x86_64.efi.signed", h.dir, grubEfiBinary, commit,
-			); err != nil {
-				return fmt.Errorf("failed to update grub binaries: %w", err)
-			}
-		case systemdBootEfiBinary:
-			haveSystemd = true
-			if err := c.updateBootloaderBinary(
-				"systemd-boot", newRoot, "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed", h.dir, systemdBootEfiBinary, commit,
-			); err != nil {
-				return fmt.Errorf("failed to update systemd-boot binaries: %w", err)
-			}
+		spec := bootloaderSpecs[h.name]
+		dir := filepath.Dir(h.path)
+		seen[h.name] = true
+		c.Printf("   %sUpdating bootloader binaries in %s...\n", c.iconPackage, dir)
+		if err := c.updateBootloaderBinary(spec.label, ctx.newRoot, spec.relSrc, dir, h.name, commit); err != nil {
+			return fmt.Errorf("failed to update %s binaries: %w", strings.ToLower(spec.label), err)
 		}
-		c.Printf("   %sBootloader binaries updated successfully in %s.\n",
-			c.iconCheck, h.dir)
+		c.Printf("   %sBootloader binaries updated successfully in %s.\n", c.iconCheck, dir)
 	}
 
-	if haveGrub && haveSystemd {
+	if seen[grubEfiBinary] && seen[systemdBootEfiBinary] {
 		c.PrintErrf(
 			"%s%sBoth GRUB and systemd-boot detected in ESP; skipping shim refresh to avoid clobbering bootloaders.%s\n",
 			c.cYellow, c.iconWarn, c.cReset)
 		return nil
 	}
-
-	return c.updateShimIfDeployed(newRoot, efiRoot)
+	return c.updateShimIfDeployed(ctx.newRoot, ctx.efiRoot)
 }
 
 // deploymentRoot resolves the on-disk rootfs path of the given ostree commit.
@@ -393,7 +410,7 @@ func (c *UpgradeCommand) updateShimIfDeployed(newRoot, efiRoot string) error {
 		return nil
 	}
 
-	shimDir := filepath.Join(newRoot, "/usr/share/shim")
+	shimDir := filepath.Join(newRoot, shimShareRelDir)
 	shimFiles, err := os.ReadDir(shimDir)
 	if err != nil {
 		c.PrintErrf(
@@ -443,6 +460,147 @@ func (c *UpgradeCommand) copyEfiFile(src, dst string, required bool) error {
 		return fmt.Errorf("failed to copy file: %w", err)
 	}
 	return nil
+}
+
+// warnIfBootloaderOutdated performs a best-effort, read-only comparison of
+// deployed ESP bootloader/shim binaries against commit and warns when any differ.
+func (c *UpgradeCommand) warnIfBootloaderOutdated(commit string) {
+	components, files := c.findOutdatedBootloaders(commit)
+	if len(files) == 0 {
+		return
+	}
+	c.Printf("\n%s%sBootloader updates are available in the deployed commit (%s):%s\n",
+		c.cYellow, c.iconWarn, strings.Join(components, ", "), c.cReset)
+	for _, f := range files {
+		c.Printf("   - %s%s%s\n", c.cYellow, f, c.cReset)
+	}
+	c.Printf("%s%sRun 'vector upgrade --update-bootloader' to update them.%s\n",
+		c.cYellow, c.iconWarn, c.cReset)
+}
+
+func (c *UpgradeCommand) findOutdatedBootloaders(commit string) ([]string, []string) {
+	ctx, err := c.resolveEfiContext(commit)
+	if err != nil {
+		return nil, nil
+	}
+	hits, shimDirs := scanVerifiedEfi(ctx.efiRoot, ctx.sbCertPath)
+
+	compSet := make(map[string]bool)
+	seen := make(map[string]bool)
+	var outdated []string
+
+	for _, h := range hits {
+		spec := bootloaderSpecs[h.name]
+		seen[h.name] = true
+		if fileNeedsUpdate(h.path, filepath.Join(ctx.newRoot, spec.relSrc)) {
+			compSet[spec.label] = true
+			outdated = append(outdated, h.path)
+		}
+	}
+	if !(seen[grubEfiBinary] && seen[systemdBootEfiBinary]) {
+		if shimOutdated := outdatedShimFiles(ctx.newRoot, shimDirs); len(shimOutdated) > 0 {
+			compSet["shim"] = true
+			outdated = append(outdated, shimOutdated...)
+		}
+	}
+	if len(outdated) == 0 {
+		return nil, nil
+	}
+	sort.Strings(outdated)
+	return orderedComponents(compSet), outdated
+}
+
+func scanVerifiedEfi(efiRoot, sbCertPath string) (hits []efiHit, shimDirs []string) {
+	_ = filepath.WalkDir(efiRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		_, isBootloader := bootloaderSpecs[d.Name()]
+		isMOK := d.Name() == shimMOKManager
+		if !isBootloader && !isMOK {
+			return nil
+		}
+		if execCommand("sbverify", "--cert", sbCertPath, path).Run() != nil {
+			return nil
+		}
+		if isBootloader {
+			hits = append(hits, efiHit{path: path, name: d.Name()})
+		}
+		if isMOK {
+			shimDirs = append(shimDirs, filepath.Dir(path))
+		}
+		return nil
+	})
+	return hits, shimDirs
+}
+
+func outdatedShimFiles(newRoot string, shimDirs []string) []string {
+	if len(shimDirs) == 0 {
+		return nil
+	}
+	shimDir := filepath.Join(newRoot, shimShareRelDir)
+	entries, err := os.ReadDir(shimDir)
+	if err != nil {
+		return nil
+	}
+	var outdated []string
+	for _, target := range shimDirs {
+		for _, e := range entries {
+			if e.IsDir() || !e.Type().IsRegular() {
+				continue
+			}
+			dst := filepath.Join(target, e.Name())
+			if fileNeedsUpdate(dst, filepath.Join(shimDir, e.Name())) {
+				outdated = append(outdated, dst)
+			}
+		}
+	}
+	return outdated
+}
+
+func orderedComponents(set map[string]bool) []string {
+	var out []string
+	for _, label := range []string{"GRUB", "systemd-boot", "shim"} {
+		if set[label] {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+// fileNeedsUpdate reports whether regular file src differs from dst (or dst is missing).
+func fileNeedsUpdate(dst, src string) bool {
+	srcInfo, err := os.Stat(src)
+	if err != nil || !srcInfo.Mode().IsRegular() {
+		return false
+	}
+	dstInfo, err := os.Stat(dst)
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil || !dstInfo.Mode().IsRegular() {
+		return false
+	}
+	if dstInfo.Size() != srcInfo.Size() {
+		return true
+	}
+	dstSum, err1 := fileSHA256(dst)
+	srcSum, err2 := fileSHA256(src)
+	return err1 == nil && err2 == nil && dstSum != srcSum
+}
+
+func fileSHA256(path string) ([sha256.Size]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return [sha256.Size]byte(h.Sum(nil)), nil
 }
 
 func (c *UpgradeCommand) promptUser(prompt string) bool {

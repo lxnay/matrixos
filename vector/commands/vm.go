@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -141,8 +142,67 @@ func (vm *VMDriver) ensurePump() {
 	})
 }
 
-// Expect waits for a specific string in the output within a timeout
-func (vm *VMDriver) Expect(target string, timeout time.Duration) error {
+const testResultPrefix = "TEST_RESULT:"
+
+// matchTestResult finds a completed TEST_RESULT:<code> line in buf.
+// It requires the marker to start a line (after \r, \n, or at offset 0),
+// skips malformed or overflowing occurrences (such as echoed shell commands
+// or oversized numbers), and requires a line break (or clean EOF) after the
+// digits so multi-digit codes split across reads are never truncated.
+func matchTestResult(buf string, eof bool) (code int, end int, ok bool) {
+	offset := 0
+	for {
+		rel := strings.Index(buf[offset:], testResultPrefix)
+		if rel < 0 {
+			return 0, 0, false
+		}
+		start := offset + rel
+		digitsStart := start + len(testResultPrefix)
+		offset = digitsStart
+
+		// Require start-of-line so mid-line log output cannot spoof a result.
+		if start > 0 && buf[start-1] != '\n' && buf[start-1] != '\r' {
+			continue
+		}
+
+		i := digitsStart
+		for i < len(buf) && buf[i] >= '0' && buf[i] <= '9' {
+			i++
+		}
+		if i == digitsStart {
+			continue
+		}
+
+		var matchEnd int
+		switch {
+		case i < len(buf) && buf[i] == '\r':
+			matchEnd = i + 1
+			if matchEnd < len(buf) && buf[matchEnd] == '\n' {
+				matchEnd++
+			}
+		case i < len(buf) && buf[i] == '\n':
+			matchEnd = i + 1
+		case i == len(buf) && eof:
+			matchEnd = i
+		default:
+			continue
+		}
+
+		n, err := strconv.Atoi(buf[digitsStart:i])
+		if err != nil {
+			continue
+		}
+		return n, matchEnd, true
+	}
+}
+
+// expectMatch waits until match(buf, eof) reports a match in vm.outBuf,
+// advancing vm.outBuf past the matched end offset.
+func (vm *VMDriver) expectMatch(
+	desc string,
+	timeout time.Duration,
+	match func(buf string, eof bool) (end int, ok bool),
+) error {
 	vm.ensurePump()
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -150,18 +210,19 @@ func (vm *VMDriver) Expect(target string, timeout time.Duration) error {
 
 	for {
 		vm.mu.Lock()
-		if idx := strings.Index(vm.outBuf, target); idx >= 0 {
-			vm.outBuf = vm.outBuf[idx+len(target):]
+		eof := vm.eof
+		eofErr := vm.eofErr
+		cleanEOF := eof && eofErr == io.EOF
+		if end, ok := match(vm.outBuf, cleanEOF); ok {
+			vm.outBuf = vm.outBuf[end:]
 			vm.mu.Unlock()
 			return nil
 		}
-		eof := vm.eof
-		eofErr := vm.eofErr
 		vm.mu.Unlock()
 
 		if eof {
 			if eofErr == io.EOF {
-				return fmt.Errorf("EOF reached while waiting for pattern: %q", target)
+				return fmt.Errorf("EOF reached while waiting for pattern: %q", desc)
 			}
 			return eofErr
 		}
@@ -170,9 +231,38 @@ func (vm *VMDriver) Expect(target string, timeout time.Duration) error {
 		case <-vm.notify:
 		case <-vm.pumpDone:
 		case <-ctx.Done():
-			return fmt.Errorf("timeout waiting for pattern: %q", target)
+			return fmt.Errorf("timeout waiting for pattern: %q", desc)
 		}
 	}
+}
+
+// Expect waits for a specific string in the output within a timeout
+func (vm *VMDriver) Expect(target string, timeout time.Duration) error {
+	return vm.expectMatch(target, timeout, func(buf string, _ bool) (int, bool) {
+		if idx := strings.Index(buf, target); idx >= 0 {
+			return idx + len(target), true
+		}
+		return 0, false
+	})
+}
+
+// ExpectTestResult waits for a TEST_RESULT:<code> line from the VM and returns
+// the parsed exit code so non-zero failures return immediately instead of
+// waiting for the full test timeout.
+func (vm *VMDriver) ExpectTestResult(timeout time.Duration) (int, error) {
+	var code int
+	err := vm.expectMatch("TEST_RESULT:<code>", timeout, func(buf string, eof bool) (int, bool) {
+		n, end, ok := matchTestResult(buf, eof)
+		if !ok {
+			return 0, false
+		}
+		code = n
+		return end, true
+	})
+	if err != nil {
+		return -1, err
+	}
+	return code, nil
 }
 
 // Send writes a command to the VM
@@ -616,7 +706,7 @@ mkdir -p /tmp/tests
 mount /dev/disk/by-label/TESTDATA /tmp/tests
 cd /tmp/tests
 ./main.sh
-echo "TEST_RESULT:${?}"
+printf '\nTEST_RESULT:%d\n' "${?}"
 `); err != nil {
 		return err
 	}
@@ -627,8 +717,12 @@ echo "TEST_RESULT:${?}"
 	}
 
 	c.Printf("Waiting for test suite to complete. Remaining budget: %v\n", waitLeft)
-	if err := vm.Expect("TEST_RESULT:0", waitLeft); err != nil {
+	exitCode, err := vm.ExpectTestResult(waitLeft)
+	if err != nil {
 		return fmt.Errorf("Test suite failed: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("Test suite failed with exit code %d", exitCode)
 	}
 
 	waitLeft = budgetRemaining(startTime, c.maxRunTime, c.waitTests)
