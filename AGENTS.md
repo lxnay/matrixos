@@ -63,6 +63,11 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 
 Do not treat the user as a second-pass reviewer for correctness, deadlocks, or missing edge cases. Perform a full adversarial self-audit of your own diff **before** reporting completion.
 
+Every code change / commit **must** be verified using an **antagonistic, security-aware, debloat, and soundness review** cycle:
+1. Review the diff and all new files adversarially for security flaws, privilege/path/shell hazards, concurrency/lifecycle bugs, unnecessary bloat/duplication, and soundness gaps.
+2. Classify findings by severity (`P0`, `P1`, `P2`, ...).
+3. Fix all flagged `P0` and `P1` issues, re-run verification checks, and repeat the review cycle until **zero `P0` and `P1` issues remain**.
+
 If an audit or task identifies multiple issues in scope, fix all of them (or explicitly confirm scope before stopping) rather than silently omitting harder fixes.
 
 Before claiming any repo/file state or recommending remaining follow-up actions at wrap-up, verify every referenced path (including sibling repos like `matrixos-overlay` or `zenpower`) directly on disk rather than inferring from earlier turns.
