@@ -66,57 +66,13 @@ func (s *SystemdBootBootloader) Install() error {
 	if err != nil {
 		return err
 	}
-	if im.imageLayout != nil {
-		return s.installImageFiles(info)
-	}
 
-	im.Print("Installing systemd-boot ...\n")
-
-	err = im.chroot(
-		info.chrootEnv,
-		"/usr/bin/bootctl",
-		[]string{
-			"install",
-			"--esp-path=" + info.efiRoot,
-			"--boot-path=" + info.bootRoot,
-			"--variables=no",
-			"--all-architectures",
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("bootctl install failed: %w", err)
-	}
-
-	// Verify BOOTX64.EFI was created.
-	bootx64efi, err := verifyEfiExecutable(info.efibootDir, info.efiExe, "bootctl install")
-	if err != nil {
-		return err
-	}
-
-	// Replace the unsigned systemd-boot EFI binary with the signed one.
-	signedBin := filepath.Join(im.rootfs, "usr", "lib", "systemd", "boot", "efi", "systemd-bootx64.efi.signed")
-	if filesystems.FileExists(signedBin) {
-		// bootctl installs the EFI binary at <esp>/EFI/systemd/systemd-bootx64.efi;
-		// the fallback BOOTX64.EFI is a copy. Replace both with the signed binary.
-		systemdEfiDir := filepath.Join(im.efifsMount, "EFI", "systemd")
-		installedBin := filepath.Join(systemdEfiDir, "systemd-bootx64.efi")
-		im.Print("Replacing %s with signed binary %s\n", installedBin, signedBin)
-		if err := filesystems.CopyFile(signedBin, installedBin); err != nil {
-			return fmt.Errorf("failed to copy signed systemd-boot binary: %w", err)
-		}
-		im.Print("Replacing %s with signed binary %s\n", bootx64efi, signedBin)
-		if err := filesystems.CopyFile(signedBin, bootx64efi); err != nil {
-			return fmt.Errorf("failed to copy signed systemd-boot fallback binary: %w", err)
-		}
-	} else {
-		im.PrintWarning("signed systemd-boot binary not found at %s, skipping replacement\n", signedBin)
-	}
-
-	return nil
+	return s.installImageFiles(info)
 }
 
 // installImageFiles installs systemd-boot EFI binaries, directories, and a
-// random seed directly onto staged plain directories (no FAT mount required).
+// random seed directly onto the ESP/boot directory (works on both staged
+// directories and mounted FAT32 partitions).
 func (s *SystemdBootBootloader) installImageFiles(info *bootloaderInstallInfo) error {
 	im := s.im
 	im.Print("Installing systemd-boot files directly into staged ESP/boot ...\n")

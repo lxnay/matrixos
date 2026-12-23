@@ -160,65 +160,12 @@ func (g *GrubBootloader) Install() error {
 		return err
 	}
 
-	im.Print("Installing bootloader ...\n")
-
-	osName, err := im.OsName()
-	if err != nil {
-		return fmt.Errorf("failed to determine OS name: %w", err)
-	}
-	if im.imageLayout != nil {
-		return g.installImageFiles(info)
-	}
-
-	err = im.chroot(
-		info.chrootEnv,
-		"/usr/bin/grub-install",
-		[]string{
-			"--target=x86_64-efi",
-			"--directory=/usr/lib/grub/x86_64-efi",
-			"--efi-directory=" + info.efiRoot,
-			"--boot-directory=" + info.bootRoot,
-			"--themes=" + osName + "-theme",
-			"--removable",
-			"--modules=ext2 btrfs gzio part_gpt fat part_msdos all_video",
-			im.devicePath,
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("grub-install failed: %w", err)
-	}
-
-	// Verify BOOTX64.EFI was created.
-	if _, err := verifyEfiExecutable(info.efibootDir, info.efiExe, "grub-install"); err != nil {
-		return err
-	}
-
-	// Replace unsigned GRUBX64.EFI with the signed one.
-	grubx64efi := filepath.Join(info.efibootDir, "GRUBX64.EFI")
-	im.Print("Removing existing %s as it's not signed ...\n", grubx64efi)
-	os.Remove(grubx64efi)
-
-	signedGrubx64efi := filepath.Join(im.rootfs, "usr", "lib", "grub", "grub-x86_64.efi.signed")
-	im.Print("Moving %s to %s\n", signedGrubx64efi, grubx64efi)
-	if err := filesystems.Move(signedGrubx64efi, grubx64efi); err != nil {
-		return fmt.Errorf("failed to move signed grub binary: %w", err)
-	}
-
-	// Copy the shim binaries onto the EFI BOOT dir. shim is grub-specific:
-	// it overrides BOOTX64.EFI so that, on SecureBoot, the firmware launches
-	// shim which in turn chain-loads grubx64.efi. Other bootloaders (e.g.
-	// systemd-boot) must NOT have shim copied over their own BOOTX64.EFI.
-	shimDir := filepath.Join(im.rootfs, "usr", "share", "shim")
-	im.Print("Copying shim for Secureboot from %s to %s ...\n", shimDir, info.efibootDir)
-	if err := filesystems.CopyDirPreserve(shimDir, info.efibootDir); err != nil {
-		return fmt.Errorf("failed to copy shim binaries from %s: %w", shimDir, err)
-	}
-
-	return nil
+	return g.installImageFiles(info)
 }
 
 // installImageFiles installs GRUB EFI, shim, fonts, and modules directly onto
-// staged plain directories (no FAT mount or host block device required).
+// the ESP/boot directory (works on both staged directories and mounted
+// partitions).
 func (g *GrubBootloader) installImageFiles(info *bootloaderInstallInfo) error {
 	im := g.im
 	im.Print("Installing GRUB/shim files directly into staged ESP/boot ...\n")

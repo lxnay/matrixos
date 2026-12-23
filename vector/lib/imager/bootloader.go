@@ -137,14 +137,11 @@ func (im *Imager) writeBootloaderEnvFile(filename, content string) error {
 
 type bootloaderInstallInfo struct {
 	efibootDir string
-	efiRoot    string
-	bootRoot   string
 	efiExe     string
-	chrootEnv  []string
 }
 
 // prepareBootloaderInstall validates the preconditions shared by bootloader
-// Install() implementations and builds the chroot mount environment.
+// Install() implementations.
 func (im *Imager) prepareBootloaderInstall() (*bootloaderInstallInfo, error) {
 	if im.rootfs == "" {
 		return nil, errors.New("rootfs not set, call SetRootfs first")
@@ -155,21 +152,10 @@ func (im *Imager) prepareBootloaderInstall() (*bootloaderInstallInfo, error) {
 	if im.bootfsMount == "" {
 		return nil, errors.New("missing bootfsMount, call MountBootfs first")
 	}
-	if im.devicePath == "" {
-		return nil, errors.New("missing devicePath, not set in NewImagerOptions")
-	}
 
 	efibootDir, err := im.EfiBootDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to determine EFI boot directory: %w", err)
-	}
-	efiRoot, err := im.EfiRoot()
-	if err != nil {
-		return nil, fmt.Errorf("failed to determine EFI root: %w", err)
-	}
-	bootRoot, err := im.BootRoot()
-	if err != nil {
-		return nil, fmt.Errorf("failed to determine boot root: %w", err)
 	}
 	efiExe, err := im.EfiExecutable()
 	if err != nil {
@@ -178,15 +164,7 @@ func (im *Imager) prepareBootloaderInstall() (*bootloaderInstallInfo, error) {
 
 	return &bootloaderInstallInfo{
 		efibootDir: efibootDir,
-		efiRoot:    efiRoot,
-		bootRoot:   bootRoot,
 		efiExe:     efiExe,
-		chrootEnv: []string{
-			"IMAGER_EFI_MOUNT=" + im.efifsMount,
-			"IMAGER_BOOT_MOUNT=" + im.bootfsMount,
-			"IMAGER_EFI_ROOT=" + efiRoot,
-			"IMAGER_BOOT_ROOT=" + bootRoot,
-		},
 	}, nil
 }
 

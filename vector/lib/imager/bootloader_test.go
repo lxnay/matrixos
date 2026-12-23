@@ -110,70 +110,15 @@ func TestInstallBootloader(t *testing.T) {
 		}
 	})
 
-	t.Run("EmptyDevicePath", func(t *testing.T) {
-		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
-		im.SetRootfs("/rootfs")
-		im.efifsMount = "/mnt/efi"
-		im.bootfsMount = "/mnt/boot"
-		err := im.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for empty devicePath")
-		}
-		if !strings.Contains(err.Error(), "devicePath") {
-			t.Errorf("unexpected error: %v", err)
-		}
-	})
-
 	t.Run("ConfigErrors", func(t *testing.T) {
-		// Missing EfiRoot config
+		// Missing EfiExecutable config
 		cfg := baseImageConfig()
-		delete(cfg.Items, "Imager.EfiRoot")
+		delete(cfg.Items, "Imager.EfiExecutable")
 		im := newTestImager(cfg, &ostree.MockOstree{})
-		im.devicePath = "/dev/sda"
 		im.SetRootfs("/rootfs")
 		im.efifsMount = "/mnt/efi"
 		im.bootfsMount = "/mnt/boot"
-		err := im.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for missing EfiRoot config")
-		}
-
-		// Missing BootRoot config
-		cfg2 := baseImageConfig()
-		delete(cfg2.Items, "Imager.BootRoot")
-		im2 := newTestImager(cfg2, &ostree.MockOstree{})
-		im2.devicePath = "/dev/sda"
-		im2.SetRootfs("/rootfs")
-		im2.efifsMount = "/mnt/efi"
-		im2.bootfsMount = "/mnt/boot"
-		err = im2.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for missing BootRoot config")
-		}
-
-		// Missing OsName config
-		cfg3 := baseImageConfig()
-		delete(cfg3.Items, "matrixOS.OsName")
-		im3 := newTestImager(cfg3, &ostree.MockOstree{})
-		im3.devicePath = "/dev/sda"
-		im3.SetRootfs("/rootfs")
-		im3.efifsMount = "/mnt/efi"
-		im3.bootfsMount = "/mnt/boot"
-		err = im3.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for missing OsName config")
-		}
-
-		// Missing EfiExecutable config
-		cfg4 := baseImageConfig()
-		delete(cfg4.Items, "Imager.EfiExecutable")
-		im4 := newTestImager(cfg4, &ostree.MockOstree{})
-		im4.devicePath = "/dev/sda"
-		im4.SetRootfs("/rootfs")
-		im4.efifsMount = "/mnt/efi"
-		im4.bootfsMount = "/mnt/boot"
-		err = im4.InstallBootloader()
-		if err == nil {
+		if err := im.InstallBootloader(); err == nil {
 			t.Fatal("expected error for missing EfiExecutable config")
 		}
 	})
