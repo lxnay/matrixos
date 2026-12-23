@@ -75,7 +75,12 @@ Because real container UIDs/GIDs are preserved on disk via `/etc/subuid` and `/e
 
 ## 4. Rootless Mounts & Networking (Option C1)
 
-`vector/lib/runner` passes `MATRIXOS_ROOTLESS=1` in the child environment (without mutating the caller's `Env` slice; starting from `os.Environ()` when `c.Env == nil`). `build/init/init.sh` switches mount behavior based on this flag:
+> **Phase 4 update**: `MATRIXOS_ROOTLESS` and `_is_rootless()` have been
+> removed. `build/init/init.sh` now unconditionally uses the pristine `tmpfs`
+> `/sys`, synthetic `tmpfs` `/dev`, `newinstance` `devpts`, and tolerant
+> `cgroup2` mount path for both root and non-root invocations.
+
+Previously, `vector/lib/runner` passed `MATRIXOS_ROOTLESS=1` in the child environment (without mutating the caller's `Env` slice; starting from `os.Environ()` when `c.Env == nil`). `build/init/init.sh` switched mount behavior based on this flag:
 
 | Mount | Root mode (`euid == 0`) | Rootless mode (`MATRIXOS_ROOTLESS=1`) |
 | --- | --- | --- |

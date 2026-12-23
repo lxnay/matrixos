@@ -1,6 +1,6 @@
 # Rootless Imager Design
 
-Status: Implemented & Verified (Phase 3)  
+Status: Implemented & Verified (Phase 3; unified single-path in Phase 4)  
 Date: 2026-12-23  
 Related: [rootless-seeding.md](rootless-seeding.md), [rootless-releases.md](rootless-releases.md)
 
@@ -68,18 +68,20 @@ Both `bootctl install` and `grub-install` refuse to operate on non-FAT plain
 directories. For `ModeCreateImageFile`, each bootloader installs its EFI and
 support files directly in Go:
 
-- **systemd-boot**: creates `EFI/systemd`, `<RelativeEfiBootPath>`,
+- **systemd-boot** (single unified implementation for both image-file and
+  `ModeFlashToDevice`): creates `EFI/systemd`, `<RelativeEfiBootPath>`,
   `EFI/Linux`, `loader/entries`, and `<boot>/EFI/Linux`; copies
   `systemd-bootx64.efi.signed` (fallback `systemd-bootx64.efi`) to both
   `EFI/systemd/systemd-bootx64.efi` and `BOOTX64.EFI`; copies IA32 binaries if
   present; generates a 32-byte `crypto/rand` `loader/random-seed` (`0600`).
-- **GRUB**: copies `grub-x86_64.efi.signed` (fallback `grub-x86_64.efi`) to
-  `GRUBX64.EFI`, copies `<rootfs>/usr/share/shim` (providing `BOOTX64.EFI`,
-  `mmx64.efi`, `fbx64.efi`), and copies `unicode.pf2` and `x86_64-efi` modules
-  when present.
+- **GRUB** (single unified implementation for both image-file and
+  `ModeFlashToDevice`): copies `grub-x86_64.efi.signed` (fallback
+  `grub-x86_64.efi`) to `GRUBX64.EFI`, copies `<rootfs>/usr/share/shim`
+  (providing `BOOTX64.EFI`, `mmx64.efi`, `fbx64.efi`), and copies `unicode.pf2`
+  and `x86_64-efi` modules when present.
 
-The existing `bootctl` and `grub-install` commands remain intact for
-`ModeFlashToDevice`.
+The legacy `bootctl`/`grub-install` chroot branches, `imager/rootfs.go`,
+`IMAGER_{EFI,BOOT}_{MOUNT,ROOT}`, and `filesystems/loop.go` have been removed.
 
 ### 4. Userspace Partition Packing & Sparse Splicing
 

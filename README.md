@@ -312,7 +312,7 @@ Verify prerequisites at any time as a regular user with `./dev/install.sh --chec
 - **Single rootless release**: `./dev/build.sh release --ref <branch> --chroot-dir <src> --image-dir <dst>`
 - **Rootless images**: `./dev/build.sh images --local-ostree`
 - **Single rootless image**: `./dev/build.sh image --ref <branch> --local-ostree`
-- **Full pipeline (root)**: `./dev/build.sh`
+- **Full rootless pipeline**: `./dev/build.sh`
 - **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
 - **Force specific steps**: `--force-release`, `--force-images`, `--only-images`
 

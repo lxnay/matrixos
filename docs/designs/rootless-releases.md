@@ -121,7 +121,8 @@ In addition to the seeding directories, `dev/install.sh` manages ownership for:
 
 ## Future Unification
 
-Once rootless seeding, releases, and images are all proven end-to-end, a
-follow-up unification pass will make the rootless path the **single default code
-path** (removing dual root-vs-rootless branches while keeping root invocation
-working smoothly).
+Superseded by Phase 4 single-path unification: `_is_rootless()` /
+`MATRIXOS_ROOTLESS` and `IsRootless()` have been removed, `build/init/init.sh`
+always uses pristine `tmpfs` `/sys` and synthetic `tmpfs` `/dev`, and
+`vector build all` now runs rootless via subprocess dispatch for `releases` and
+`images`.
