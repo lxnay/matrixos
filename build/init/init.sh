@@ -125,6 +125,10 @@ maybe_mount_private_git() {
     fi
 }
 
+_is_rootless() {
+    [ "${MATRIXOS_ROOTLESS:-0}" = "1" ]
+}
+
 maybe_mount_sys() {
     local chroot_dir="${1}"
     if [ -z "${chroot_dir}" ]; then
@@ -135,11 +139,50 @@ maybe_mount_sys() {
     local dst_sys="${chroot_dir%/}/sys"
     mkdir -p "${dst_sys}"
     if ! mountpoint -q "${dst_sys}"; then
-        echo "Mounting sysfs on ${dst_sys} ..."
-        mount -t sysfs sys "${dst_sys}"
+        if _is_rootless; then
+            echo "Mounting pristine tmpfs on ${dst_sys} (rootless) ..."
+            mount -t tmpfs sysfs "${dst_sys}" -o rw,nosuid,nodev,noexec,mode=0755
+            mount --make-private "${dst_sys}"
+        else
+            echo "Mounting sysfs on ${dst_sys} ..."
+            mount -t sysfs sys "${dst_sys}"
+        fi
     else
         echo "${dst_sys} is already mounted on the host, skipping mounting it inside chroot." >&2
     fi
+}
+
+_setup_rootless_dev() {
+    local dst_dev="${1}"
+    echo "Mounting synthetic tmpfs on ${dst_dev} (rootless) ..."
+    mkdir -p "${dst_dev}"
+    mount -t tmpfs devtmpfs "${dst_dev}" -o rw,nosuid,mode=0755
+    mount --make-private "${dst_dev}"
+
+    local dev=
+    for dev in null zero full random urandom tty; do
+        if [ -e "/dev/${dev}" ]; then
+            touch "${dst_dev}/${dev}"
+            mount --bind "/dev/${dev}" "${dst_dev}/${dev}"
+            mount --make-private "${dst_dev}/${dev}"
+        fi
+    done
+
+    ln -sfn /proc/self/fd "${dst_dev}/fd"
+    ln -sfn /proc/self/fd/0 "${dst_dev}/stdin"
+    ln -sfn /proc/self/fd/1 "${dst_dev}/stdout"
+    ln -sfn /proc/self/fd/2 "${dst_dev}/stderr"
+    ln -sfn pts/ptmx "${dst_dev}/ptmx"
+
+    mkdir -p "${dst_dev}/pts"
+    echo "Mounting devpts (newinstance) on ${dst_dev}/pts ..."
+    mount -t devpts devpts "${dst_dev}/pts" -o rw,nosuid,noexec,relatime,newinstance,gid=5,mode=600,ptmxmode=0666
+    mount --make-private "${dst_dev}/pts"
+
+    mkdir -p "${dst_dev}/shm"
+    echo "Mounting tmpfs on ${dst_dev}/shm ..."
+    mount -t tmpfs devshm "${dst_dev}/shm" -o rw,nosuid,nodev,mode=1777
+    mount --make-private "${dst_dev}/shm"
 }
 
 maybe_mount_dev() {
@@ -151,6 +194,10 @@ maybe_mount_dev() {
 
     local dst_dev="${chroot_dir%/}/dev"
     if ! mountpoint -q "${dst_dev}"; then
+        if _is_rootless; then
+            _setup_rootless_dev "${dst_dev}"
+            return 0
+        fi
         echo "Mounting devtmpfs on ${dst_dev} ..."
 
         mkdir -p "${dst_dev}"
@@ -263,7 +310,13 @@ maybe_mount_cgroup2() {
     mkdir -p "${dst_cgroup}"
     if ! mountpoint -q "${dst_cgroup}"; then
         echo "Mounting cgroup2 on ${dst_cgroup} ..."
-        mount -t cgroup2 none "${dst_cgroup}"
+        if _is_rootless; then
+            if ! mount -t cgroup2 none "${dst_cgroup}"; then
+                echo "WARNING: unable to mount cgroup2 on ${dst_cgroup} in rootless mode; continuing without cgroupfs." >&2
+            fi
+        else
+            mount -t cgroup2 none "${dst_cgroup}"
+        fi
     else
         echo "${dst_cgroup} already mounted, skipping cgroup2 mount." >&2
     fi

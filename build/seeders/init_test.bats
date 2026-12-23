@@ -494,3 +494,53 @@ _load_init_script() {
 @test "init: script ends with main call" {
     tail -n 1 "${BATS_TEST_DIRNAME}/../init/init.sh" | grep -q '^main "\${@}"$'
 }
+
+# ===========================================================================
+# Rootless mode (MATRIXOS_ROOTLESS=1)
+# ===========================================================================
+
+@test "init: rootless maybe_mount_sys mounts pristine tmpfs" {
+    _load_init_script
+    export MATRIXOS_ROOTLESS=1
+
+    maybe_mount_sys "${CHROOT_DIR}"
+
+    grep -q "mount -t tmpfs sysfs ${CHROOT_DIR}/sys -o rw,nosuid,nodev,noexec,mode=0755" "${CALL_LOG}"
+    grep -q "mount --make-private ${CHROOT_DIR}/sys" "${CALL_LOG}"
+    ! grep -q "mount -t sysfs" "${CALL_LOG}"
+}
+
+@test "init: rootless maybe_mount_dev creates synthetic tmpfs, device binds, symlinks, and newinstance devpts" {
+    _load_init_script
+    export MATRIXOS_ROOTLESS=1
+
+    maybe_mount_dev "${CHROOT_DIR}"
+
+    grep -q "mount -t tmpfs devtmpfs ${CHROOT_DIR}/dev -o rw,nosuid,mode=0755" "${CALL_LOG}"
+    grep -q "mount --bind /dev/null ${CHROOT_DIR}/dev/null" "${CALL_LOG}"
+    grep -q "mount --bind /dev/zero ${CHROOT_DIR}/dev/zero" "${CALL_LOG}"
+    grep -q "mount --bind /dev/urandom ${CHROOT_DIR}/dev/urandom" "${CALL_LOG}"
+    grep -q "mount -t devpts devpts ${CHROOT_DIR}/dev/pts -o rw,nosuid,noexec,relatime,newinstance,gid=5,mode=600,ptmxmode=0666" "${CALL_LOG}"
+    grep -q "mount -t tmpfs devshm ${CHROOT_DIR}/dev/shm" "${CALL_LOG}"
+    [ "$(readlink "${CHROOT_DIR}/dev/fd")" = "/proc/self/fd" ]
+    [ "$(readlink "${CHROOT_DIR}/dev/stdin")" = "/proc/self/fd/0" ]
+    [ "$(readlink "${CHROOT_DIR}/dev/stdout")" = "/proc/self/fd/1" ]
+    [ "$(readlink "${CHROOT_DIR}/dev/stderr")" = "/proc/self/fd/2" ]
+    [ "$(readlink "${CHROOT_DIR}/dev/ptmx")" = "pts/ptmx" ]
+}
+
+@test "init: rootless maybe_mount_cgroup2 warns and succeeds if mount fails" {
+    _load_init_script
+    export MATRIXOS_ROOTLESS=1
+
+    cat > "${STUB_BIN}/mount" << 'EOF'
+#!/bin/bash
+echo "mount $*" >> "${CALL_LOG}"
+exit 1
+EOF
+    chmod +x "${STUB_BIN}/mount"
+
+    run maybe_mount_cgroup2 "${CHROOT_DIR}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"WARNING: unable to mount cgroup2"* ]]
+}

@@ -619,3 +619,48 @@ STUB
     [[ "$output" == *"Sweeping /var/cache/distfiles for distfiles unread in 30 days"* ]]
     [[ "$output" == *"Distfiles cache eviction complete"* ]]
 }
+
+@test "_try_get_procs uses SEEDER_MAX_PROCS and SEEDER_MAX_MEM_GIB when cgroups absent" {
+    chroots_lib.try_get_cgroup_cpuset() { return 1; }
+    chroots_lib.try_get_cgroup_cpu_max() { return 1; }
+    chroots_lib.try_get_cgroup_memory_max() { return 1; }
+
+    export SEEDER_MAX_PROCS=3
+    export SEEDER_MAX_MEM_GIB=8
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using SEEDER_MAX_PROCS=3"* ]]
+    [[ "$output" == *"Using SEEDER_MAX_MEM_GIB=8"* ]]
+    [ "${lines[-1]}" = "3" ]
+}
+
+@test "_try_get_procs prefers cgroup limits over SEEDER_MAX_PROCS and SEEDER_MAX_MEM_GIB" {
+    chroots_lib.try_get_cgroup_cpuset() { echo "6"; }
+    chroots_lib.try_get_cgroup_memory_max() { echo "32"; }
+
+    export SEEDER_MAX_PROCS=2
+    export SEEDER_MAX_MEM_GIB=4
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Using SEEDER_MAX_PROCS"* ]]
+    [[ "$output" != *"Using SEEDER_MAX_MEM_GIB"* ]]
+    [ "${lines[-1]}" = "6" ]
+}
+
+@test "_try_get_procs ignores invalid SEEDER_MAX_PROCS values" {
+    chroots_lib.try_get_cgroup_cpuset() { return 1; }
+    chroots_lib.try_get_cgroup_cpu_max() { return 1; }
+    chroots_lib.try_get_cgroup_memory_max() { echo "32"; }
+
+    cat > "${STUB_BIN}/nproc" << 'STUB'
+#!/bin/bash
+echo "4"
+STUB
+    chmod +x "${STUB_BIN}/nproc"
+
+    export SEEDER_MAX_PROCS="0"
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Using SEEDER_MAX_PROCS"* ]]
+    [ "${lines[-1]}" = "4" ]
+}

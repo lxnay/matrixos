@@ -410,16 +410,26 @@ chroots_lib._try_get_procs() {
         num_procs=$(chroots_lib.try_get_cgroup_cpu_max || true)
     fi
     if [ -z "${num_procs}" ]; then
-        echo "No cgroup CPU constraints detected. Using nproc to determine CPU count." >&2
-        num_procs=$(nproc 2>/dev/null || true)
+        if [[ "${SEEDER_MAX_PROCS:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Using SEEDER_MAX_PROCS=${SEEDER_MAX_PROCS} for CPU count." >&2
+            num_procs="${SEEDER_MAX_PROCS}"
+        else
+            echo "No cgroup CPU constraints detected. Using nproc to determine CPU count." >&2
+            num_procs=$(nproc 2>/dev/null || true)
+        fi
     fi
 
     local num_gib=
     num_gib=$(chroots_lib.try_get_cgroup_memory_max || true)
 
     if [ -z "${num_gib}" ]; then
-        echo "No cgroup memory constraints detected. Using free(1) to determine total memory." >&2
-        num_gib=$(free -g | awk '/^Mem:/{print $2}' || true)
+        if [[ "${SEEDER_MAX_MEM_GIB:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Using SEEDER_MAX_MEM_GIB=${SEEDER_MAX_MEM_GIB} for memory budget." >&2
+            num_gib="${SEEDER_MAX_MEM_GIB}"
+        else
+            echo "No cgroup memory constraints detected. Using free(1) to determine total memory." >&2
+            num_gib=$(free -g | awk '/^Mem:/{print $2}' || true)
+        fi
     fi
 
     # Assume 1C/2G.
