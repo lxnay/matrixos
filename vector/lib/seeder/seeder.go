@@ -48,6 +48,10 @@ type SeedOptions struct {
 	Stdout      io.Writer
 	Stderr      io.Writer
 	SysProcAttr *syscall.SysProcAttr
+	// MaxProcs and MaxMemGiB provide soft resource limit fallbacks passed via
+	// SEEDER_MAX_PROCS / SEEDER_MAX_MEM_GIB when cgroups v2 are unavailable.
+	MaxProcs  int
+	MaxMemGiB int
 }
 
 // ISeeder defines the interface for seeder operations.
@@ -128,6 +132,7 @@ type Seeder struct {
 	*SeederConfig
 	worker.IO
 	runner       runner.Func
+	userNSRunner runner.Func
 	chrootRunner runner.ChrootRunFunc
 	stdin        io.Reader
 }
@@ -144,6 +149,7 @@ func NewSeeder(cfg config.IConfig, opts *NewSeederOptions) (*Seeder, error) {
 	s := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
 		runner:       runner.Run,
+		userNSRunner: runner.UserNSRun,
 		chrootRunner: runner.ChrootRun,
 		stdin:        opts.Stdin,
 	}

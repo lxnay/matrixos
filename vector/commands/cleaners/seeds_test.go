@@ -429,7 +429,7 @@ func TestSeedsCleaner_Run_Integration(t *testing.T) {
 				tt.minSeeds,
 			)
 
-			cleaner := &SeedsCleaner{}
+			cleaner := &SeedsCleaner{removeDirFn: os.RemoveAll}
 			if err := cleaner.Init(mockCfg, os.Stdout, os.Stderr); err != nil {
 				t.Fatalf("Init failed: %v", err)
 			}
@@ -484,7 +484,7 @@ func TestSeedsCleaner_Run_Integration_MultipleSeeders(t *testing.T) {
 
 	mockCfg := buildSeedsCleanerConfig(seedersDir, chrootsSeedersDir, devDir, "false", "2")
 
-	cleaner := &SeedsCleaner{}
+	cleaner := &SeedsCleaner{removeDirFn: os.RemoveAll}
 	if err := cleaner.Init(mockCfg, os.Stdout, os.Stderr); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -535,7 +535,7 @@ func TestSeedsCleaner_Run_Integration_NoSeeders(t *testing.T) {
 
 	mockCfg := buildSeedsCleanerConfig(seedersDir, chrootsSeedersDir, devDir, "false", "2")
 
-	cleaner := &SeedsCleaner{}
+	cleaner := &SeedsCleaner{removeDirFn: os.RemoveAll}
 	if err := cleaner.Init(mockCfg, os.Stdout, os.Stderr); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}

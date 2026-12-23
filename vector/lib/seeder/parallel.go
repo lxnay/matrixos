@@ -55,6 +55,10 @@ type ParallelSeedOptions struct {
 	// UnboostWorker restores a worker's resource limits to the partitioned
 	// share.  May be nil.
 	UnboostWorker func(workerIndex int) error
+
+	// Soft resource limits passed via env vars when cgroups v2 are unavailable.
+	MaxProcsPerWorker  int
+	MaxMemGiBPerWorker int
 }
 
 // ResolveChrootDir returns the chroot directory for a seeder, preferring
@@ -594,6 +598,10 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		ChrootDir:   chrootDir,
 		Info:        info,
 		SysProcAttr: sysProcAttr,
+	}
+	if sysProcAttr == nil {
+		seedOpts.MaxProcs = opts.MaxProcsPerWorker
+		seedOpts.MaxMemGiB = opts.MaxMemGiBPerWorker
 	}
 	if err := sd.Seed(seedOpts); err != nil {
 		return fmt.Errorf(

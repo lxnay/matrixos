@@ -154,12 +154,12 @@ func TestJanitorCommand(t *testing.T) {
 	}
 }
 
-func TestJanitorNotRoot(t *testing.T) {
+func TestJanitorAllowsNonRoot(t *testing.T) {
 	origGetEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origGetEuid }()
 
-	cleanup, _, _, _, _ := setupJanitorTest(t)
+	cleanup, imgOld, imgNew, dlFile, logFile := setupJanitorTest(t)
 	defer cleanup()
 
 	cmd := NewJanitorCommand()
@@ -167,11 +167,22 @@ func TestJanitorNotRoot(t *testing.T) {
 		t.Fatalf("Init failed: %v", err)
 	}
 
-	err := cmd.Run()
-	if err == nil {
-		t.Fatal("Expected error for non-root user, got nil")
+	captureStdout(t, func() {
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("Expected non-root janitor Run to succeed, got: %v", err)
+		}
+	})
+
+	if _, err := os.Stat(imgOld); !os.IsNotExist(err) {
+		t.Errorf("Expected old image %s to be deleted", imgOld)
 	}
-	if err.Error() != "this command must be run as root" {
-		t.Errorf("Unexpected error: %v", err)
+	if _, err := os.Stat(imgNew); os.IsNotExist(err) {
+		t.Errorf("Expected new image %s to exist", imgNew)
+	}
+	if _, err := os.Stat(dlFile); !os.IsNotExist(err) {
+		t.Errorf("Expected download %s to be deleted", dlFile)
+	}
+	if _, err := os.Stat(logFile); !os.IsNotExist(err) {
+		t.Errorf("Expected log %s to be deleted", logFile)
 	}
 }

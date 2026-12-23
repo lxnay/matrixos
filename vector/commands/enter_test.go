@@ -97,18 +97,14 @@ func TestNewEnterCommand(t *testing.T) {
 	}
 }
 
-func TestEnterParseArgsNotRoot(t *testing.T) {
+func TestEnterParseArgsAllowsNonRoot(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewEnterCommand()
-	err := cmd.parseArgs([]string{"/some/chroot"})
-	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
-	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("Unexpected error: %v", err)
+	if err := cmd.parseArgs([]string{"/some/chroot"}); err != nil {
+		t.Fatalf("Expected non-root parseArgs to succeed, got: %v", err)
 	}
 }
 

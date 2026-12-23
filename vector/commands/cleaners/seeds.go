@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/runner"
 	"matrixos/vector/lib/seeder"
 	"os"
 	"path/filepath"
@@ -40,6 +41,22 @@ func sortChrootDirs(dirs []string) []string {
 
 type SeedsCleaner struct {
 	baseCleaner
+	removeDirFn func(path string) error
+}
+
+func (c *SeedsCleaner) removeSeedDir(path string) error {
+	if c.removeDirFn != nil {
+		return c.removeDirFn(path)
+	}
+	if !runner.IsRootless() {
+		return os.RemoveAll(path)
+	}
+	return runner.UserNSRun(&runner.Cmd{
+		Name:   "rm",
+		Args:   []string{"-rf", "--", path},
+		Stdout: c.stdout,
+		Stderr: c.stderr,
+	})
 }
 
 func (c *SeedsCleaner) Name() string {
@@ -222,7 +239,7 @@ func (c *SeedsCleaner) Run() error {
 		}
 
 		fmt.Fprintf(c.stdout, "Removing: %s\n", path)
-		if err := os.RemoveAll(path); err != nil {
+		if err := c.removeSeedDir(path); err != nil {
 			errors = append(errors, err)
 			fmt.Fprintf(
 				c.stderr, "Failed to remove path %s: %v. Continuing ...\n",

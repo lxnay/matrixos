@@ -429,7 +429,11 @@ func (s *Seeder) ExecutePrepper(info SeederInfo, params *SeederParams, opts *Pre
 		Stdout: s.Stdout(),
 		Stderr: s.Stderr(),
 	}
-	return s.runner(cmd)
+	run := s.userNSRunner
+	if run == nil {
+		run = runner.UserNSRun
+	}
+	return run(cmd)
 }
 
 // --- Chroot DNS ---
@@ -638,6 +642,15 @@ func (s *Seeder) runInChroot(opts *SeedOptions, execName string, args []string) 
 	env, err = s.generateSeederEnvVars(env)
 	if err != nil {
 		return err
+	}
+
+	env = config.FilterEnvKey(env, "SEEDER_MAX_PROCS")
+	env = config.FilterEnvKey(env, "SEEDER_MAX_MEM_GIB")
+	if opts.MaxProcs > 0 {
+		env = append(env, fmt.Sprintf("SEEDER_MAX_PROCS=%d", opts.MaxProcs))
+	}
+	if opts.MaxMemGiB > 0 {
+		env = append(env, fmt.Sprintf("SEEDER_MAX_MEM_GIB=%d", opts.MaxMemGiB))
 	}
 
 	devDir, err := s.DevDir()

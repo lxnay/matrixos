@@ -37,10 +37,6 @@ func (c *JanitorCommand) Run() error {
 	c.SetupPrinters(c.Name())
 	defer c.FlushPrinters()
 
-	if err := requireRoot(); err != nil {
-		return err
-	}
-
 	// Load the matrixOS config.
 	if err := c.initBaseConfig(); err != nil {
 		return fmt.Errorf("error reading config: %w", err)

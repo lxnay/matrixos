@@ -118,10 +118,6 @@ func (c *EnterCommand) parseArgs(args []string) error {
 		return err
 	}
 
-	if err := requireRoot(); err != nil {
-		return err
-	}
-
 	c.targets = c.fs.Args()
 	if len(c.targets) == 0 {
 		c.fs.Usage()

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,6 +24,12 @@ var newSeeder = func(cfg config.IConfig, opts *seeder.NewSeederOptions) (seeder.
 	return seeder.NewSeeder(cfg, opts)
 }
 
+// seederEnvVerifier abstracts the environment verification used by
+// SeedsCommand. *validation.QA satisfies this interface.
+type seederEnvVerifier interface {
+	VerifySeederEnvironmentSetup(imageDir string) error
+}
+
 // SeedsCommand orchestrates the seeder workflow — detecting,
 // preparing, and building chroot filesystems using the configured
 // seeders.  It is the Go port of build/seeder.
@@ -34,7 +41,7 @@ type SeedsCommand struct {
 
 	// Library instances
 	det seeder.ISeederDetector
-	qa  *validation.QA
+	qa  seederEnvVerifier
 
 	// Flags
 	chrootDir        string
@@ -126,10 +133,6 @@ func (c *SeedsCommand) parseArgs(args []string) error {
 		c.fs.PrintDefaults()
 	}
 	if err := c.fs.Parse(args); err != nil {
-		return err
-	}
-
-	if err := requireRoot(); err != nil {
 		return err
 	}
 
@@ -249,7 +252,7 @@ func (c *SeedsCommand) runSeeds() error {
 	}
 
 	// Create per-worker cgroups for memory and CPU limiting.
-	cgPool, err := c.createWorkerCgroups(&cgroupOpts{
+	cgPool, softLimits, err := c.createWorkerCgroups(&cgroupOpts{
 		maxMemGiB:       maxMemGiB,
 		maxCores:        maxCores,
 		coresMultiplier: coresMultiplier,
@@ -291,6 +294,9 @@ func (c *SeedsCommand) runSeeds() error {
 		psOpts.SysProcAttr = cgPool.SysProcAttr
 		psOpts.BoostWorker = cgPool.BoostWorker
 		psOpts.UnboostWorker = cgPool.UnboostWorker
+	} else if softLimits != nil {
+		psOpts.MaxProcsPerWorker = softLimits.maxProcs
+		psOpts.MaxMemGiBPerWorker = softLimits.maxMemGiB
 	}
 
 	seedStart := time.Now()
@@ -328,15 +334,22 @@ type cgroupOpts struct {
 	coresMultiplier float64
 }
 
+type softResourceLimits struct {
+	maxProcs  int
+	maxMemGiB int
+}
+
 // createWorkerCgroups sets up per-worker cgroup v2 resource limits.
-// Returns nil when parallelism <= 1 and no resource caps are configured.
-func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*cgroups.WorkerPool, error) {
+// Returns (nil, nil, nil) when parallelism <= 1 and no resource caps are configured.
+// When rootless cgroup v2 delegation is unavailable, it logs a warning and returns
+// soft per-worker resource limits for env-var fallback instead of aborting.
+func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*cgroups.WorkerPool, *softResourceLimits, error) {
 	if parallelism <= 1 && opts.maxMemGiB <= 0 && opts.maxCores <= 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var si syscall.Sysinfo_t
 	if err := syscall.Sysinfo(&si); err != nil {
-		return nil, fmt.Errorf("failed to query system memory: %w", err)
+		return nil, nil, fmt.Errorf("failed to query system memory: %w", err)
 	}
 	totalBytes := si.Totalram * uint64(si.Unit)
 	if opts.maxMemGiB > 0 {
@@ -353,6 +366,7 @@ func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*
 	if opts.maxCores > 0 && opts.maxCores < numCPUs {
 		numCPUs = opts.maxCores
 	}
+	cpusPerWorker := max(numCPUs/parallelism, 1)
 	cgPool, err := cgroups.NewWorkerPool(&cgroups.WorkerPoolOptions{
 		Parallelism:       parallelism,
 		MemPerWorkerBytes: memPerWorker,
@@ -362,10 +376,17 @@ func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*
 		CgroupRoot:        c.cgroupRoot,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create worker cgroups: %w", err)
+		if errors.Is(err, cgroups.ErrCgroupUnavailable) {
+			memGiB := max(int(memPerWorker/(1024*1024*1024)), 1)
+			c.PrintErrf(
+				"WARNING: rootless cgroup v2 unavailable (%v); falling back to soft limits (%d CPUs, %d GiB RAM per worker).\n",
+				err, cpusPerWorker, memGiB,
+			)
+			return nil, &softResourceLimits{maxProcs: cpusPerWorker, maxMemGiB: memGiB}, nil
+		}
+		return nil, nil, fmt.Errorf("failed to create worker cgroups: %w", err)
 	}
 	c.PushCleanup(cgPool.Close)
-	cpusPerWorker := numCPUs / parallelism
 	if opts.coresMultiplier > 0 && opts.coresMultiplier != 1.0 {
 		c.Printf("Worker cgroups: %d workers × %d GiB RAM, %d CPUs each (plus %.1fx oversubscription)\n",
 			parallelism, memPerWorker/(1024*1024*1024), cpusPerWorker, opts.coresMultiplier)
@@ -373,7 +394,7 @@ func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*
 		c.Printf("Worker cgroups: %d workers × %d GiB RAM, %d CPUs each\n",
 			parallelism, memPerWorker/(1024*1024*1024), cpusPerWorker)
 	}
-	return cgPool, nil
+	return cgPool, nil, nil
 }
 
 // runPostBuild runs post-build scripts sequentially for every seeder

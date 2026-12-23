@@ -235,6 +235,7 @@ func newRealSeeder(devDir string) *Seeder {
 	s := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
 		runner:       runner.Run,
+		userNSRunner: runner.Run,
 		chrootRunner: runner.ChrootRun,
 	}
 	s.SetStdout(&bytes.Buffer{})
@@ -839,6 +840,7 @@ func newPrepperSeeder(devDir, downloadsDir, stage3URL string) *Seeder {
 	s := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
 		runner:       runner.Run,
+		userNSRunner: runner.Run,
 		chrootRunner: runner.ChrootRun,
 	}
 	s.SetStdout(&bytes.Buffer{})

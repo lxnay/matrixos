@@ -49,6 +49,14 @@ func fakeMissingTools(t *testing.T) {
 	t.Setenv("PATH", binDir+":"+origPath)
 }
 
+type mockSeederEnvVerifier struct {
+	err error
+}
+
+func (m *mockSeederEnvVerifier) VerifySeederEnvironmentSetup(string) error {
+	return m.err
+}
+
 // newTestSeedsCommand creates a SeedsCommand with injected mocks,
 // bypassing Init() which requires real config files and root.
 // sd may be nil, in which case a DefaultMockSeeder is used.
@@ -68,13 +76,7 @@ func newTestSeedsCommand(sd *seeder.MockSeeder, det *seeder.MockSeederDetector,
 	cmd := NewSeedsCommand()
 	cmd.det = det
 	cmd.cfg = cfg
-
-	qa, err := validation.New(cfg)
-	if err != nil {
-		newSeeder = origNewSeeder
-		return nil, nil, err
-	}
-	cmd.qa = qa
+	cmd.qa = &mockSeederEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -150,19 +152,40 @@ func TestNewSeedsCommand(t *testing.T) {
 	}
 }
 
-func TestSeedsParseArgsNotRoot(t *testing.T) {
+func TestSeedsParseArgsAllowsNonRoot(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewSeedsCommand()
 	cmd.StartUI()
-	err := cmd.parseArgs([]string{})
-	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+	if err := cmd.parseArgs([]string{}); err != nil {
+		t.Fatalf("Expected non-root parseArgs to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("Unexpected error: %v", err)
+}
+
+func TestSeedsCreateWorkerCgroups_FallbackWhenUnavailable(t *testing.T) {
+	cmd := NewSeedsCommand()
+	cmd.StartUI()
+	// Point to a nonexistent cgroup root with rootless euid? createWorkerCgroups
+	// only treats CgroupRoot=="" && euid!=0 as rootless fallback; test direct
+	// non-root default behavior when host lacks delegation.
+	if os.Geteuid() == 0 {
+		t.Skip("rootless fallback test requires non-root euid")
+	}
+	pool, limits, err := cmd.createWorkerCgroups(&cgroupOpts{}, 2)
+	if err != nil {
+		t.Fatalf("expected graceful fallback or working pool, got error: %v", err)
+	}
+	if pool != nil {
+		pool.Close()
+		if limits != nil {
+			t.Errorf("expected nil soft limits when cgroup pool succeeded, got %+v", limits)
+		}
+		return
+	}
+	if limits == nil || limits.maxProcs < 1 || limits.maxMemGiB < 1 {
+		t.Errorf("expected positive soft limits on fallback, got %+v", limits)
 	}
 }
 
@@ -870,6 +893,12 @@ func TestSeedsRunSeedsEnvironmentError(t *testing.T) {
 	}
 	defer cleanup()
 
+	qa, err := validation.New(cfg)
+	if err != nil {
+		t.Fatalf("validation.New: %v", err)
+	}
+	cmd.qa = qa
+
 	err = cmd.runSeeds()
 	if err == nil || !strings.Contains(err.Error(), "environment verification failed") {
 		t.Fatalf("Expected environment error, got: %v", err)
@@ -1071,8 +1100,7 @@ func TestSeedsParallelUsedWhenConfigured(t *testing.T) {
 	cmd.det = det
 	cmd.cfg = cfg
 	cmd.cgroupRoot = fakeCgroupRoot(t)
-	qa, _ := validation.New(cfg)
-	cmd.qa = qa
+	cmd.qa = &mockSeederEnvVerifier{}
 	cmd.StartUI()
 	if err := cmd.parseArgs([]string{}); err != nil {
 		t.Fatalf("parseArgs: %v", err)
