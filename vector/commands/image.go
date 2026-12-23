@@ -110,11 +110,7 @@ func (c *ImageCommand) isDeviceMode() bool {
 // creation, then executes the build under SignalGuard.
 func (c *ImageCommand) Run() error {
 	if !c.isDeviceMode() {
-		var verify func() error
-		if c.qa != nil {
-			verify = c.qa.VerifyRootlessSetup
-		}
-		if err := ensureInUserNS(verify); err != nil {
+		if err := ensureInUserNSFor(c.qa); err != nil {
 			return err
 		}
 	}

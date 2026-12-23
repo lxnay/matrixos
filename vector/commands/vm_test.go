@@ -970,6 +970,24 @@ func TestResolveLuksPassphrase(t *testing.T) {
 			t.Fatal("expected error for empty key file")
 		}
 	})
+
+	t.Run("oversized_keyfile_errors", func(t *testing.T) {
+		bigFile := filepath.Join(tmp, "big.bin")
+		if err := os.WriteFile(bigFile, bytes.Repeat([]byte("k"), maxSmbiosCredBytes+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := &VMCommand{luksKey: bigFile}
+		if _, _, err := c.resolveLuksPassphrase(); err == nil {
+			t.Fatal("expected error for oversized key file")
+		}
+	})
+
+	t.Run("directory_keypath_errors", func(t *testing.T) {
+		c := &VMCommand{luksKey: tmp}
+		if _, _, err := c.resolveLuksPassphrase(); err == nil {
+			t.Fatal("expected error for non-regular key path")
+		}
+	})
 }
 
 func TestWriteLuksCredentialFile(t *testing.T) {

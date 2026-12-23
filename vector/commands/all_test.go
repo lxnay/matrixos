@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"matrixos/vector/lib/filesystems"
-	"matrixos/vector/lib/runner"
 )
 
 func TestAllCommandName(t *testing.T) {
@@ -48,12 +47,14 @@ func TestAllRootlessSubprocessDispatch(t *testing.T) {
 	selfExecutable = func() (string, error) { return "/opt/vector", nil }
 
 	t.Run("BuildReleasesUsesSubprocessAndReadsFile", func(t *testing.T) {
-		var got *runner.Cmd
+		var gotExe string
+		var gotArgs []string
 		cmd := NewAllCommand()
 		cmd.onBuildServer = true
-		cmd.cmdRunner = func(c *runner.Cmd) error {
-			got = c
-			for _, a := range c.Args {
+		cmd.subprocessFn = func(exe string, args []string) error {
+			gotExe = exe
+			gotArgs = args
+			for _, a := range args {
 				if p, ok := strings.CutPrefix(a, "--built-releases-file="); ok {
 					return os.WriteFile(p, []byte("origin:matrixos/amd64/dev/bedrock\n\n"), 0o644)
 				}
@@ -65,8 +66,8 @@ func TestAllRootlessSubprocessDispatch(t *testing.T) {
 		if err != nil || done {
 			t.Fatalf("buildReleases: releases=%v done=%v err=%v", releases, done, err)
 		}
-		if got == nil || got.Name != "/opt/vector" || len(got.Args) < 3 || got.Args[0] != "build" || got.Args[1] != "releases" {
-			t.Fatalf("unexpected subprocess command: %+v", got)
+		if gotExe != "/opt/vector" || len(gotArgs) < 3 || gotArgs[0] != "build" || gotArgs[1] != "releases" {
+			t.Fatalf("unexpected subprocess command: exe=%q args=%v", gotExe, gotArgs)
 		}
 		if len(releases) != 1 || releases[0] != "matrixos/amd64/dev/bedrock" {
 			t.Errorf("releases = %v, want [matrixos/amd64/dev/bedrock]", releases)
@@ -74,10 +75,12 @@ func TestAllRootlessSubprocessDispatch(t *testing.T) {
 	})
 
 	t.Run("BuildImagesUsesSubprocess", func(t *testing.T) {
-		var got *runner.Cmd
+		var gotExe string
+		var gotArgs []string
 		cmd := NewAllCommand()
-		cmd.cmdRunner = func(c *runner.Cmd) error {
-			got = c
+		cmd.subprocessFn = func(exe string, args []string) error {
+			gotExe = exe
+			gotArgs = args
 			return nil
 		}
 
@@ -85,8 +88,20 @@ func TestAllRootlessSubprocessDispatch(t *testing.T) {
 		if err != nil || !built {
 			t.Fatalf("buildImages: built=%v err=%v", built, err)
 		}
-		if got == nil || got.Name != "/opt/vector" || len(got.Args) < 3 || got.Args[0] != "build" || got.Args[1] != "images" {
-			t.Fatalf("unexpected subprocess command: %+v", got)
+		if gotExe != "/opt/vector" || len(gotArgs) < 3 || gotArgs[0] != "build" || gotArgs[1] != "images" {
+			t.Fatalf("unexpected subprocess command: exe=%q args=%v", gotExe, gotArgs)
+		}
+	})
+
+	t.Run("RunGuardedSubprocessPropagatesExitCode", func(t *testing.T) {
+		cmd := NewAllCommand()
+		cmd.StartUI()
+		cmd.SetupPrinters("test")
+		if err := cmd.runGuardedSubprocess("sh", []string{"-c", "exit 7"}); err == nil {
+			t.Fatal("expected non-zero exit error")
+		}
+		if err := cmd.runGuardedSubprocess("sh", []string{"-c", "exit 0"}); err != nil {
+			t.Fatalf("expected nil on exit 0, got: %v", err)
 		}
 	})
 }

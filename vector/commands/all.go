@@ -1,13 +1,16 @@
 package commands
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"matrixos/vector/lib/filesystems"
@@ -56,7 +59,8 @@ type AllCommand struct {
 	verbose        bool
 
 	// Replaceable for testing
-	cmdRunner runner.Func
+	cmdRunner    runner.Func
+	subprocessFn func(exe string, args []string) error
 
 	// Internal state
 	logFile string
@@ -290,6 +294,63 @@ func (c *AllCommand) runPipeline() error {
 	return nil
 }
 
+func (c *AllCommand) runSubprocess(exe string, args []string) error {
+	if c.subprocessFn != nil {
+		return c.subprocessFn(exe, args)
+	}
+	return c.runGuardedSubprocess(exe, args)
+}
+
+// runGuardedSubprocess runs exe with args under a context cancelled by
+// SignalGuard (sending SIGTERM and waiting up to 15s before SIGKILL) so
+// SIGINT/SIGTERM never orphans rootless releases/images subprocesses or
+// releases the parent build lock while a child is still mutating shared repos.
+func (c *AllCommand) runGuardedSubprocess(exe string, args []string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Stdout = c.StdoutWriter()
+	cmd.Stderr = c.StderrWriter()
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 15 * time.Second
+
+	var waitOnce sync.Once
+	var waitErr error
+	waitCmd := func() error {
+		waitOnce.Do(func() { waitErr = cmd.Wait() })
+		return waitErr
+	}
+
+	var mu sync.Mutex
+	started := false
+	stopOnce := sync.OnceFunc(func() {
+		cancel()
+		mu.Lock()
+		wasStarted := started
+		mu.Unlock()
+		if wasStarted {
+			_ = waitCmd()
+		}
+	})
+	c.PushPreCleanup(cancel)
+	c.PushCleanup(stopOnce)
+
+	mu.Lock()
+	err := cmd.Start()
+	if err == nil {
+		started = true
+	}
+	mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer stopOnce()
+	return waitCmd()
+}
+
 // buildImages decides whether to build images and, if so,
 // runs the imager. It returns true if images were built.
 func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
@@ -315,7 +376,7 @@ func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
 		return false, nil
 	}
 
-	args := imagerDefaultFlags
+	args := slices.Clone(imagerDefaultFlags)
 	if len(onlyReleases) > 0 {
 		onlyReleasesFlag := "--only-releases=" + strings.Join(onlyReleases, ",")
 		args = append(args, onlyReleasesFlag)
@@ -326,13 +387,7 @@ func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("failed to resolve vector executable: %w", err)
 		}
-		cmd := runner.Cmd{
-			Name:   exe,
-			Args:   append([]string{"build", "images"}, args...),
-			Stdout: c.StdoutWriter(),
-			Stderr: c.StderrWriter(),
-		}
-		if err := c.cmdRunner(&cmd); err != nil {
+		if err := c.runSubprocess(exe, append([]string{"build", "images"}, args...)); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -395,20 +450,16 @@ func (c *AllCommand) buildReleases(builtSeeders []string) ([]string, bool, error
 		}
 		tmpPath := tmpF.Name()
 		_ = tmpF.Close()
-		defer os.Remove(tmpPath)
+		removeTmp := sync.OnceFunc(func() { _ = os.Remove(tmpPath) })
+		defer removeTmp()
+		c.PushCleanup(removeTmp)
 
 		exe, err := selfExecutable()
 		if err != nil {
 			return nil, false, fmt.Errorf("failed to resolve vector executable: %w", err)
 		}
 		subArgs := append([]string{"build", "releases", "--built-releases-file=" + tmpPath}, args...)
-		cmd := runner.Cmd{
-			Name:   exe,
-			Args:   subArgs,
-			Stdout: c.StdoutWriter(),
-			Stderr: c.StderrWriter(),
-		}
-		if err := c.cmdRunner(&cmd); err != nil {
+		if err := c.runSubprocess(exe, subArgs); err != nil {
 			return nil, false, err
 		}
 		data, err := os.ReadFile(tmpPath)

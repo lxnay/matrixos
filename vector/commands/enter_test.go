@@ -1697,3 +1697,20 @@ func TestNormalizeChrootPath(t *testing.T) {
 		}
 	})
 }
+
+func TestEnterRunChecksRootlessSetup(t *testing.T) {
+	origNeeds := needsUserNS
+	needsUserNS = func() bool { return true }
+	defer func() { needsUserNS = origNeeds }()
+
+	qa := &mockImagerEnvVerifier{rootlessErr: fmt.Errorf("missing subuid")}
+	cmd := NewEnterCommand()
+	cmd.qa = qa
+	err := cmd.Run()
+	if !qa.rootlessHit {
+		t.Fatal("expected VerifyRootlessSetup to be called")
+	}
+	if err == nil || !strings.Contains(err.Error(), "missing subuid") {
+		t.Fatalf("expected rootless check error, got: %v", err)
+	}
+}

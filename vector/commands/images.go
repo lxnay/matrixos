@@ -102,11 +102,7 @@ func (c *ImagesCommand) parseArgs(args []string) error {
 // Run re-execs into a multi-UID user namespace when invoked as non-root, then
 // executes the build under SignalGuard.
 func (c *ImagesCommand) Run() error {
-	var verify func() error
-	if c.qa != nil {
-		verify = c.qa.VerifyRootlessSetup
-	}
-	if err := ensureInUserNS(verify); err != nil {
+	if err := ensureInUserNSFor(c.qa); err != nil {
 		return err
 	}
 	return c.RunWithGuard(c.runImages)

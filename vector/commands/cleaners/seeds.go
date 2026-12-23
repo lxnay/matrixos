@@ -44,14 +44,19 @@ type SeedsCleaner struct {
 	removeDirFn func(path string) error
 }
 
+var (
+	seedsNeedsUserNS = runner.NeedsUserNS
+	seedsUserNSRun   = runner.UserNSRun
+)
+
 func (c *SeedsCleaner) removeSeedDir(path string) error {
 	if c.removeDirFn != nil {
 		return c.removeDirFn(path)
 	}
-	if !runner.NeedsUserNS() {
+	if !seedsNeedsUserNS() {
 		return os.RemoveAll(path)
 	}
-	return runner.UserNSRun(&runner.Cmd{
+	return seedsUserNSRun(&runner.Cmd{
 		Name:   "rm",
 		Args:   []string{"-rf", "--", path},
 		Stdout: c.stdout,

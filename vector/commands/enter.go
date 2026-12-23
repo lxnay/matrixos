@@ -8,6 +8,7 @@ import (
 
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/seeder"
+	"matrixos/vector/lib/validation"
 )
 
 // normalizeChrootPath returns a canonical path for comparing and entering
@@ -39,6 +40,7 @@ type EnterCommand struct {
 
 	// Library instances
 	det      seeder.ISeederDetector
+	qa       rootlessVerifier
 	detected []seeder.SeederInfo
 
 	// Flags
@@ -97,6 +99,12 @@ func (c *EnterCommand) Init(args []string) error {
 	}
 	c.detected = detected
 
+	qa, err := validation.New(c.cfg)
+	if err != nil {
+		return fmt.Errorf("failed to initialize QA: %w", err)
+	}
+	c.qa = qa
+
 	return nil
 }
 
@@ -127,8 +135,14 @@ func (c *EnterCommand) parseArgs(args []string) error {
 	return nil
 }
 
-// Run delegates to the SignalGuard for cleanup on signals/panics.
+// Run verifies rootless prerequisites when non-root, then delegates to the
+// SignalGuard for cleanup on signals/panics.
 func (c *EnterCommand) Run() error {
+	if needsUserNS() && c.qa != nil {
+		if err := c.qa.VerifyRootlessSetup(); err != nil {
+			return err
+		}
+	}
 	return c.RunWithGuard(c.run)
 }
 

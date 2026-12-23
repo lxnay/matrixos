@@ -291,7 +291,6 @@ func (c *SeedsCommand) runSeeds() error {
 	}
 	if cgPool != nil {
 		psOpts.AcquireSysProcAttr = cgPool.AcquireSysProcAttr
-		psOpts.SysProcAttr = cgPool.SysProcAttr
 		psOpts.BoostWorker = cgPool.BoostWorker
 		psOpts.UnboostWorker = cgPool.UnboostWorker
 	} else if softLimits != nil {

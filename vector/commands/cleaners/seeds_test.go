@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"matrixos/vector/lib/config"
+	"matrixos/vector/lib/runner"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -542,5 +543,29 @@ func TestSeedsCleaner_Run_Integration_NoSeeders(t *testing.T) {
 
 	if err := cleaner.Run(); err != nil {
 		t.Fatalf("Run() should succeed with no seeders, got: %v", err)
+	}
+}
+
+func TestSeedsCleaner_RemoveSeedDir_UserNSPath(t *testing.T) {
+	origNeeds := seedsNeedsUserNS
+	origRun := seedsUserNSRun
+	defer func() {
+		seedsNeedsUserNS = origNeeds
+		seedsUserNSRun = origRun
+	}()
+	seedsNeedsUserNS = func() bool { return true }
+	var got *runner.Cmd
+	seedsUserNSRun = func(cmd *runner.Cmd) error {
+		got = cmd
+		return nil
+	}
+
+	c := &SeedsCleaner{}
+	target := "/tmp/seed-to-remove"
+	if err := c.removeSeedDir(target); err != nil {
+		t.Fatalf("removeSeedDir: %v", err)
+	}
+	if got == nil || got.Name != "rm" || len(got.Args) != 3 || got.Args[0] != "-rf" || got.Args[1] != "--" || got.Args[2] != target {
+		t.Fatalf("unexpected UserNSRun command: %+v", got)
 	}
 }

@@ -499,10 +499,14 @@ func requireRoot() error {
 	return requireRootFn(getEuid)
 }
 
-// requireRootFn checks root privileges using the provided euid getter.
+// requireRootFn checks root privileges using the provided euid getter and
+// rejects execution inside a rootless user namespace.
 func requireRootFn(euid func() int) error {
 	if euid() != 0 {
 		return fmt.Errorf("this command must be run as root")
+	}
+	if inUserNS() {
+		return fmt.Errorf("this command requires host root privileges (cannot run inside a user namespace)")
 	}
 	return nil
 }

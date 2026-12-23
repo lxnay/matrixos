@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -117,8 +118,13 @@ MinAmountOfSeeds = 2
 
 func TestJanitorCommand(t *testing.T) {
 	origGetEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 0 }
-	defer func() { getEuid = origGetEuid }()
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origGetEuid
+		needsUserNS = origNeeds
+	}()
 
 	cleanup, imgOld, imgNew, dlFile, logFile := setupJanitorTest(t)
 	defer cleanup()
@@ -156,13 +162,20 @@ func TestJanitorCommand(t *testing.T) {
 
 func TestJanitorAllowsNonRoot(t *testing.T) {
 	origGetEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 1000 }
-	defer func() { getEuid = origGetEuid }()
+	needsUserNS = func() bool { return true }
+	defer func() {
+		getEuid = origGetEuid
+		needsUserNS = origNeeds
+	}()
 
 	cleanup, imgOld, imgNew, dlFile, logFile := setupJanitorTest(t)
 	defer cleanup()
 
+	qa := &mockImagerEnvVerifier{}
 	cmd := NewJanitorCommand()
+	cmd.qa = qa
 	if err := cmd.Init([]string{}); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -172,6 +185,9 @@ func TestJanitorAllowsNonRoot(t *testing.T) {
 			t.Fatalf("Expected non-root janitor Run to succeed, got: %v", err)
 		}
 	})
+	if !qa.rootlessHit {
+		t.Error("expected VerifyRootlessSetup to be called when non-root")
+	}
 
 	if _, err := os.Stat(imgOld); !os.IsNotExist(err) {
 		t.Errorf("Expected old image %s to be deleted", imgOld)
@@ -184,5 +200,23 @@ func TestJanitorAllowsNonRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(logFile); !os.IsNotExist(err) {
 		t.Errorf("Expected log %s to be deleted", logFile)
+	}
+}
+
+func TestJanitorFailsWhenRootlessCheckFails(t *testing.T) {
+	origNeeds := needsUserNS
+	needsUserNS = func() bool { return true }
+	defer func() { needsUserNS = origNeeds }()
+
+	cleanup, _, _, _, _ := setupJanitorTest(t)
+	defer cleanup()
+
+	cmd := NewJanitorCommand()
+	cmd.qa = &mockImagerEnvVerifier{rootlessErr: fmt.Errorf("missing subuid")}
+	if err := cmd.Init([]string{}); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	if err := cmd.Run(); err == nil || !strings.Contains(err.Error(), "missing subuid") {
+		t.Fatalf("expected rootless check error, got: %v", err)
 	}
 }

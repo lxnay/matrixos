@@ -7,11 +7,19 @@ import (
 	"matrixos/vector/lib/validation"
 )
 
+// rootlessVerifier abstracts rootless host prerequisite verification.
+// *validation.QA satisfies this interface.
+type rootlessVerifier interface {
+	VerifyRootlessSetup() error
+}
+
+var _ rootlessVerifier = (*validation.QA)(nil)
+
 // releaserEnvVerifier abstracts releaser environment checks used by
 // ReleaseCommand and ReleasesCommand. *validation.QA satisfies this interface.
 type releaserEnvVerifier interface {
 	VerifyReleaserEnvironmentSetup(imageDir string) error
-	VerifyRootlessSetup() error
+	rootlessVerifier
 }
 
 var _ releaserEnvVerifier = (*validation.QA)(nil)
@@ -21,7 +29,7 @@ var _ releaserEnvVerifier = (*validation.QA)(nil)
 type imagerEnvVerifier interface {
 	VerifyImagerEnvironmentSetup(imageDir string) error
 	VerifyImageFileEnvironmentSetup(imageDir string) error
-	VerifyRootlessSetup() error
+	rootlessVerifier
 }
 
 var _ imagerEnvVerifier = (*validation.QA)(nil)
@@ -31,6 +39,15 @@ var (
 	inUserNS       = runner.InUserNS
 	reexecInUserNS = runner.ReexecInUserNS
 )
+
+// ensureInUserNSFor calls ensureInUserNS with v.VerifyRootlessSetup when v is non-nil.
+func ensureInUserNSFor(v rootlessVerifier) error {
+	var verify func() error
+	if v != nil {
+		verify = v.VerifyRootlessSetup
+	}
+	return ensureInUserNS(verify)
+}
 
 // ensureInUserNS verifies rootless host prerequisites and re-execs the current
 // process into a multi-UID user namespace when running as a non-root user.

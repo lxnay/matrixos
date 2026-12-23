@@ -566,15 +566,28 @@ func resolveLuksKeyBytes(keySpec string) ([]byte, error) {
 	if keySpec == "" {
 		return nil, errors.New("LUKS encryption key is empty")
 	}
-	if filesystems.FileExists(keySpec) {
-		data, err := os.ReadFile(keySpec)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read LUKS key file %s: %w", keySpec, err)
+	info, err := os.Stat(keySpec)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("LUKS key path %s is not a regular file", keySpec)
+		}
+		if info.Size() == 0 {
+			return nil, fmt.Errorf("LUKS key file %s is empty", keySpec)
+		}
+		if info.Size() > maxSmbiosCredBytes {
+			return nil, fmt.Errorf("LUKS key file %s (%d bytes) exceeds SMBIOS limit", keySpec, info.Size())
+		}
+		data, rErr := os.ReadFile(keySpec)
+		if rErr != nil {
+			return nil, fmt.Errorf("failed to read LUKS key file %s: %w", keySpec, rErr)
 		}
 		if len(data) == 0 {
 			return nil, fmt.Errorf("LUKS key file %s is empty", keySpec)
 		}
 		return data, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to stat LUKS key path %s: %w", keySpec, err)
 	}
 	return []byte(keySpec), nil
 }

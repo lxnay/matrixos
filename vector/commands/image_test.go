@@ -194,6 +194,27 @@ func TestImageParseArgsNotRootForDeviceMode(t *testing.T) {
 	}
 }
 
+func TestImageParseArgsRejectsUserNSForDeviceMode(t *testing.T) {
+	origEuid := getEuid
+	origInUserNS := inUserNS
+	getEuid = func() int { return 0 }
+	inUserNS = func() bool { return true }
+	defer func() {
+		getEuid = origEuid
+		inUserNS = origInUserNS
+	}()
+
+	cmd := NewImageCommand()
+	cmd.StartUI()
+	err := cmd.parseArgs([]string{"--ref", "mybranch", "--install-device", "/dev/sda"})
+	if err == nil {
+		t.Fatal("Expected error for device mode inside userns, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot run inside a user namespace") {
+		t.Errorf("Unexpected error: %v", err)
+	}
+}
+
 func TestImageRunUserNSReexec(t *testing.T) {
 	origNeeds := needsUserNS
 	origIn := inUserNS
@@ -456,8 +477,13 @@ func TestInitializeOstreeRemote(t *testing.T) {
 
 func TestImageRunShortNameRefRejected(t *testing.T) {
 	origEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 0 }
-	defer func() { getEuid = origEuid }()
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origEuid
+		needsUserNS = origNeeds
+	}()
 
 	ot := defaultMockOstree()
 	cfg := defaultImageTestConfig()
