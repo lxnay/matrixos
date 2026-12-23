@@ -8,6 +8,7 @@ import (
 
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/releaser"
+	"matrixos/vector/lib/validation"
 )
 
 // ReleaseCommand is a command for building matrixOS releases.
@@ -19,6 +20,7 @@ type ReleaseCommand struct {
 
 	// Library instances
 	rel releaser.IRelease
+	qa  releaserEnvVerifier
 
 	// Flags
 	ref       string
@@ -48,6 +50,12 @@ func (c *ReleaseCommand) Init(args []string) error {
 	if err := c.initOstree(); err != nil {
 		return err
 	}
+
+	qa, err := validation.New(c.cfg)
+	if err != nil {
+		return fmt.Errorf("failed to initialize QA: %w", err)
+	}
+	c.qa = qa
 
 	c.StartUI()
 
@@ -87,15 +95,19 @@ func (c *ReleaseCommand) parseArgs(args []string) error {
 		return fmt.Errorf("do not pass branch names with remote prefix; just the plain branch")
 	}
 
-	if err := requireRoot(); err != nil {
-		return err
-	}
-
 	return nil
 }
 
-// Run uses the SignalGuard to ensure cleanup on signals.
+// Run re-execs into a multi-UID user namespace when invoked as non-root, then
+// executes the release workflow under SignalGuard.
 func (c *ReleaseCommand) Run() error {
+	var verify func() error
+	if c.qa != nil {
+		verify = c.qa.VerifyRootlessSetup
+	}
+	if err := ensureInUserNS(verify); err != nil {
+		return err
+	}
 	return c.RunWithGuard(c.runRelease)
 }
 

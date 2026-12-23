@@ -26,7 +26,7 @@ type ReleasesCommand struct {
 	// Library instances
 	sd  seeder.ISeeder
 	det seeder.ISeederDetector
-	qa  *validation.QA
+	qa  releaserEnvVerifier
 
 	// Flags
 	releaseStage      string
@@ -122,17 +122,21 @@ func (c *ReleasesCommand) parseArgs(args []string) error {
 		return err
 	}
 
-	if err := requireRoot(); err != nil {
-		return err
-	}
-
 	c.skipSeeders = SplitCSV(c.skipSeedersRaw)
 	c.onlySeeders = SplitCSV(c.onlySeedersRaw)
 	return nil
 }
 
-// Run delegates to the SignalGuard for cleanup on signals/panics.
+// Run re-execs into a multi-UID user namespace when invoked as non-root, then
+// delegates to SignalGuard for cleanup on signals/panics.
 func (c *ReleasesCommand) Run() error {
+	var verify func() error
+	if c.qa != nil {
+		verify = c.qa.VerifyRootlessSetup
+	}
+	if err := ensureInUserNS(verify); err != nil {
+		return err
+	}
 	return c.RunWithGuard(c.runReleases)
 }
 

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,21 @@ import (
 
 // --- Test helpers ---
 
+type mockReleaserEnvVerifier struct {
+	envErr      error
+	rootlessErr error
+	rootlessHit bool
+}
+
+func (m *mockReleaserEnvVerifier) VerifyReleaserEnvironmentSetup(string) error {
+	return m.envErr
+}
+
+func (m *mockReleaserEnvVerifier) VerifyRootlessSetup() error {
+	m.rootlessHit = true
+	return m.rootlessErr
+}
+
 // newTestReleaseCommand creates a ReleaseCommand with injected mocks,
 // bypassing Init() which requires real config, ostree binary, etc.
 func newTestReleaseCommand(
@@ -22,6 +38,7 @@ func newTestReleaseCommand(
 	cmd := NewReleaseCommand()
 	cmd.ot = ot
 	cmd.cfg = cfg
+	cmd.qa = &mockReleaserEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -123,7 +140,7 @@ func TestReleaseParseArgsMissingImageDir(t *testing.T) {
 	}
 }
 
-func TestReleaseParseArgsNotRoot(t *testing.T) {
+func TestReleaseParseArgsNonRootAllowed(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
@@ -135,12 +152,107 @@ func TestReleaseParseArgsNotRoot(t *testing.T) {
 		"--chroot-dir", "/some/chroot",
 		"--image-dir", "/some/image",
 	})
-	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+	if err != nil {
+		t.Fatalf("expected non-root parseArgs to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("Unexpected error: %v", err)
-	}
+}
+
+func TestReleaseRunUserNSReexec(t *testing.T) {
+	origNeeds := needsUserNS
+	origIn := inUserNS
+	origReexec := reexecInUserNS
+	defer func() {
+		needsUserNS = origNeeds
+		inUserNS = origIn
+		reexecInUserNS = origReexec
+	}()
+
+	sentinel := errors.New("reexec invoked")
+
+	t.Run("VerifyFailureSkipsReexec", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		inUserNS = func() bool { return false }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		qa := &mockReleaserEnvVerifier{rootlessErr: errors.New("missing subuid")}
+		cmd, err := newTestReleaseCommand(&ostree.MockOstree{}, defaultReleaseTestConfig(), []string{
+			"--ref", "matrixos/x86_64/dev/gnome",
+			"--chroot-dir", "/some/chroot",
+			"--image-dir", "/some/image",
+		})
+		if err != nil {
+			t.Fatalf("newTestReleaseCommand: %v", err)
+		}
+		cmd.qa = qa
+
+		err = cmd.Run()
+		if err == nil || !strings.Contains(err.Error(), "missing subuid") {
+			t.Fatalf("expected rootless verify error, got %v", err)
+		}
+		if reexecCalled {
+			t.Error("reexecInUserNS should not be called when VerifyRootlessSetup fails")
+		}
+	})
+
+	t.Run("NonRootCallsReexecAfterVerify", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		inUserNS = func() bool { return false }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		qa := &mockReleaserEnvVerifier{}
+		cmd, err := newTestReleaseCommand(&ostree.MockOstree{}, defaultReleaseTestConfig(), []string{
+			"--ref", "matrixos/x86_64/dev/gnome",
+			"--chroot-dir", "/some/chroot",
+			"--image-dir", "/some/image",
+		})
+		if err != nil {
+			t.Fatalf("newTestReleaseCommand: %v", err)
+		}
+		cmd.qa = qa
+
+		err = cmd.Run()
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("expected sentinel reexec error, got %v", err)
+		}
+		if !qa.rootlessHit || !reexecCalled {
+			t.Errorf("expected VerifyRootlessSetup and reexecInUserNS to run, got rootlessHit=%v reexecCalled=%v", qa.rootlessHit, reexecCalled)
+		}
+	})
+
+	t.Run("LoopGuardPreventsReexec", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		inUserNS = func() bool { return true }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		cmd, err := newTestReleaseCommand(&ostree.MockOstree{}, defaultReleaseTestConfig(), []string{
+			"--ref", "matrixos/x86_64/dev/gnome",
+			"--chroot-dir", "/some/chroot",
+			"--image-dir", "/some/image",
+		})
+		if err != nil {
+			t.Fatalf("newTestReleaseCommand: %v", err)
+		}
+
+		err = cmd.Run()
+		if err == nil || !strings.Contains(err.Error(), "MATRIXOS_IN_USERNS") {
+			t.Fatalf("expected loop guard error, got %v", err)
+		}
+		if reexecCalled {
+			t.Error("reexecInUserNS should not be called when already marked in userns")
+		}
+	})
 }
 
 func TestReleaseParseArgsRemotePrefix(t *testing.T) {
@@ -218,8 +330,13 @@ func TestReleaseParseArgsDefaults(t *testing.T) {
 
 func TestReleaseRunShortNameRefRejected(t *testing.T) {
 	origEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 0 }
-	defer func() { getEuid = origEuid }()
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origEuid
+		needsUserNS = origNeeds
+	}()
 
 	ot := &ostree.MockOstree{}
 	cfg := defaultReleaseTestConfig()
