@@ -383,3 +383,154 @@ func TestPackImagePartitions_EncryptedMock(t *testing.T) {
 	}
 	_ = config.MockConfig{}
 }
+
+func TestPackImagePartitionsEncryptedUnalignedRoot(t *testing.T) {
+	tmp := t.TempDir()
+	mountDir := filepath.Join(tmp, "mounts")
+	stageRoot := filepath.Join(mountDir, "stage")
+	efiDir := filepath.Join(stageRoot, "efi")
+	bootDir := filepath.Join(stageRoot, "boot")
+	for _, d := range []string{efiDir, bootDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imgPath := filepath.Join(tmp, "disk.img")
+	if err := createSparseFile(imgPath, 80*1024*1024); err != nil {
+		t.Fatal(err)
+	}
+
+	mockRun := runner.NewMockRunner()
+	var plainImgSize int64
+	var cryptContainerSize int64
+	var sawCrypt bool
+	cfg := baseImageConfig()
+	cfg.Items["Imager.MountDir"] = []string{mountDir}
+	cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
+	fsenc := &filesystems.MockFsenc{
+		EncryptionEnabled_: true,
+		EncryptionKey_:     "SecretPass",
+	}
+	im, err := NewImager(cfg, &ostree.MockOstree{}, fsenc, &NewImagerOptions{Mode: ModeCreateImageFile})
+	if err != nil {
+		t.Fatalf("NewImager: %v", err)
+	}
+	im.runner = func(cmd *runner.Cmd) error {
+		if err := mockRun.Run(cmd); err != nil {
+			return err
+		}
+		if cmd.Name == "mkfs.btrfs" && len(cmd.Args) > 0 {
+			info, err := os.Stat(cmd.Args[len(cmd.Args)-1])
+			if err != nil {
+				return err
+			}
+			plainImgSize = info.Size()
+		}
+		if cmd.Name == "cryptsetup" && len(cmd.Args) > 0 {
+			sawCrypt = true
+			luksPath := cmd.Args[len(cmd.Args)-1]
+			info, err := os.Stat(luksPath)
+			if err != nil {
+				return err
+			}
+			cryptContainerSize = info.Size()
+			// Simulate cryptsetup reencrypt rounding regular file sizes up to 4 KiB.
+			if rem := cryptContainerSize % 4096; rem != 0 {
+				if err := os.Truncate(luksPath, cryptContainerSize+(4096-rem)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	im.SetRef("matrixos/amd64/dev/server")
+	im.SetImagePath(imgPath)
+	im.rootfsMount = stageRoot
+	im.efifsMount = efiDir
+	im.bootfsMount = bootDir
+	rootPartSize := int64(64*1024*1024 - 512)
+	im.imageLayout = &imagePartitionLayout{
+		efi:        partitionExtent{offsetBytes: 1024 * 1024, sizeBytes: 4 * 1024 * 1024},
+		boot:       partitionExtent{offsetBytes: 5 * 1024 * 1024, sizeBytes: 4 * 1024 * 1024},
+		root:       partitionExtent{offsetBytes: 9 * 1024 * 1024, sizeBytes: rootPartSize},
+		efiVolID:   "1234ABCD",
+		bootVolID:  "ABCD1234",
+		rootFsUUID: "11111111-1111-4111-8111-111111111111",
+		luksUUID:   "22222222-2222-4222-8222-222222222222",
+	}
+
+	if err := im.packImagePartitions(); err != nil {
+		t.Fatalf("packImagePartitions: %v", err)
+	}
+	if !sawCrypt {
+		t.Fatal("expected cryptsetup reencrypt invocation")
+	}
+	wantLuksSize := int64(64*1024*1024 - 4096)
+	if cryptContainerSize != wantLuksSize {
+		t.Errorf("expected aligned LUKS container size %d, got %d", wantLuksSize, cryptContainerSize)
+	}
+	if plainImgSize != wantLuksSize-luksReduceBytes {
+		t.Errorf("expected plain btrfs image size %d, got %d", wantLuksSize-luksReduceBytes, plainImgSize)
+	}
+	if cryptContainerSize > rootPartSize {
+		t.Errorf("LUKS container size %d exceeds partition size %d", cryptContainerSize, rootPartSize)
+	}
+}
+
+func TestAlignedLuksContainerSize(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      int64
+		want    int64
+		wantErr bool
+	}{
+		{name: "zero", in: 0, wantErr: true},
+		{name: "negative", in: -4096, wantErr: true},
+		{name: "equal_reduce", in: luksReduceBytes, wantErr: true},
+		{name: "rounds_down_to_reduce", in: luksReduceBytes + 512, wantErr: true},
+		{name: "min_valid", in: luksReduceBytes + luksAlignBytes, want: luksReduceBytes + luksAlignBytes},
+		{name: "unaligned_64m", in: 64*1024*1024 - 512, want: 64*1024*1024 - 4096},
+		{name: "aligned_64m", in: 64 * 1024 * 1024, want: 64 * 1024 * 1024},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := alignedLuksContainerSize(tc.in)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for input %d, got %d", tc.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for input %d: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Errorf("alignedLuksContainerSize(%d) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEncryptPartitionRootlessRejectsUnalignedSize(t *testing.T) {
+	tmp := t.TempDir()
+	plainPath := filepath.Join(tmp, "plain.img")
+	luksPath := filepath.Join(tmp, "luks.img")
+	if err := createSparseFile(plainPath, 4*1024*1024); err != nil {
+		t.Fatal(err)
+	}
+	fsenc := &filesystems.MockFsenc{
+		EncryptionEnabled_: true,
+		EncryptionKey_:     "SecretPass",
+	}
+	im, err := NewImager(baseImageConfig(), &ostree.MockOstree{}, fsenc, &NewImagerOptions{Mode: ModeCreateImageFile})
+	if err != nil {
+		t.Fatalf("NewImager: %v", err)
+	}
+	err = im.encryptPartitionRootless(plainPath, luksPath, 64*1024*1024-512, "22222222-2222-4222-8222-222222222222")
+	if err == nil {
+		t.Fatal("expected error for unaligned totalSize")
+	}
+	if !strings.Contains(err.Error(), "multiple of 4096") {
+		t.Errorf("expected alignment error, got: %v", err)
+	}
+}

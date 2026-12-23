@@ -25,6 +25,24 @@ import (
 // the LUKS2 header created by `cryptsetup reencrypt --reduce-device-size 32M`.
 const luksReduceBytes int64 = 32 * 1024 * 1024
 
+// luksAlignBytes is the 4 KiB I/O alignment required by `cryptsetup reencrypt`
+// on regular files so it does not extend the container image past the GPT
+// partition size when the partition has an odd number of 512-byte sectors.
+const luksAlignBytes int64 = 4096
+
+// alignedLuksContainerSize rounds partSize down to luksAlignBytes and
+// verifies enough room remains beyond luksReduceBytes for the payload.
+func alignedLuksContainerSize(partSize int64) (int64, error) {
+	if partSize <= 0 {
+		return 0, fmt.Errorf("root partition too small for LUKS2 header (%d bytes)", partSize)
+	}
+	aligned := (partSize / luksAlignBytes) * luksAlignBytes
+	if aligned <= luksReduceBytes {
+		return 0, fmt.Errorf("root partition too small for LUKS2 header (%d bytes, aligned %d bytes)", partSize, aligned)
+	}
+	return aligned, nil
+}
+
 const sparseCopyBufSize = 1 << 20 // 1 MiB
 
 // partitionExtent describes the byte offset and size of a GPT partition inside
@@ -548,6 +566,9 @@ func (im *Imager) encryptPartitionRootless(plainPath, luksPath string, totalSize
 	if totalSize <= luksReduceBytes {
 		return fmt.Errorf("encrypted root partition size (%d) must exceed %d bytes", totalSize, luksReduceBytes)
 	}
+	if totalSize%luksAlignBytes != 0 {
+		return fmt.Errorf("encrypted root partition size (%d) must be a multiple of %d bytes", totalSize, luksAlignBytes)
+	}
 	if err := createSparseFile(luksPath, totalSize); err != nil {
 		return fmt.Errorf("failed to create LUKS container image %s: %w", luksPath, err)
 	}
@@ -711,15 +732,16 @@ func (im *Imager) packImagePartitions() error {
 	// p3: ROOT (btrfs, optional rootless LUKS2)
 	rootImg := filepath.Join(packDir, "part3.img")
 	if im.encrypted {
-		if l.root.sizeBytes <= luksReduceBytes {
-			return fmt.Errorf("root partition too small for LUKS2 header (%d bytes)", l.root.sizeBytes)
-		}
-		plainImg := filepath.Join(packDir, "part3_plain.img")
-		im.Print("Packing encrypted ROOT partition (p3, btrfs+LUKS2, %d bytes) ...\n", l.root.sizeBytes)
-		if err := im.packBtrfsPartition(plainImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, l.root.sizeBytes-luksReduceBytes, "zstd:6"); err != nil {
+		luksSize, err := alignedLuksContainerSize(l.root.sizeBytes)
+		if err != nil {
 			return err
 		}
-		if err := im.encryptPartitionRootless(plainImg, rootImg, l.root.sizeBytes, l.luksUUID); err != nil {
+		plainImg := filepath.Join(packDir, "part3_plain.img")
+		im.Print("Packing encrypted ROOT partition (p3, btrfs+LUKS2, %d bytes) ...\n", luksSize)
+		if err := im.packBtrfsPartition(plainImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, luksSize-luksReduceBytes, "zstd:6"); err != nil {
+			return err
+		}
+		if err := im.encryptPartitionRootless(plainImg, rootImg, luksSize, l.luksUUID); err != nil {
 			return err
 		}
 	} else {
