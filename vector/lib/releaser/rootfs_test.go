@@ -3,14 +3,12 @@ package releaser
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"matrixos/vector/lib/config"
-	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/runner"
 	"matrixos/vector/lib/validation"
@@ -366,13 +364,6 @@ func TestPostCleanShrink_PrintsStartAndEndMessages(t *testing.T) {
 }
 
 func TestPostCleanShrink_MountSetupFailure(t *testing.T) {
-	// Mock Mount to fail so Setup returns an error.
-	origMount := filesystems.Mount
-	filesystems.Mount = func(source, target, fstype string, flags uintptr, data string) error {
-		return fmt.Errorf("mock mount failure")
-	}
-	t.Cleanup(func() { filesystems.Mount = origMount })
-
 	imageDir := t.TempDir()
 
 	cfg := &config.MockConfig{Items: map[string][]string{}, Bools: map[string]bool{}}

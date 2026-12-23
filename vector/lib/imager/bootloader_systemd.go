@@ -67,15 +67,7 @@ func (s *SystemdBootBootloader) Install() error {
 		return err
 	}
 
-	return s.installImageFiles(info)
-}
-
-// installImageFiles installs systemd-boot EFI binaries, directories, and a
-// random seed directly onto the ESP/boot directory (works on both staged
-// directories and mounted FAT32 partitions).
-func (s *SystemdBootBootloader) installImageFiles(info *bootloaderInstallInfo) error {
-	im := s.im
-	im.Print("Installing systemd-boot files directly into staged ESP/boot ...\n")
+	im.Print("Installing systemd-boot files directly into ESP/boot ...\n")
 
 	systemdEfiDir := filepath.Join(im.efifsMount, "EFI", "systemd")
 	for _, dir := range []string{
@@ -127,7 +119,7 @@ func (s *SystemdBootBootloader) installImageFiles(info *bootloaderInstallInfo) e
 		return fmt.Errorf("failed to write systemd-boot random seed: %w", err)
 	}
 
-	_, err := verifyEfiExecutable(info.efibootDir, info.efiExe, "systemd-boot install")
+	_, err = verifyEfiExecutable(info.efibootDir, info.efiExe, "systemd-boot install")
 	return err
 }
 

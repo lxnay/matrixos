@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -126,11 +127,14 @@ func parseSfdiskLayout(data []byte) (efi, boot, root partitionExtent, err error)
 		if p.Start <= 0 || p.Size <= 0 {
 			return efi, boot, root, fmt.Errorf("partition %d has invalid start=%d size=%d", i+1, p.Start, p.Size)
 		}
-		if p.Start > (1<<62)/ss || p.Size > (1<<62)/ss {
+		if p.Start > math.MaxInt64/ss || p.Size > math.MaxInt64/ss {
 			return efi, boot, root, fmt.Errorf("partition %d extent overflows int64", i+1)
 		}
 		offset := p.Start * ss
 		size := p.Size * ss
+		if size > math.MaxInt64-offset {
+			return efi, boot, root, fmt.Errorf("partition %d end overflows int64", i+1)
+		}
 		if i > 0 && offset < prevEnd {
 			return efi, boot, root, fmt.Errorf("partition %d overlaps previous partition (%d < %d)", i+1, offset, prevEnd)
 		}
@@ -228,10 +232,16 @@ func (im *Imager) partitionImageFile(efiSize, bootSize, imageSize string) (*imag
 		{"-n", "3:0:-10M", "-t", "3:" + rootPartType, "-u", "3:" + layout.rootPartUUID, im.imagePath},
 		{"-A", "3:set:59", im.imagePath},
 	}
-	for _, args := range sgdiskSteps {
-		if err := im.runCmd("sgdisk", args...); err != nil {
-			return nil, fmt.Errorf("sgdisk failed (%v): %w", args, err)
+	err = im.runTrackedDeviceOp("partition image file", func() error {
+		for _, args := range sgdiskSteps {
+			if err := im.runCmd("sgdisk", args...); err != nil {
+				return fmt.Errorf("sgdisk failed (%v): %w", args, err)
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	outRunner := im.outputRunner
@@ -362,11 +372,9 @@ func moveDirContents(srcDir, dstDir string) error {
 	for _, child := range children {
 		srcPath := filepath.Join(srcDir, child.Name())
 		dstPath := filepath.Join(dstDir, child.Name())
-		if err := os.Rename(srcPath, dstPath); err != nil {
-			// If destination exists as a directory, merge recursively.
+		if dstInfo, dErr := os.Lstat(dstPath); dErr == nil {
 			srcInfo, sErr := os.Lstat(srcPath)
-			dstInfo, dErr := os.Lstat(dstPath)
-			if sErr == nil && dErr == nil && srcInfo.IsDir() && dstInfo.IsDir() {
+			if sErr == nil && srcInfo.IsDir() && dstInfo.IsDir() {
 				if err := moveDirContents(srcPath, dstPath); err != nil {
 					return err
 				}
@@ -375,6 +383,11 @@ func moveDirContents(srcDir, dstDir string) error {
 				}
 				continue
 			}
+			return fmt.Errorf("case-insensitive filename collision merging %s into %s", srcPath, dstPath)
+		} else if !errors.Is(dErr, os.ErrNotExist) {
+			return fmt.Errorf("failed to stat %s: %w", dstPath, dErr)
+		}
+		if err := os.Rename(srcPath, dstPath); err != nil {
 			return fmt.Errorf("failed to merge %s into %s: %w", srcPath, dstPath, err)
 		}
 	}
@@ -503,6 +516,14 @@ func writeSparsePartition(dstPath string, offset int64, srcPath string, maxSize 
 	}
 	defer dst.Close()
 
+	dstInfo, err := dst.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat disk image %s: %w", dstPath, err)
+	}
+	if srcSize > math.MaxInt64-offset || offset+srcSize > dstInfo.Size() {
+		return fmt.Errorf("partition image %s (%d bytes at offset %d) exceeds disk image size (%d bytes)", srcPath, srcSize, offset, dstInfo.Size())
+	}
+
 	if err := copySparseExtents(dst, offset, src, srcSize); err != nil {
 		return fmt.Errorf("failed to splice %s into %s at offset %d: %w", srcPath, dstPath, offset, err)
 	}
@@ -527,7 +548,13 @@ func copySparseExtents(dst *os.File, dstOffset int64, src *os.File, srcSize int6
 			return nil
 		}
 		holeStart, err := unix.Seek(int(src.Fd()), dataStart, unix.SEEK_HOLE)
-		if err != nil || holeStart > srcSize {
+		if err != nil {
+			if !errors.Is(err, syscall.ENXIO) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.EOPNOTSUPP) {
+				return err
+			}
+			holeStart = srcSize
+		}
+		if holeStart <= dataStart || holeStart > srcSize {
 			holeStart = srcSize
 		}
 		if err := copyRangeFull(dst, dstOffset+dataStart, src, dataStart, holeStart-dataStart, buf); err != nil {
@@ -554,6 +581,9 @@ func copyRangeFull(dst *os.File, dstOffset int64, src *os.File, srcOffset, lengt
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if copied < length {
+					return io.ErrUnexpectedEOF
+				}
 				break
 			}
 			return err
@@ -588,8 +618,13 @@ func (im *Imager) encryptPartitionRootless(plainPath, luksPath string, totalSize
 
 	var stdin io.Reader
 	keyFileArg := "-"
-	if filesystems.FileExists(encKey) {
+	if info, err := os.Stat(encKey); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("encryption key path %s is not a regular file", encKey)
+		}
 		keyFileArg = encKey
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to stat encryption key path %s: %w", encKey, err)
 	} else {
 		stdin = strings.NewReader(encKey)
 	}
@@ -633,6 +668,10 @@ func (im *Imager) packVfatPartition(partImg, srcDir, label, volID string, ext pa
 }
 
 func (im *Imager) packBtrfsPartition(partImg, srcDir, label, fsUUID string, sizeBytes int64, compress string) error {
+	// Ensure root btrfs inode inherits 0755 instead of os.MkdirTemp's 0700.
+	if err := os.Chmod(srcDir, 0o755); err != nil {
+		return fmt.Errorf("failed to chmod %s to 0755: %w", srcDir, err)
+	}
 	if err := createSparseFile(partImg, sizeBytes); err != nil {
 		return fmt.Errorf("failed to create btrfs image %s: %w", partImg, err)
 	}
@@ -662,6 +701,10 @@ func detachStageSubdir(stagePath, dstPath string) error {
 // packImagePartitions packs staged efi, boot, and root directories into
 // filesystem images in userspace and splices them sparsely into im.imagePath.
 func (im *Imager) packImagePartitions() error {
+	return im.runTrackedDeviceOp("pack image partitions", im.packImagePartitionsLocked)
+}
+
+func (im *Imager) packImagePartitionsLocked() error {
 	l := im.imageLayout
 	if l == nil {
 		return errors.New("imageLayout is nil")
@@ -701,6 +744,9 @@ func (im *Imager) packImagePartitions() error {
 		return err
 	}
 	_ = os.Remove(efiImg)
+	if im.cleanupActiveOrRan() {
+		return errors.New("cleanup interrupted image packing after EFI partition")
+	}
 
 	// p2: BOOT (vfat or btrfs)
 	bootImg := filepath.Join(packDir, "part2.img")
@@ -728,6 +774,9 @@ func (im *Imager) packImagePartitions() error {
 		return fmt.Errorf("unsupported boot filesystem type %q: must be btrfs or vfat", bootFsType)
 	}
 	_ = os.Remove(bootImg)
+	if im.cleanupActiveOrRan() {
+		return errors.New("cleanup interrupted image packing after BOOT partition")
+	}
 
 	// p3: ROOT (btrfs, optional rootless LUKS2)
 	rootImg := filepath.Join(packDir, "part3.img")

@@ -534,3 +534,76 @@ func TestEncryptPartitionRootlessRejectsUnalignedSize(t *testing.T) {
 		t.Errorf("expected alignment error, got: %v", err)
 	}
 }
+
+func TestMoveDirContents_ExactNameCollisionError(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "efi")
+	dst := filepath.Join(tmp, "EFI")
+	for _, d := range []string{filepath.Join(src, "BOOT"), filepath.Join(dst, "BOOT")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, "BOOT", "same.efi"), []byte("src"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "BOOT", "same.efi"), []byte("dst"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := moveDirContents(src, dst)
+	if err == nil {
+		t.Fatal("expected collision error for exact-name file conflict")
+	}
+	// Original destination file must remain untouched.
+	got, rErr := os.ReadFile(filepath.Join(dst, "BOOT", "same.efi"))
+	if rErr != nil || string(got) != "dst" {
+		t.Errorf("dst file overwritten: got=%q err=%v", got, rErr)
+	}
+}
+
+func TestPackBtrfsPartition_ChmodsRootDirTo0755(t *testing.T) {
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "rootfs")
+	if err := os.Mkdir(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mockRun := runner.NewMockRunner()
+	im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, mockRun)
+	partImg := filepath.Join(tmp, "root.img")
+	if err := im.packBtrfsPartition(partImg, srcDir, "MRTEST", "11111111-1111-4111-8111-111111111111", 4*1024*1024, ""); err != nil {
+		t.Fatalf("packBtrfsPartition: %v", err)
+	}
+	fi, err := os.Stat(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := fi.Mode().Perm(); mode != 0o755 {
+		t.Errorf("srcDir mode = %o, want 0755", mode)
+	}
+}
+
+func TestWriteSparsePartition_RejectsExceedingDstSize(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src.img")
+	dst := filepath.Join(tmp, "dst.img")
+	if err := createSparseFile(src, 8192); err != nil {
+		t.Fatal(err)
+	}
+	if err := createSparseFile(dst, 12288); err != nil {
+		t.Fatal(err)
+	}
+	err := writeSparsePartition(dst, 8192, src, 8192)
+	if err == nil || !strings.Contains(err.Error(), "exceeds disk image size") {
+		t.Fatalf("expected dst bounds error, got: %v", err)
+	}
+}
+
+func TestPackImagePartitions_RefusesAfterCleanup(t *testing.T) {
+	im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
+	im.Cleanup()
+	err := im.packImagePartitions()
+	if err == nil || !strings.Contains(err.Error(), "cleanup already ran") {
+		t.Fatalf("expected cleanup refusal error, got: %v", err)
+	}
+}

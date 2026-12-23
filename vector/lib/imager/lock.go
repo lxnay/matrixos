@@ -17,7 +17,7 @@ func (im *Imager) ImageLockDir() (string, error) {
 
 func (im *Imager) ImageLockPath() (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 
 	ref, err := im.cleanAndStripRef()

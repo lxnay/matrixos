@@ -68,8 +68,8 @@ func (im *Imager) runCmd(name string, args ...string) error {
 
 // runTrackedDeviceOp executes a destructive partitioning or formatting
 // operation while holding an in-flight reservation so Cleanup() waits for it
-// before detaching loop devices or closing LUKS mappers, and refuses to start
-// once Cleanup() has started or completed.
+// before closing LUKS mappers or removing temp dirs, and refuses to start once
+// Cleanup() has started or completed.
 func (im *Imager) runTrackedDeviceOp(opDesc string, fn func() error) error {
 	if !im.beginTrackedOp() {
 		return fmt.Errorf("cleanup already ran; refusing to %s", opDesc)

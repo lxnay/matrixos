@@ -269,7 +269,7 @@ func (c *ImageCommand) runImage() error {
 
 	// Setup image (the main work) under an exclusive image lock.
 	return c.im.ExecuteWithImageLock(func() error {
-		// Register cleanups in reverse execution order (LIFO): unmount/detach
+		// Register cleanups in reverse execution order (LIFO): clean up
 		// imager resources first, close any remaining LUKS mappers second, and
 		// flush buffered printer output last.
 		c.PushCleanup(c.FlushPrinters)

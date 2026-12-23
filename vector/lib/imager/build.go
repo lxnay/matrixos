@@ -172,7 +172,7 @@ func (im *Imager) setupWholeDevice(device, efiSize, bootSize, imageSize string) 
 }
 
 // setupImageFile creates a sparse disk image file and partitions it directly
-// in userspace with pre-generated UUIDs/PARTUUIDs (no losetup or mount).
+// in userspace with pre-generated UUIDs/PARTUUIDs.
 func (im *Imager) setupImageFile(efiSize, bootSize, imageSize string) error {
 	imagePath, err := im.BuildImagePath()
 	if err != nil {

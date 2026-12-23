@@ -1,9 +1,11 @@
 package imager
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -457,16 +459,33 @@ func TestShowFinalFilesystemInfo(t *testing.T) {
 // --- ShowImageTestInfo Tests ---
 
 func TestShowImageTestInfo(t *testing.T) {
+	var out bytes.Buffer
 	im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
 	im.imagePath = "/tmp/test.img"
 	im.mode = ModeCreateImageFile
-	// Should not error with valid artifacts.
-	if err := im.ShowImageTestInfo([]string{"/tmp/test.img", "/tmp/test.img.xz"}); err != nil {
+	im.SetStdout(&out)
+
+	if err := im.ShowImageTestInfo([]string{"/tmp/test.img.qcow2", "/tmp/test.img.xz"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// Should not error with empty artifacts.
+	got := out.String()
+	if !strings.Contains(got, "vector dev vm -image /tmp/test.img.qcow2") {
+		t.Errorf("expected qcow2 VM hint, got:\n%s", got)
+	}
+	if !strings.Contains(got, "xz -dc /tmp/test.img.xz | dd") {
+		t.Errorf("expected xz flash hint, got:\n%s", got)
+	}
+
+	out.Reset()
 	if err := im.ShowImageTestInfo(nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	got = out.String()
+	if !strings.Contains(got, "vector dev vm -image /tmp/test.img") {
+		t.Errorf("expected raw VM hint, got:\n%s", got)
+	}
+	if !strings.Contains(got, "dd if=/tmp/test.img of=/dev/sdX") {
+		t.Errorf("expected uncompressed dd flash hint, got:\n%s", got)
 	}
 }
 

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
@@ -57,7 +60,7 @@ type IImager interface {
 	// post-processing (productionization, compression, signing).
 	Build(opts *BuildOptions) error
 	// Cleanup unmounts all mount points tracked by this Imager instance in
-	// reverse order, detaches loop devices, syncs, and removes temp dirs.
+	// reverse order, closes LUKS mappers, syncs when needed, and removes temp dirs.
 	// It is safe to call multiple times.
 	Cleanup()
 	// ExecuteWithImageLock acquires an exclusive file lock for the given ref,
@@ -226,8 +229,10 @@ func (im *Imager) Cleanup() {
 			im.fsenc.Cleanup()
 		}
 
-		// Sync buffers after umount/close.
-		syscall.Sync()
+		// Sync buffers only when real mounts or device-backed mode were active.
+		if len(mounts) > 0 || im.imageLayout == nil {
+			syscall.Sync()
+		}
 
 		// Re-drain only if new mounts were tracked during this pass.
 		im.trackMu.Lock()
@@ -250,6 +255,7 @@ func (im *Imager) Cleanup() {
 			failedTmpDirs = append(failedTmpDirs, tmpDir)
 			continue
 		}
+		clearImmutableOnOstreeDeploys(tmpDir)
 		im.Print("Removing temp dir %s\n", tmpDir)
 		if err := os.RemoveAll(tmpDir); err != nil {
 			im.PrintWarning("Warning: failed to remove temp dir %s: %v\n", tmpDir, err)
@@ -260,6 +266,28 @@ func (im *Imager) Cleanup() {
 		im.trackMu.Lock()
 		im.trackedTmpDirs = append(failedTmpDirs, im.trackedTmpDirs...)
 		im.trackMu.Unlock()
+	}
+}
+
+const fsImmutableFL = 0x10
+
+// clearImmutableOnOstreeDeploys clears FS_IMMUTABLE_FL on deployed OSTree
+// directories under tmpDir so os.RemoveAll succeeds when running as host root.
+func clearImmutableOnOstreeDeploys(tmpDir string) {
+	matches, err := filepath.Glob(filepath.Join(tmpDir, "ostree", "deploy", "*", "deploy", "*"))
+	if err != nil {
+		return
+	}
+	for _, path := range matches {
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		flags, err := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS)
+		if err == nil && (flags&fsImmutableFL) != 0 {
+			_ = unix.IoctlSetPointerInt(int(f.Fd()), unix.FS_IOC_SETFLAGS, flags&^fsImmutableFL)
+		}
+		_ = f.Close()
 	}
 }
 

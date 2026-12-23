@@ -29,7 +29,7 @@ func (im *Imager) buildImagePath(suffix string) (string, error) {
 // cleanAndStripRef cleans a remote prefix and removes the -full suffix from the stored ref.
 func (im *Imager) cleanAndStripRef() (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 	return ostree.CleanAndStripRef(im.ostree)
 }
@@ -125,7 +125,7 @@ func (im *Imager) ExtractReleaseVersion() (string, error) {
 
 func (im *Imager) BuildImagePath() (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 	ref := ostree.CleanRemoteFromRef(im.ref)
 	suffix := refToSuffix(ref) + ".img"
@@ -134,7 +134,7 @@ func (im *Imager) BuildImagePath() (string, error) {
 
 func (im *Imager) BuildImagePathWithReleaseVersion(releaseVersion string) (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 	if releaseVersion == "" {
 		return "", errors.New("missing releaseVersion parameter")
@@ -284,9 +284,26 @@ func (im *Imager) ShowImageTestInfo(artifacts []string) error {
 		}
 	}
 
+	vmImage := im.imagePath
+	flashImage := im.imagePath
+	compressed := false
+	for _, a := range artifacts {
+		switch {
+		case strings.HasSuffix(a, ".img.qcow2"):
+			vmImage = a
+		case strings.HasSuffix(a, ".img.xz"):
+			flashImage = a
+			compressed = true
+		}
+	}
+
 	im.Print("How to test:\n")
-	im.Print("    # vector dev vm -image %s -memory 8G -interactive\n", im.imagePath)
+	im.Print("    # vector dev vm -image %s -memory 8G -interactive\n", vmImage)
 	im.Print("To move to a USB stick:\n")
-	im.Print("    xz -dc %s | dd of=/dev/sdX bs=4M conv=sparse,fsync status=progress\n", im.imagePath)
+	if compressed {
+		im.Print("    xz -dc %s | dd of=/dev/sdX bs=4M conv=sparse,fsync status=progress\n", flashImage)
+	} else {
+		im.Print("    dd if=%s of=/dev/sdX bs=4M conv=sparse,fsync status=progress\n", flashImage)
+	}
 	return nil
 }

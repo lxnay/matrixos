@@ -178,9 +178,8 @@ func (f *Fsenc) LuksEncrypt(devicePath, desiredLuksDevice string) error {
 	luksName := filepath.Base(desiredLuksDevice)
 
 	// Hold openMu across closed-check and luksFormat so Cleanup() waits for an
-	// in-flight luksFormat before returning (preventing Imager.Cleanup from
-	// detaching the underlying loop device mid-format) and so luksFormat cannot
-	// start after Cleanup() has already run.
+	// in-flight luksFormat before returning and so luksFormat cannot start
+	// after Cleanup() has already run.
 	if err := f.runUnderOpenLock(
 		fmt.Sprintf("cleanup already ran; refusing to format LUKS device %s", devicePath),
 		fmt.Sprintf("cryptsetup luksFormat failed on %s", devicePath),
