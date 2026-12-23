@@ -24,6 +24,10 @@ var (
 
 	// allMailCommand is the mail program used to send build-result emails.
 	allMailCommand = "mutt"
+
+	// selfExecutable resolves the current vector binary path for subprocess
+	// dispatch of releases/images in rootless mode. Replaceable in tests.
+	selfExecutable = os.Executable
 )
 
 // AllCommand orchestrates a full build-and-release cycle:
@@ -145,10 +149,6 @@ func (c *AllCommand) parseArgs(args []string) error {
 		c.fs.PrintDefaults()
 	}
 	if err := c.fs.Parse(args); err != nil {
-		return err
-	}
-
-	if err := requireRoot(); err != nil {
 		return err
 	}
 
@@ -321,6 +321,23 @@ func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
 		args = append(args, onlyReleasesFlag)
 	}
 
+	if needsUserNS() {
+		exe, err := selfExecutable()
+		if err != nil {
+			return false, fmt.Errorf("failed to resolve vector executable: %w", err)
+		}
+		cmd := runner.Cmd{
+			Name:   exe,
+			Args:   append([]string{"build", "images"}, args...),
+			Stdout: c.StdoutWriter(),
+			Stderr: c.StderrWriter(),
+		}
+		if err := c.cmdRunner(&cmd); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
 	cmd := NewImagesCommand()
 	if err := cmd.Init(args); err != nil {
 		return false, err
@@ -370,15 +387,49 @@ func (c *AllCommand) buildReleases(builtSeeders []string) ([]string, bool, error
 		args = append(args, onlySeedersFlag)
 	}
 
-	cmd := NewReleasesCommand()
-	if err := cmd.Init(args); err != nil {
-		return nil, false, err
-	}
-	if err := cmd.Run(); err != nil {
-		return nil, false, err
-	}
+	var releases []string
+	if needsUserNS() {
+		tmpF, err := os.CreateTemp("", "matrixos-built-releases-*.txt")
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to create built-releases temp file: %w", err)
+		}
+		tmpPath := tmpF.Name()
+		_ = tmpF.Close()
+		defer os.Remove(tmpPath)
 
-	releases := cmd.BuiltReleases // copy.
+		exe, err := selfExecutable()
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to resolve vector executable: %w", err)
+		}
+		subArgs := append([]string{"build", "releases", "--built-releases-file=" + tmpPath}, args...)
+		cmd := runner.Cmd{
+			Name:   exe,
+			Args:   subArgs,
+			Stdout: c.StdoutWriter(),
+			Stderr: c.StderrWriter(),
+		}
+		if err := c.cmdRunner(&cmd); err != nil {
+			return nil, false, err
+		}
+		data, err := os.ReadFile(tmpPath)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to read built-releases file %s: %w", tmpPath, err)
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				releases = append(releases, trimmed)
+			}
+		}
+	} else {
+		cmd := NewReleasesCommand()
+		if err := cmd.Init(args); err != nil {
+			return nil, false, err
+		}
+		if err := cmd.Run(); err != nil {
+			return nil, false, err
+		}
+		releases = cmd.BuiltReleases // copy.
+	}
 
 	if c.onBuildServer {
 		// We do not want to reference a remote in the release branches built

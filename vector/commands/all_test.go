@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/runner"
 )
 
 func TestAllCommandName(t *testing.T) {
@@ -25,19 +26,69 @@ func TestNewAllCommand(t *testing.T) {
 	}
 }
 
-func TestAllParseArgsNotRoot(t *testing.T) {
+func TestAllParseArgsNonRootAllowed(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewAllCommand()
-	err := cmd.parseArgs([]string{})
-	if err == nil {
-		t.Fatal("expected error for non-root, got nil")
+	if err := cmd.parseArgs([]string{}); err != nil {
+		t.Fatalf("expected non-root parseArgs to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("unexpected error: %v", err)
-	}
+}
+
+func TestAllRootlessSubprocessDispatch(t *testing.T) {
+	origNeeds := needsUserNS
+	origSelf := selfExecutable
+	defer func() {
+		needsUserNS = origNeeds
+		selfExecutable = origSelf
+	}()
+	needsUserNS = func() bool { return true }
+	selfExecutable = func() (string, error) { return "/opt/vector", nil }
+
+	t.Run("BuildReleasesUsesSubprocessAndReadsFile", func(t *testing.T) {
+		var got *runner.Cmd
+		cmd := NewAllCommand()
+		cmd.onBuildServer = true
+		cmd.cmdRunner = func(c *runner.Cmd) error {
+			got = c
+			for _, a := range c.Args {
+				if p, ok := strings.CutPrefix(a, "--built-releases-file="); ok {
+					return os.WriteFile(p, []byte("origin:matrixos/amd64/dev/bedrock\n\n"), 0o644)
+				}
+			}
+			return nil
+		}
+
+		releases, done, err := cmd.buildReleases([]string{"00-bedrock"})
+		if err != nil || done {
+			t.Fatalf("buildReleases: releases=%v done=%v err=%v", releases, done, err)
+		}
+		if got == nil || got.Name != "/opt/vector" || len(got.Args) < 3 || got.Args[0] != "build" || got.Args[1] != "releases" {
+			t.Fatalf("unexpected subprocess command: %+v", got)
+		}
+		if len(releases) != 1 || releases[0] != "matrixos/amd64/dev/bedrock" {
+			t.Errorf("releases = %v, want [matrixos/amd64/dev/bedrock]", releases)
+		}
+	})
+
+	t.Run("BuildImagesUsesSubprocess", func(t *testing.T) {
+		var got *runner.Cmd
+		cmd := NewAllCommand()
+		cmd.cmdRunner = func(c *runner.Cmd) error {
+			got = c
+			return nil
+		}
+
+		built, err := cmd.buildImages([]string{"matrixos/amd64/dev/bedrock"})
+		if err != nil || !built {
+			t.Fatalf("buildImages: built=%v err=%v", built, err)
+		}
+		if got == nil || got.Name != "/opt/vector" || len(got.Args) < 3 || got.Args[0] != "build" || got.Args[1] != "images" {
+			t.Fatalf("unexpected subprocess command: %+v", got)
+		}
+	})
 }
 
 func TestAllParseArgsDefaults(t *testing.T) {
