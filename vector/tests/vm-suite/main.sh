@@ -228,6 +228,99 @@ test.ostree_status() {
     fi
 }
 
+test.fs_preservation() {
+    local actual=""
+
+    # Directory modes (/sysroot must be 755, /tmp and /var/tmp sticky 1777).
+    local dir_spec=""
+    for dir_spec in "/sysroot:755" "/tmp:1777" "/var/tmp:1777"; do
+        local dir_path="${dir_spec%:*}"
+        local want_mode="${dir_spec#*:}"
+        actual=$(stat -c '%a' -- "${dir_path}")
+        if [[ "${actual}" != "${want_mode}" ]]; then
+            echo "Unexpected mode for ${dir_path}: got ${actual}, want ${want_mode}"
+            return 1
+        fi
+    done
+
+    # Setuid root binaries.
+    local bin=""
+    for bin in /usr/bin/su /usr/bin/passwd /usr/bin/sudo /usr/bin/mount /usr/bin/umount /usr/bin/newuidmap /usr/bin/newgidmap; do
+        if [[ ! -e "${bin}" ]]; then
+            echo "Missing expected setuid binary: ${bin}"
+            return 1
+        fi
+        actual=$(stat -c '%a %u:%g' -- "${bin}")
+        if [[ "${actual}" != "4755 0:0" ]]; then
+            echo "Unexpected mode/owner for ${bin}: got ${actual}, want 4755 0:0"
+            return 1
+        fi
+    done
+
+    # Setgid and non-root-group service binaries.
+    actual=$(stat -c '%a %U:%G' -- /usr/bin/unix_chkpwd)
+    if [[ "${actual}" != "2755 root:shadow" ]]; then
+        echo "Unexpected mode/owner for /usr/bin/unix_chkpwd: got ${actual}, want 2755 root:shadow"
+        return 1
+    fi
+    if [[ -e /usr/libexec/dbus-daemon-launch-helper ]]; then
+        actual=$(stat -c '%a %U:%G' -- /usr/libexec/dbus-daemon-launch-helper)
+        if [[ "${actual}" != "4110 root:messagebus" ]]; then
+            echo "Unexpected mode/owner for /usr/libexec/dbus-daemon-launch-helper: got ${actual}, want 4110 root:messagebus"
+            return 1
+        fi
+    fi
+
+    # File capabilities and raw 20-byte v2 security.capability xattr.
+    local ping_cap=""
+    ping_cap=$(getcap /usr/bin/ping 2>/dev/null || true)
+    if [[ "${ping_cap}" != *"cap_net_raw"* ]]; then
+        echo "Missing cap_net_raw on /usr/bin/ping: got '${ping_cap}'"
+        return 1
+    fi
+    if command -v getfattr >/dev/null 2>&1; then
+        local ping_xattr=""
+        ping_xattr=$(getfattr -d -m '^security\.capability$' -e hex /usr/bin/ping 2>/dev/null || true)
+        if ! [[ "${ping_xattr}" =~ security\.capability=0x00000002[0-9a-f]{32}([^0-9a-f]|$) ]]; then
+            echo "Expected 20-byte v2 security.capability on /usr/bin/ping, got: ${ping_xattr}"
+            return 1
+        fi
+    fi
+
+    # Zero leaked host subuids/subgids (>= 65536).
+    local bad_uids=""
+    bad_uids=$(find /usr /etc /var -xdev \( -uid +65535 -o -gid +65535 \) 2>/dev/null | head -n 5 || true)
+    if [[ -n "${bad_uids}" ]]; then
+        echo "Found leaked high UIDs/GIDs (>= 65536):"
+        echo "${bad_uids}"
+        return 1
+    fi
+
+    # OSTree hardlink preservation.
+    local bash_nlink=""
+    bash_nlink=$(stat -c '%h' -- /usr/bin/bash)
+    if [[ "${bash_nlink}" -lt 2 ]]; then
+        echo "Expected /usr/bin/bash hardlink count >= 2, got ${bash_nlink}"
+        return 1
+    fi
+
+    # Btrfs reflink support on /var/tmp.
+    local ref_tmp=""
+    ref_tmp=$(mktemp -d /var/tmp/reflink-test.XXXXXX)
+    if ! dd if=/dev/urandom of="${ref_tmp}/src" bs=1M count=1 status=none; then
+        rm -rf -- "${ref_tmp}"
+        echo "failed to create reflink test file in ${ref_tmp}"
+        return 1
+    fi
+    local ref_rc=0
+    cp --reflink=always -- "${ref_tmp}/src" "${ref_tmp}/dst" || ref_rc=$?
+    rm -rf -- "${ref_tmp}"
+    if [[ "${ref_rc}" -ne 0 ]]; then
+        echo "cp --reflink=always failed on /var/tmp"
+        return 1
+    fi
+}
+
 test.flatpak() {
     if _is_gnome || _is_cosmic; then
         if ! flatpak remotes -d | grep ^flathub; then
@@ -268,6 +361,7 @@ main() {
         test.portage
         test.systemctl_status
         test.ostree_status
+        test.fs_preservation
         test.flatpak
         test.setupOS
         test.jailbreak
