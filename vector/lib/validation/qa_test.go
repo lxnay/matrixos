@@ -12,6 +12,7 @@ import (
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/runner"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -509,6 +510,85 @@ func TestQA_BugsReproducers(t *testing.T) {
 		err = q.verifyWithPrivateRepo("/.", nil)
 		if err == nil || !strings.Contains(err.Error(), "matrixOS.PrivateGitRepoPath") {
 			t.Errorf("verifyWithPrivateRepo('/.') error = %v, want error mentioning matrixOS.PrivateGitRepoPath", err)
+		}
+	})
+}
+
+func TestHasValidSubIDRange(t *testing.T) {
+	tmp := t.TempDir()
+	p := filepath.Join(tmp, "subuid")
+	content := "# comment\n\nalice:100000:65536\nbob:200000:1000\n1005:300000:65536\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ok, err := hasValidSubIDRange(p, "alice", "1000", 65536)
+	if err != nil || !ok {
+		t.Errorf("alice should be valid: ok=%v err=%v", ok, err)
+	}
+	ok, err = hasValidSubIDRange(p, "bob", "1001", 65536)
+	if err != nil || ok {
+		t.Errorf("bob range is too short: ok=%v err=%v", ok, err)
+	}
+	ok, err = hasValidSubIDRange(p, "charlie", "1005", 65536)
+	if err != nil || !ok {
+		t.Errorf("numeric uid 1005 should be valid: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestVerifyRootlessSetup(t *testing.T) {
+	origSubuid := subuidPath
+	origSubgid := subgidPath
+	origClone := unprivilegedUsernsClonePath
+	origUser := currentUser
+	origLookPath := lookPath
+	defer func() {
+		subuidPath = origSubuid
+		subgidPath = origSubgid
+		unprivilegedUsernsClonePath = origClone
+		currentUser = origUser
+		lookPath = origLookPath
+	}()
+
+	tmp := t.TempDir()
+	su := filepath.Join(tmp, "subuid")
+	sg := filepath.Join(tmp, "subgid")
+	cl := filepath.Join(tmp, "unprivileged_userns_clone")
+	subuidPath = su
+	subgidPath = sg
+	unprivilegedUsernsClonePath = cl
+	lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+
+	os.WriteFile(su, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(sg, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(cl, []byte("1\n"), 0o644)
+
+	q, _ := New(&config.MockConfig{})
+	// Call with valid mocked user lookup.
+	t.Run("Valid", func(t *testing.T) {
+		orig := currentUser
+		currentUser = func() (*user.User, error) {
+			return &user.User{Username: "alice", Uid: "1000"}, nil
+		}
+		defer func() { currentUser = orig }()
+		if err := q.VerifyRootlessSetup(); err != nil {
+			t.Errorf("expected nil, got %v", err)
+		}
+	})
+
+	t.Run("MissingSubuidAndDisabledClone", func(t *testing.T) {
+		orig := currentUser
+		currentUser = func() (*user.User, error) {
+			return &user.User{Username: "bob", Uid: "1001"}, nil
+		}
+		defer func() { currentUser = orig }()
+		os.WriteFile(cl, []byte("0\n"), 0o644)
+		err := q.VerifyRootlessSetup()
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "unprivileged_userns_clone") || !strings.Contains(err.Error(), "sudo ./dev/install.sh") {
+			t.Errorf("unexpected error message: %v", err)
 		}
 	})
 }

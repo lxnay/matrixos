@@ -13,9 +13,22 @@ import (
 	"matrixos/vector/lib/filesystems"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+)
+
+const minSubIDCount = 65536
+
+var (
+	getEuid                     = os.Geteuid
+	subuidPath                  = "/etc/subuid"
+	subgidPath                  = "/etc/subgid"
+	unprivilegedUsernsClonePath = "/proc/sys/kernel/unprivileged_userns_clone"
+	currentUser                 = user.Current
+	lookPath                    = exec.LookPath
 )
 
 type QA struct {
@@ -345,11 +358,83 @@ func (q *QA) VerifyReleaserEnvironmentSetup(imageDir string) error {
 	})
 }
 
+// hasValidSubIDRange reports whether path grants username or uid at least
+// minCount subordinate IDs.
+func hasValidSubIDRange(path, username, uid string, minCount int) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		parts := strings.Split(trimmed, ":")
+		if len(parts) < 3 {
+			continue
+		}
+		if parts[0] != username && parts[0] != uid {
+			continue
+		}
+		start, errStart := strconv.Atoi(parts[1])
+		count, errCount := strconv.Atoi(parts[2])
+		if errStart == nil && errCount == nil && start >= 0 && count >= minCount {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// VerifyRootlessSetup checks host prerequisites required for unprivileged
+// multi-UID seeding (newuidmap, newgidmap, /etc/subuid, /etc/subgid, and
+// kernel.unprivileged_userns_clone).
+func (q *QA) VerifyRootlessSetup() error {
+	var errs []string
+	for _, bin := range []string{"newuidmap", "newgidmap"} {
+		if _, err := lookPath(bin); err != nil {
+			errs = append(errs, fmt.Sprintf("%s not found", bin))
+		}
+	}
+	if data, err := os.ReadFile(unprivilegedUsernsClonePath); err == nil {
+		if strings.TrimSpace(string(data)) == "0" {
+			errs = append(errs, "kernel.unprivileged_userns_clone is 0")
+		}
+	}
+	u, err := currentUser()
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("unable to determine current user: %v", err))
+	} else {
+		for _, p := range []string{subuidPath, subgidPath} {
+			ok, err := hasValidSubIDRange(p, u.Username, u.Uid, minSubIDCount)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("cannot read %s: %v", p, err))
+			} else if !ok {
+				errs = append(errs, fmt.Sprintf("%s lacks a range of >= %d IDs for user %q", p, minSubIDCount, u.Username))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf(
+			"%s; run \"sudo ./dev/install.sh\" to configure rootless seeding",
+			strings.Join(errs, "; "),
+		)
+	}
+	return nil
+}
+
 // VerifySeederEnvironmentSetup checks tools for seeder
 func (q *QA) VerifySeederEnvironmentSetup(imageDir string) error {
-	return q.verifyWithPrivateRepo(imageDir, []string{
+	err := q.verifyWithPrivateRepo(imageDir, []string{
 		"chroot", "git", "gpg", "openssl", "ostree", "unshare", "wget",
 	})
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(imageDir) == "/" && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
 }
 
 // VerifyImagerEnvironmentSetup checks tools for imager
