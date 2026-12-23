@@ -207,6 +207,14 @@ EOF
     run main releases --only-seeders=00-bedrock
     [ "$status" -eq 0 ]
     [[ "$output" == *"ARGS: build releases --only-seeders=00-bedrock"* ]]
+
+    run main image --ref matrixos/amd64/dev/bedrock --local-ostree
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build image --ref matrixos/amd64/dev/bedrock --local-ostree"* ]]
+
+    run main images --local-ostree
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build images --local-ostree"* ]]
 }
 
 @test "main skips root check and warning when --help is passed" {

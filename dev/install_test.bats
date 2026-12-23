@@ -170,7 +170,7 @@ EOF
 
 @test "install: _check_or_configure_workspace_dirs detects unwritable release dirs in check mode" {
     local rel_dir=""
-    for rel_dir in "ostree" "ostree/repo" "out/ostree-gpg-private"; do
+    for rel_dir in "ostree" "ostree/repo" "out/ostree-gpg-private" "out/images" "out/mounts"; do
         mkdir -p "${MATRIXOS_DEV_DIR}/${rel_dir}"
         chmod 0555 "${MATRIXOS_DEV_DIR}/${rel_dir}"
         run _check_or_configure_workspace_dirs "lxnay" "users" "1"

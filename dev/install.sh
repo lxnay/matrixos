@@ -416,9 +416,12 @@ _check_or_configure_workspace_dirs() {
         "${MATRIXOS_DEV_DIR}/locks"
         "${MATRIXOS_DEV_DIR}/locks/seeder"
         "${MATRIXOS_DEV_DIR}/locks/releaser"
+        "${MATRIXOS_DEV_DIR}/locks/imager"
         "${MATRIXOS_DEV_DIR}/logs"
         "${MATRIXOS_DEV_DIR}/ostree"
         "${MATRIXOS_DEV_DIR}/out"
+        "${MATRIXOS_DEV_DIR}/out/images"
+        "${MATRIXOS_DEV_DIR}/out/mounts"
         "${MATRIXOS_DEV_DIR}/out/seeder"
         "${MATRIXOS_DEV_DIR}/out/seeder/downloads"
         "${MATRIXOS_DEV_DIR}/out/seeder/distfiles"
@@ -431,11 +434,13 @@ _check_or_configure_workspace_dirs() {
         "${MATRIXOS_DEV_DIR}/out/ostree-gpg-private"
     )
     # Safe to chown recursively (no symlinks followed): none of these hold
-    # mapped subuid chroot trees. ostree/repo uses --mode=archive.
+    # mapped subuid chroot/staging trees. ostree/repo uses --mode=archive.
+    # NEVER chown -R out/mounts or out/seeder/{chroots,distfiles,binpkgs}.
     local recursive_dirs=(
         "${MATRIXOS_DEV_DIR}/locks"
         "${MATRIXOS_DEV_DIR}/logs"
         "${MATRIXOS_DEV_DIR}/ostree"
+        "${MATRIXOS_DEV_DIR}/out/images"
         "${MATRIXOS_DEV_DIR}/out/ostree-gpg-private"
         "${MATRIXOS_DEV_DIR}/out/seeder/downloads"
         "${MATRIXOS_DEV_DIR}/out/seeder/gpg-keys"

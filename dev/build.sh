@@ -73,7 +73,7 @@ _check_prerequisites() {
 main() {
     local subcmd="all"
     case "${1:-}" in
-        seeds|release|releases)
+        seeds|release|releases|image|images)
             subcmd="${1}"
             shift
             ;;
