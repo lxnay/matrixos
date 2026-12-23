@@ -107,7 +107,7 @@ EOF
     [ "$status" -eq 0 ]
 }
 
-@test "_check_prerequisites fails with remediation when install.sh --check fails" {
+@test "_check_prerequisites fails when install.sh --check fails" {
     cat > "${STUB_BIN}/id" << 'EOF'
 #!/bin/bash
 echo "1000"
@@ -122,8 +122,7 @@ EOF
 
     run _check_prerequisites
     [ "$status" -eq 1 ]
-    [[ "$output" == *"sudo"* ]]
-    [[ "$output" == *"install.sh"* ]]
+    [[ "$output" == *"missing subuid"* ]]
 }
 
 # --- _print_build_warning ---
@@ -230,4 +229,22 @@ EOF
     # Should NOT print the build warning
     [[ "$output" != *"ATTENTION PLEASE"* ]]
     [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --help"* ]]
+}
+
+@test "main shifts explicit all subcommand so trailing flags are preserved" {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "0"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+
+    run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
 }

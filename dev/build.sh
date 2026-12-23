@@ -13,7 +13,7 @@ fi
 set -eu
 
 if [ -z "${MATRIXOS_DEV_DIR:-}" ]; then
-    MATRIXOS_DEV_DIR="$(realpath $(dirname "${0}")/../)"
+    MATRIXOS_DEV_DIR="$(realpath "$(dirname "${0}")/../")"
 fi
 
 
@@ -65,7 +65,6 @@ _check_prerequisites() {
         return 1
     fi
     if ! "${install_script}" --check; then
-        echo "Run: sudo ${install_script}" >&2
         return 1
     fi
 }
@@ -73,7 +72,7 @@ _check_prerequisites() {
 main() {
     local subcmd="all"
     case "${1:-}" in
-        seeds|release|releases|image|images)
+        all|seeds|release|releases|image|images)
             subcmd="${1}"
             shift
             ;;

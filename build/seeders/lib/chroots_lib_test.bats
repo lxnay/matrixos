@@ -634,7 +634,7 @@ STUB
     [ "${lines[-1]}" = "3" ]
 }
 
-@test "_try_get_procs prefers cgroup limits over SEEDER_MAX_PROCS and SEEDER_MAX_MEM_GIB" {
+@test "_try_get_procs caps unconstrained cgroup limits with SEEDER_MAX_PROCS and SEEDER_MAX_MEM_GIB" {
     chroots_lib.try_get_cgroup_cpuset() { echo "6"; }
     chroots_lib.try_get_cgroup_memory_max() { echo "32"; }
 
@@ -642,9 +642,21 @@ STUB
     export SEEDER_MAX_MEM_GIB=4
     run chroots_lib._try_get_procs
     [ "$status" -eq 0 ]
-    [[ "$output" != *"Using SEEDER_MAX_PROCS"* ]]
-    [[ "$output" != *"Using SEEDER_MAX_MEM_GIB"* ]]
-    [ "${lines[-1]}" = "6" ]
+    [[ "$output" == *"Using SEEDER_MAX_PROCS=2"* ]]
+    [[ "$output" == *"Using SEEDER_MAX_MEM_GIB=4"* ]]
+    [ "${lines[-1]}" = "2" ]
+}
+
+@test "_try_get_procs clamps num_gib_procs to at least 1 when SEEDER_MAX_MEM_GIB is 1" {
+    chroots_lib.try_get_cgroup_cpuset() { return 1; }
+    chroots_lib.try_get_cgroup_cpu_max() { return 1; }
+    chroots_lib.try_get_cgroup_memory_max() { return 1; }
+
+    export SEEDER_MAX_PROCS=4
+    export SEEDER_MAX_MEM_GIB=1
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [ "${lines[-1]}" = "1" ]
 }
 
 @test "_try_get_procs ignores invalid SEEDER_MAX_PROCS values" {

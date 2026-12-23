@@ -1,6 +1,6 @@
 #!/bin/bash
-# This script is used to prepare the chroot environment for a seed, release or image
-# and then execute the chroot() syscall to start the seeding process.
+# This script is used to prepare the chroot environment for a seed or release
+# and then execute the chroot() syscall to start the target process.
 # This script is effectively the entrypoint for unshare and acts as PID 1, until
 # the exec call at the end (which makes the target seeding script PID 1).
 #
@@ -93,6 +93,14 @@ maybe_mount_private_git() {
         return 1
     fi
 
+    if [ -z "${DEFAULT_PRIVATE_GIT_REPO_PATH:-}" ] || [ "${DEFAULT_PRIVATE_GIT_REPO_PATH}" = "/" ]; then
+        echo "DEFAULT_PRIVATE_GIT_REPO_PATH is empty or '/', unable to mount private git repository." >&2
+        return 1
+    fi
+    if [ -z "${SEEDER_PRIVATE_GIT_REPO_PATH:-}" ]; then
+        echo "SEEDER_PRIVATE_GIT_REPO_PATH is not set, unable to mount private git repository." >&2
+        return 1
+    fi
     local dst_private_git="${chroot_dir%/}/${DEFAULT_PRIVATE_GIT_REPO_PATH#/}"
     mkdir -p "${dst_private_git}"
     if ! mountpoint -q "${dst_private_git}"; then
@@ -201,7 +209,9 @@ maybe_mount_cgroup2() {
     mkdir -p "${dst_cgroup}"
     if ! mountpoint -q "${dst_cgroup}"; then
         echo "Mounting cgroup2 on ${dst_cgroup} ..."
-        if ! mount -t cgroup2 none "${dst_cgroup}"; then
+        if mount -t cgroup2 none "${dst_cgroup}"; then
+            mount --make-private "${dst_cgroup}"
+        else
             echo "WARNING: unable to mount cgroup2 on ${dst_cgroup}; continuing without cgroupfs." >&2
         fi
     else
@@ -224,11 +234,19 @@ setup_chroot_env() {
     fi
     echo "init.sh: Runner type is ${runner_type}."
 
-    if [ "${runner_type}" = "seeder" ]; then
-        maybe_mount_distfiles "${chroot_dir}"
-        maybe_mount_binpkgs "${chroot_dir}"
-        maybe_mount_private_git "${chroot_dir}"
-    fi
+    case "${runner_type}" in
+        seeder)
+            maybe_mount_distfiles "${chroot_dir}"
+            maybe_mount_binpkgs "${chroot_dir}"
+            maybe_mount_private_git "${chroot_dir}"
+            ;;
+        releaser)
+            ;;
+        *)
+            echo "Unknown RUNNER_TYPE '${runner_type}' (expected 'seeder' or 'releaser')." >&2
+            return 1
+            ;;
+    esac
 
     maybe_mount_sys "${chroot_dir}"
     maybe_mount_cgroup2 "${chroot_dir}"
@@ -238,7 +256,7 @@ setup_chroot_env() {
 }
 
 setup_cgroups() {
-    chroot_dir="${1}"
+    local chroot_dir="${1}"
     if [ -z "${chroot_dir}" ]; then
         echo "chroot_dir is not set, unable to setup cgroups." >&2
         return 1
@@ -279,6 +297,10 @@ setup_cgroups() {
 }
 
 main() {
+    if [ "$#" -lt 2 ]; then
+        echo "Usage: ${0} <chroot_dir> <target_exec> [args...]" >&2
+        return 1
+    fi
     local chroot_dir="${1}"
     shift
 

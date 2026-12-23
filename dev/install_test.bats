@@ -6,6 +6,7 @@ setup() {
     export TEST_TMPDIR
     export MATRIXOS_DEV_DIR="${TEST_TMPDIR}/matrixos"
     mkdir -p "${MATRIXOS_DEV_DIR}/dev"
+    touch "${MATRIXOS_DEV_DIR}/.matrixos"
 
     export SUBUID_FILE="${TEST_TMPDIR}/subuid"
     export SUBGID_FILE="${TEST_TMPDIR}/subgid"
@@ -84,7 +85,7 @@ EOF
 @test "install: _validate_target_user rejects root in apply mode" {
     run _validate_target_user "root" "0"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"refusing to configure rootless seeding for user 'root'"* ]]
+    [[ "$output" == *"refusing to check or configure rootless builds for user 'root'"* ]]
 }
 
 @test "install: _validate_target_user rejects invalid characters" {
@@ -160,25 +161,66 @@ EOF
 }
 
 @test "install: _check_or_configure_workspace_dirs detects unwritable directory in check mode" {
+    local cur_uid
+    cur_uid=$(id -u)
     mkdir -p "${MATRIXOS_DEV_DIR}/locks"
     chmod 0555 "${MATRIXOS_DEV_DIR}/locks"
-    run _check_or_configure_workspace_dirs "lxnay" "users" "1"
+    run _check_or_configure_workspace_dirs "lxnay" "users" "${cur_uid}" "1"
     chmod 0755 "${MATRIXOS_DEV_DIR}/locks"
     [ "$status" -eq 1 ]
     [[ "$output" == *"not writable"* ]]
 }
 
 @test "install: _check_or_configure_workspace_dirs detects unwritable release dirs in check mode" {
+    local cur_uid
+    cur_uid=$(id -u)
     local rel_dir=""
     for rel_dir in "ostree" "ostree/repo" "out/ostree-gpg-private" "out/images" "out/mounts"; do
         mkdir -p "${MATRIXOS_DEV_DIR}/${rel_dir}"
         chmod 0555 "${MATRIXOS_DEV_DIR}/${rel_dir}"
-        run _check_or_configure_workspace_dirs "lxnay" "users" "1"
+        run _check_or_configure_workspace_dirs "lxnay" "users" "${cur_uid}" "1"
         chmod 0755 "${MATRIXOS_DEV_DIR}/${rel_dir}"
         [ "$status" -eq 1 ]
         [[ "$output" == *"${rel_dir}"* ]]
         [[ "$output" == *"not writable"* ]]
     done
+}
+
+@test "install: _subid_entry_status checks only first matching entry" {
+    printf 'alice:100000:1000\nalice:200000:65536\n' > "${SUBUID_FILE}"
+    local rc=0
+    _subid_entry_status "${SUBUID_FILE}" "alice" "1000" 65536 || rc=$?
+    [ "$rc" -eq 2 ]
+}
+
+@test "install: _append_subid_line adds missing newline before appending" {
+    printf 'bob:100000:65536' > "${SUBUID_FILE}"
+    run _append_subid_line "${SUBUID_FILE}" "alice" "165536" "65536"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "${SUBUID_FILE}")" -eq 2 ]
+    [ "$(head -n1 "${SUBUID_FILE}")" = "bob:100000:65536" ]
+    [ "$(tail -n1 "${SUBUID_FILE}")" = "alice:165536:65536" ]
+}
+
+@test "install: _check_or_configure_workspace_dirs rejects missing .matrixos marker" {
+    rm -f "${MATRIXOS_DEV_DIR}/.matrixos"
+    run _check_or_configure_workspace_dirs "lxnay" "users" "$(id -u)" "1"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *".matrixos"* ]]
+}
+
+@test "install: _check_or_configure_sysctls preserves existing applicable keys" {
+    echo "0" > "${PROC_SYS_DIR}/kernel/unprivileged_userns_clone"
+    echo "28633" > "${PROC_SYS_DIR}/user/max_user_namespaces"
+    cat > "${STUB_BIN}/sysctl" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+    chmod +x "${STUB_BIN}/sysctl"
+    run _check_or_configure_sysctls "0"
+    [ "$status" -eq 0 ]
+    grep -q "kernel.unprivileged_userns_clone = 1" "${SYSCTL_FILE}"
+    grep -q "user.max_user_namespaces = 28633" "${SYSCTL_FILE}"
 }
 
 @test "install: main refuses apply mode when non-root" {
@@ -197,7 +239,13 @@ EOF
     cur_user=$(id -un)
     run main --check --user "${cur_user}"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"Rootless seeding prerequisites are missing"* ]]
+    [[ "$output" == *"Rootless build prerequisites are missing"* ]]
+}
+
+@test "install: main --check rejects root user" {
+    run main --check --user root
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"refusing to check or configure rootless builds for user 'root'"* ]]
 }
 
 @test "install: main --check succeeds when prerequisites are satisfied" {
@@ -211,5 +259,5 @@ EOF
 
     run main --check --user "${cur_user}"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"OK: rootless seeding prerequisites satisfied"* ]]
+    [[ "$output" == *"OK: rootless build prerequisites satisfied"* ]]
 }

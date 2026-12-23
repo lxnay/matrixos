@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh - Idempotent one-time host setup for rootless matrixOS seeding.
+# install.sh - Idempotent one-time host setup for rootless matrixOS builds.
 #
 # Run as root once per build host/user:
 #   sudo ./dev/install.sh [--user <username>]
@@ -27,7 +27,7 @@ _usage() {
     cat << 'EOF'
 Usage: dev/install.sh [options]
 
-Idempotent one-time host setup for rootless matrixOS seeding.
+Idempotent one-time host setup for rootless matrixOS builds.
 
 Options:
   --check            Verify prerequisites without modifying the system (no root required)
@@ -56,7 +56,7 @@ _validate_target_user() {
         echo "ERROR: target username is empty." >&2
         return 1
     fi
-    if ! [[ "${target_user}" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    if ! [[ "${target_user}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]*$ ]]; then
         echo "ERROR: invalid target username '${target_user}'." >&2
         return 1
     fi
@@ -64,22 +64,23 @@ _validate_target_user() {
         echo "ERROR: user '${target_user}' does not exist." >&2
         return 1
     fi
-    if [ "${check_only}" != "1" ] && [ "${target_user}" = "root" ]; then
-        echo "ERROR: refusing to configure rootless seeding for user 'root'." >&2
-        echo "Specify an unprivileged user with: sudo ${0} --user <username>" >&2
+    if [ "${target_user}" = "root" ]; then
+        echo "ERROR: refusing to check or configure rootless builds for user 'root'." >&2
+        echo "Specify an unprivileged user with: ${0} --user <username>" >&2
         return 1
     fi
 }
 
 _has_file_privilege() {
     local bin_path="${1}"
+    local req_cap="${2}"
     if [ -u "${bin_path}" ]; then
         return 0
     fi
     if command -v getcap >/dev/null 2>&1; then
         local caps=""
         caps=$(getcap "${bin_path}" 2>/dev/null || true)
-        if [[ "${caps}" == *"cap_setuid"* ]] || [[ "${caps}" == *"cap_setgid"* ]]; then
+        if [[ "${caps}" == *"${req_cap}"* ]]; then
             return 0
         fi
     fi
@@ -96,11 +97,14 @@ _check_required_binaries() {
             ok=1
         fi
     done
-    for bin in newuidmap newgidmap; do
+    local spec=""
+    for spec in "newuidmap:cap_setuid" "newgidmap:cap_setgid"; do
+        local bin="${spec%%:*}"
+        local req_cap="${spec#*:}"
         local bin_path=""
         bin_path=$(command -v "${bin}" 2>/dev/null || true)
-        if [ -n "${bin_path}" ] && ! _has_file_privilege "${bin_path}"; then
-            echo "ERROR: '${bin_path}' lacks setuid bit or cap_setuid/cap_setgid file capabilities." >&2
+        if [ -n "${bin_path}" ] && ! _has_file_privilege "${bin_path}" "${req_cap}"; then
+            echo "ERROR: '${bin_path}' lacks setuid bit or ${req_cap} file capability." >&2
             echo "Reinstall shadow/uidmap so rootless multi-UID mapping can work." >&2
             ok=1
         fi
@@ -108,7 +112,10 @@ _check_required_binaries() {
     return "${ok}"
 }
 
-_has_valid_subid_range() {
+# Checks ONLY the first matching entry for (user || uid), matching
+# util-linux `unshare --user --map-auto` semantics.
+# Return codes: 0 = valid, 1 = missing, 2 = first entry too small/malformed.
+_subid_entry_status() {
     local file="${1}"
     local target_user="${2}"
     local target_uid="${3}"
@@ -119,12 +126,21 @@ _has_valid_subid_range() {
     fi
     awk -F: -v user="${target_user}" -v uid="${target_uid}" -v min="${min_count}" '
         /^[[:space:]]*(#|$)/ { next }
-        ($1 == user || $1 == uid) && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && ($3 + 0) >= (min + 0) {
+        ($1 == user || $1 == uid) {
+            if ($2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && ($3 + 0) >= (min + 0)) {
+                status = 0
+            } else {
+                status = 2
+            }
             found = 1
-            exit 0
+            exit status
         }
-        END { exit found ? 0 : 1 }
+        END { if (!found) exit 1 }
     ' "${file}"
+}
+
+_has_valid_subid_range() {
+    _subid_entry_status "${@}"
 }
 
 _find_free_subid_start() {
@@ -176,11 +192,22 @@ _append_subid_line() {
         return 1
     fi
     local tmp=""
-    tmp=$(mktemp "$(dirname "${file}")/.matrixos-subid.XXXXXX")
+    tmp=$(mktemp "$(dirname "${file}")/.matrixos-subid.XXXXXX") || return 1
     if [ -f "${file}" ]; then
         if ! cp -p -- "${file}" "${tmp}"; then
             rm -f -- "${tmp}"
             return 1
+        fi
+        # Ensure existing non-empty file ends with a newline before appending.
+        if [ -s "${tmp}" ]; then
+            local last_byte=""
+            last_byte=$(tail -c 1 -- "${tmp}" | od -An -tx1 | tr -d '[:space:]')
+            if [ "${last_byte}" != "0a" ]; then
+                if ! printf '\n' >> "${tmp}"; then
+                    rm -f -- "${tmp}"
+                    return 1
+                fi
+            fi
         fi
     fi
     if ! printf '%s:%s:%s\n' "${target_user}" "${start}" "${count}" >> "${tmp}" || \
@@ -196,17 +223,32 @@ _ensure_subid_ranges() {
     local target_uid="${2}"
     local check_only="${3}"
 
+    local uid_status=0
+    local gid_status=0
+    _subid_entry_status "${SUBUID_FILE}" "${target_user}" "${target_uid}" "${MIN_SUBID_COUNT}" || uid_status=$?
+    _subid_entry_status "${SUBGID_FILE}" "${target_user}" "${target_uid}" "${MIN_SUBID_COUNT}" || gid_status=$?
+
     local need_uid=0
     local need_gid=0
-    if ! _has_valid_subid_range "${SUBUID_FILE}" "${target_user}" "${target_uid}" "${MIN_SUBID_COUNT}"; then
+    if [ "${uid_status}" -ne 0 ]; then
         need_uid=1
     fi
-    if ! _has_valid_subid_range "${SUBGID_FILE}" "${target_user}" "${target_uid}" "${MIN_SUBID_COUNT}"; then
+    if [ "${gid_status}" -ne 0 ]; then
         need_gid=1
     fi
 
     if [ "${need_uid}" -eq 0 ] && [ "${need_gid}" -eq 0 ]; then
         return 0
+    fi
+
+    if [ "${uid_status}" -eq 2 ] || [ "${gid_status}" -eq 2 ]; then
+        if [ "${uid_status}" -eq 2 ]; then
+            echo "ERROR: first entry for '${target_user}' in ${SUBUID_FILE} has fewer than ${MIN_SUBID_COUNT} IDs (unshare --map-auto only uses the first entry); expand or replace it manually." >&2
+        fi
+        if [ "${gid_status}" -eq 2 ]; then
+            echo "ERROR: first entry for '${target_user}' in ${SUBGID_FILE} has fewer than ${MIN_SUBID_COUNT} IDs (unshare --map-auto only uses the first entry); expand or replace it manually." >&2
+        fi
+        return 1
     fi
 
     if [ "${check_only}" = "1" ]; then
@@ -220,14 +262,21 @@ _ensure_subid_ranges() {
     fi
 
     if [ ! -e "${SUBUID_FILE}" ]; then
-        install -m 0644 /dev/null "${SUBUID_FILE}"
+        if ! install -m 0644 /dev/null "${SUBUID_FILE}"; then
+            return 1
+        fi
     fi
     if [ ! -e "${SUBGID_FILE}" ]; then
-        install -m 0644 /dev/null "${SUBGID_FILE}"
+        if ! install -m 0644 /dev/null "${SUBGID_FILE}"; then
+            return 1
+        fi
     fi
 
     local start=""
-    start=$(_find_free_subid_start "${SUBUID_FILE}" "${SUBGID_FILE}" "${MIN_SUBID_COUNT}")
+    if ! start=$(_find_free_subid_start "${SUBUID_FILE}" "${SUBGID_FILE}" "${MIN_SUBID_COUNT}") || ! [[ "${start}" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: failed to find a free subuid/subgid range of ${MIN_SUBID_COUNT} IDs." >&2
+        return 1
+    fi
     local end=$(( start + MIN_SUBID_COUNT - 1 ))
 
     if [ "${need_uid}" -eq 1 ] && [ "${need_gid}" -eq 1 ] && \
@@ -236,18 +285,28 @@ _ensure_subid_ranges() {
         if usermod --add-subuids "${start}-${end}" --add-subgids "${start}-${end}" -- "${target_user}" 2>/dev/null; then
             echo "Added subuid/subgid range ${start}-${end} for '${target_user}' via usermod."
         else
-            _append_subid_line "${SUBUID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}"
-            _append_subid_line "${SUBGID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}"
+            _append_subid_line "${SUBUID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}" || return 1
+            _append_subid_line "${SUBGID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}" || return 1
             echo "Added subuid/subgid range ${start}-${end} for '${target_user}'."
         fi
     else
         if [ "${need_uid}" -eq 1 ]; then
-            _append_subid_line "${SUBUID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}"
-            echo "Added subuid range ${start}-${end} for '${target_user}'."
+            if [ "${SUBUID_FILE}" = "/etc/subuid" ] && command -v usermod >/dev/null 2>&1 && \
+               usermod --add-subuids "${start}-${end}" -- "${target_user}" 2>/dev/null; then
+                echo "Added subuid range ${start}-${end} for '${target_user}' via usermod."
+            else
+                _append_subid_line "${SUBUID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}" || return 1
+                echo "Added subuid range ${start}-${end} for '${target_user}'."
+            fi
         fi
         if [ "${need_gid}" -eq 1 ]; then
-            _append_subid_line "${SUBGID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}"
-            echo "Added subgid range ${start}-${end} for '${target_user}'."
+            if [ "${SUBGID_FILE}" = "/etc/subgid" ] && command -v usermod >/dev/null 2>&1 && \
+               usermod --add-subgids "${start}-${end}" -- "${target_user}" 2>/dev/null; then
+                echo "Added subgid range ${start}-${end} for '${target_user}' via usermod."
+            else
+                _append_subid_line "${SUBGID_FILE}" "${target_user}" "${start}" "${MIN_SUBID_COUNT}" || return 1
+                echo "Added subgid range ${start}-${end} for '${target_user}'."
+            fi
         fi
     fi
 
@@ -271,14 +330,21 @@ _write_file_if_changed() {
         local existing=""
         existing=$(cat "${dst}")
         if [ "${existing}" = "${content}" ]; then
+            local cur_mode=""
+            cur_mode=$(stat -c '%a' -- "${dst}" 2>/dev/null || true)
+            local want_mode="${mode#0}"
+            if [ -n "${cur_mode}" ] && [ "${cur_mode}" != "${want_mode}" ]; then
+                chmod "${mode}" -- "${dst}" || return 2
+                return 0
+            fi
             return 1
         fi
     fi
     local dir=""
     dir=$(dirname "${dst}")
-    mkdir -p -- "${dir}"
+    mkdir -p -- "${dir}" || return 2
     local tmp=""
-    tmp=$(mktemp "${dir}/.matrixos-tmp.XXXXXX")
+    tmp=$(mktemp "${dir}/.matrixos-tmp.XXXXXX") || return 2
     if ! printf '%s\n' "${content}" > "${tmp}" || \
        ! chmod "${mode}" "${tmp}" || \
        ! mv -f -- "${tmp}" "${dst}"; then
@@ -294,7 +360,8 @@ _check_or_configure_sysctls() {
     local max_ns_sysctl="${PROC_SYS_DIR}/user/max_user_namespaces"
     local apparmor_sysctl="${PROC_SYS_DIR}/kernel/apparmor_restrict_unprivileged_userns"
     local ok=0
-    local lines=()
+    local apply_lines=()
+    local persist_lines=()
 
     if [ -r "${clone_sysctl}" ]; then
         local val=""
@@ -304,8 +371,11 @@ _check_or_configure_sysctls() {
                 echo "ERROR: kernel.unprivileged_userns_clone is 0 (unprivileged user namespaces disabled)." >&2
                 ok=1
             else
-                lines+=("kernel.unprivileged_userns_clone = 1")
+                apply_lines+=("kernel.unprivileged_userns_clone = 1")
+                persist_lines+=("kernel.unprivileged_userns_clone = 1")
             fi
+        elif [ "${check_only}" != "1" ]; then
+            persist_lines+=("kernel.unprivileged_userns_clone = 1")
         fi
     fi
 
@@ -317,8 +387,11 @@ _check_or_configure_sysctls() {
                 echo "ERROR: user.max_user_namespaces is ${max_ns} (< ${MIN_USER_NAMESPACES})." >&2
                 ok=1
             else
-                lines+=("user.max_user_namespaces = ${RECOMMENDED_USER_NAMESPACES}")
+                apply_lines+=("user.max_user_namespaces = ${RECOMMENDED_USER_NAMESPACES}")
+                persist_lines+=("user.max_user_namespaces = ${RECOMMENDED_USER_NAMESPACES}")
             fi
+        elif [ "${check_only}" != "1" ]; then
+            persist_lines+=("user.max_user_namespaces = ${RECOMMENDED_USER_NAMESPACES}")
         fi
     fi
 
@@ -331,9 +404,9 @@ _check_or_configure_sysctls() {
         fi
     fi
 
-    if [ "${check_only}" != "1" ] && [ "${#lines[@]}" -gt 0 ]; then
+    if [ "${check_only}" != "1" ] && [ "${#apply_lines[@]}" -gt 0 ]; then
         local content=""
-        content=$(printf '%s\n' "${lines[@]}")
+        content=$(printf '%s\n' "${persist_lines[@]}")
         local wf_rc=0
         _write_file_if_changed "${SYSCTL_FILE}" 0644 "${content}" || wf_rc=$?
         if [ "${wf_rc}" -eq 0 ]; then
@@ -343,10 +416,24 @@ _check_or_configure_sysctls() {
         fi
         if command -v sysctl >/dev/null 2>&1; then
             local entry=""
-            for entry in "${lines[@]}"; do
+            for entry in "${apply_lines[@]}"; do
                 local key="${entry%% =*}"
                 local value="${entry#*= }"
-                sysctl -w "${key}=${value}" >/dev/null
+                if ! sysctl -w "${key}=${value}" >/dev/null; then
+                    echo "ERROR: sysctl -w ${key}=${value} failed." >&2
+                    return 1
+                fi
+            done
+        else
+            local entry=""
+            for entry in "${apply_lines[@]}"; do
+                local key="${entry%% =*}"
+                local value="${entry#*= }"
+                local proc_path="${PROC_SYS_DIR}/${key//./\/}"
+                if ! printf '%s\n' "${value}" > "${proc_path}"; then
+                    echo "ERROR: failed to apply ${key}=${value} (sysctl not installed and write to ${proc_path} failed)." >&2
+                    return 1
+                fi
             done
         fi
     fi
@@ -376,6 +463,8 @@ _check_or_configure_systemd_delegation() {
             elif [[ " ${ctrls} " != *" cpuset "* ]]; then
                 echo "WARNING: cpuset controller not delegated to user@${target_uid}.service (cpu.max throttling will be used)." >&2
             fi
+        else
+            echo "WARNING: unable to read ${cg_ctl}; skipping cgroup v2 delegation check." >&2
         fi
         return 0
     fi
@@ -387,7 +476,10 @@ Delegate=cpu cpuset io memory pids"
     if [ "${wf_rc}" -eq 0 ]; then
         echo "Wrote ${SYSTEMD_DELEGATE_FILE}."
         if command -v systemctl >/dev/null 2>&1; then
-            systemctl daemon-reload
+            if ! systemctl daemon-reload; then
+                echo "ERROR: systemctl daemon-reload failed." >&2
+                return 1
+            fi
             echo "Reloaded systemd daemon."
         fi
     elif [ "${wf_rc}" -ne 1 ]; then
@@ -397,17 +489,56 @@ Delegate=cpu cpuset io memory pids"
     if [ -r "${cg_ctl}" ]; then
         local ctrls=""
         ctrls=$(cat "${cg_ctl}")
-        if [[ " ${ctrls} " != *" cpuset "* ]]; then
+        if [[ " ${ctrls} " != *" memory "* ]]; then
+            echo "NOTE: user@${target_uid}.service does not yet have memory delegated (${ctrls})."
+            echo "NOTE: soft resource limits will apply until you re-login."
+        elif [[ " ${ctrls} " != *" cpuset "* ]]; then
             echo "NOTE: user@${target_uid}.service does not yet have cpuset delegated (${ctrls})."
-            echo "NOTE: cpu.max throttling works immediately; re-login (or restart user@${target_uid}.service) to activate cpuset."
+            echo "NOTE: cpu.max throttling works immediately; re-login to activate cpuset."
         fi
+    fi
+}
+
+_is_dir_writable_by_user() {
+    local dir="${1}"
+    local target_user="${2}"
+    local target_uid="${3}"
+    if [ "$(id -u)" = "${target_uid}" ]; then
+        [ -w "${dir}" ]
+        return $?
+    fi
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "${target_user}" -- test -w "${dir}" 2>/dev/null
+        return $?
+    fi
+    if command -v su >/dev/null 2>&1; then
+        su -s /bin/sh "${target_user}" -c 'test -w "$1"' _ "${dir}" 2>/dev/null
+        return $?
+    fi
+    echo "ERROR: cannot verify writability of '${dir}' for '${target_user}' (missing runuser/su)." >&2
+    return 1
+}
+
+_validate_workspace_root() {
+    if [ -z "${MATRIXOS_DEV_DIR}" ] || [ "${MATRIXOS_DEV_DIR}" = "/" ]; then
+        echo "ERROR: refusing to operate on invalid MATRIXOS_DEV_DIR='${MATRIXOS_DEV_DIR}'." >&2
+        return 1
+    fi
+    if [ ! -e "${MATRIXOS_DEV_DIR}/.matrixos" ]; then
+        echo "ERROR: MATRIXOS_DEV_DIR='${MATRIXOS_DEV_DIR}' does not contain a .matrixos marker file." >&2
+        return 1
     fi
 }
 
 _check_or_configure_workspace_dirs() {
     local target_user="${1}"
     local target_group="${2}"
-    local check_only="${3}"
+    local target_uid="${3}"
+    local check_only="${4}"
+
+    if ! _validate_workspace_root; then
+        return 1
+    fi
 
     # Top-level dirs we create and chown non-recursively.
     # NEVER chown -R out/seeder/chroots, distfiles, or binpkgs because they
@@ -450,7 +581,7 @@ _check_or_configure_workspace_dirs() {
         local ok=0
         local dir=""
         for dir in "${top_dirs[@]}" "${optional_check_dirs[@]}"; do
-            if [ -d "${dir}" ] && [ ! -w "${dir}" ]; then
+            if [ -d "${dir}" ] && ! _is_dir_writable_by_user "${dir}" "${target_user}" "${target_uid}"; then
                 echo "ERROR: directory '${dir}' is not writable by '${target_user}'." >&2
                 ok=1
             fi
@@ -464,12 +595,25 @@ _check_or_configure_workspace_dirs() {
             echo "ERROR: refusing to chown symlink '${dir}'." >&2
             return 1
         fi
-        mkdir -p -- "${dir}"
-        chown -h -- "${target_user}:${target_group}" "${dir}"
+        if ! mkdir -p -- "${dir}"; then
+            echo "ERROR: failed to create directory '${dir}'." >&2
+            return 1
+        fi
+        if ! chown -h -- "${target_user}:${target_group}" "${dir}"; then
+            echo "ERROR: failed to chown '${dir}' to '${target_user}:${target_group}'." >&2
+            return 1
+        fi
     done
     for dir in "${recursive_dirs[@]}"; do
-        if [ -d "${dir}" ] && [ ! -L "${dir}" ]; then
-            chown -R -P -- "${target_user}:${target_group}" "${dir}"
+        if [ -L "${dir}" ]; then
+            echo "ERROR: refusing to recursively chown symlink '${dir}'." >&2
+            return 1
+        fi
+        if [ -d "${dir}" ]; then
+            if ! chown -h -R -P -- "${target_user}:${target_group}" "${dir}"; then
+                echo "ERROR: failed to recursively chown '${dir}' to '${target_user}:${target_group}'." >&2
+                return 1
+            fi
         fi
     done
     echo "Configured workspace directory ownership for '${target_user}:${target_group}'."
@@ -533,21 +677,21 @@ main() {
     if ! _check_or_configure_systemd_delegation "${target_user}" "${target_uid}" "${check_only}"; then
         ok=1
     fi
-    if ! _check_or_configure_workspace_dirs "${target_user}" "${target_group}" "${check_only}"; then
+    if ! _check_or_configure_workspace_dirs "${target_user}" "${target_group}" "${target_uid}" "${check_only}"; then
         ok=1
     fi
 
     if [ "${ok}" -ne 0 ]; then
         if [ "${check_only}" = "1" ]; then
-            echo "Rootless seeding prerequisites are missing. Run: sudo ${0} --user ${target_user}" >&2
+            echo "Rootless build prerequisites are missing. Run: sudo ${0} --user ${target_user}" >&2
         fi
         return 1
     fi
 
     if [ "${check_only}" = "1" ]; then
-        echo "OK: rootless seeding prerequisites satisfied for '${target_user}'."
+        echo "OK: rootless build prerequisites satisfied for '${target_user}'."
     else
-        echo "OK: rootless seeding host setup complete for '${target_user}'."
+        echo "OK: rootless build host setup complete for '${target_user}'."
     fi
 }
 
