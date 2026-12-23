@@ -1,6 +1,7 @@
 package cgroups
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -467,6 +468,104 @@ func TestEnableControllers_FallsBackToCPU(t *testing.T) {
 	if useCpuset {
 		t.Error("expected cpu fallback when cpusPerWorker < 1")
 	}
+}
+
+func TestCommonAncestorCgroup(t *testing.T) {
+	cases := []struct {
+		a, b, want string
+	}{
+		{"/sys/fs/cgroup/user.slice/user-1000.slice/session-1.scope", "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/vector-1.scope", "/sys/fs/cgroup/user.slice/user-1000.slice"},
+		{"/sys/fs/cgroup/a/b", "/sys/fs/cgroup/a/b", "/sys/fs/cgroup/a/b"},
+		{"/sys/fs/cgroup/a", "/sys/fs/cgroup/a/b/c", "/sys/fs/cgroup/a"},
+	}
+	for _, tc := range cases {
+		if got := commonAncestorCgroup(tc.a, tc.b); got != tc.want {
+			t.Errorf("commonAncestorCgroup(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestIsStrictSubdir(t *testing.T) {
+	if isStrictSubdir("/sys/fs/cgroup", "/sys/fs/cgroup") {
+		t.Error("root itself must not be considered strict subdir")
+	}
+	if isStrictSubdir("/sys/fs/cgroup", "/sys/fs/cgroup/../etc") {
+		t.Error("escaped path must be rejected")
+	}
+	if !isStrictSubdir("/sys/fs/cgroup", "/sys/fs/cgroup/user.slice/user-1000.slice/foo.scope") {
+		t.Error("nested scope dir should be accepted")
+	}
+}
+
+func TestCreateRootlessParentCgroup_UnavailableWhenNoSystemdRun(t *testing.T) {
+	orig := systemdRunBin
+	systemdRunBin = "nonexistent-systemd-run-binary-xyz"
+	defer func() { systemdRunBin = orig }()
+
+	_, _, err := createRootlessParentCgroup(t.TempDir())
+	if err == nil || !errors.Is(err, ErrCgroupUnavailable) {
+		t.Errorf("expected ErrCgroupUnavailable, got %v", err)
+	}
+}
+
+func TestScopeHolder_StopIsIdempotent(t *testing.T) {
+	var nilHolder *scopeHolder
+	nilHolder.stop()
+
+	sh := &scopeHolder{}
+	sh.stop()
+	sh.stop()
+}
+
+func TestStartScopeHolder_NoSystemdSpecifierEscapeAndStopsCleanly(t *testing.T) {
+	tmp := t.TempDir()
+	fakeRoot := filepath.Join(tmp, "cgroup")
+	scopeDir := filepath.Join(fakeRoot, "user.slice", "test.scope")
+	if err := os.MkdirAll(scopeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	procFile := filepath.Join(tmp, "proc_cgroup")
+	if err := os.WriteFile(procFile, []byte("0::/user.slice/test.scope\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(tmp, "args.log")
+	fakeBin := filepath.Join(tmp, "systemd-run")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %q
+# Locate holder script after "-- /bin/sh -c" and reject literal "$$".
+prev=""
+holder=""
+for arg in "$@"; do
+    if [ "$prev" = "-c" ]; then
+        holder="$arg"
+        break
+    fi
+    prev="$arg"
+done
+case "$holder" in
+    *'$$'*)
+        echo "holder script contains systemd-escaped \$\$" >&2
+        exit 1
+        ;;
+esac
+exec /bin/sh -c "$holder" _ %q %q
+`, argsLog, fakeRoot, procFile)
+	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	sh, gotDir, err := startScopeHolder(fakeBin, fakeRoot, procFile)
+	if err != nil {
+		t.Fatalf("startScopeHolder failed: %v", err)
+	}
+	if gotDir != scopeDir {
+		t.Errorf("got scope dir %q, want %q", gotDir, scopeDir)
+	}
+	if data, err := os.ReadFile(filepath.Join(scopeDir, "init", "cgroup.procs")); err != nil || string(data) != "0\n" {
+		t.Errorf("expected init/cgroup.procs to contain '0\\n', got %q (err=%v)", string(data), err)
+	}
+	sh.stop()
+	sh.stop()
 }
 
 // --- enableRootControllers ---

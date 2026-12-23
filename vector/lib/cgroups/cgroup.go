@@ -3,11 +3,16 @@
 package cgroups
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -21,12 +26,55 @@ const (
 	cpuPeriod           = 100000
 )
 
+// ErrCgroupUnavailable is returned when rootless delegated cgroup v2 cannot be
+// established on the current host or session. Callers may degrade gracefully
+// to soft resource limits.
+var ErrCgroupUnavailable = errors.New("cgroups: delegated cgroup v2 unavailable")
+
 var (
 	poolSeq                atomic.Uint64
+	getEuid                = os.Geteuid
+	selfCgroupFile         = "/proc/self/cgroup"
+	systemdRunBin          = "systemd-run"
+	scopeStartTimeout      = 10 * time.Second
+	scopeStopTimeout       = 2 * time.Second
 	cgroupRemoveFunc       = os.Remove
 	cgroupRemoveMaxRetries = 10
 	cgroupRemoveRetryDelay = 25 * time.Millisecond
 )
+
+// scopeHolder tracks the transient delegated systemd user scope used when
+// running rootless. Closing stdin allows the holder shell to exit cleanly.
+type scopeHolder struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	initDir string
+	done    chan struct{}
+}
+
+func (sh *scopeHolder) stop() {
+	if sh == nil {
+		return
+	}
+	if sh.stdin != nil {
+		_ = sh.stdin.Close()
+		sh.stdin = nil
+	}
+	if sh.done != nil {
+		select {
+		case <-sh.done:
+		case <-time.After(scopeStopTimeout):
+			if sh.cmd != nil && sh.cmd.Process != nil {
+				_ = sh.cmd.Process.Kill()
+			}
+			<-sh.done
+		}
+	}
+	if sh.initDir != "" {
+		_ = removeCgroupDir(sh.initDir, true)
+		sh.initDir = ""
+	}
+}
 
 // workerCgroup holds the state for a single per-worker cgroup.
 type workerCgroup struct {
@@ -43,6 +91,7 @@ type WorkerPool struct {
 	staleDirs []string
 	opts      *WorkerPoolOptions
 	useCpuset bool
+	scope     *scopeHolder
 }
 
 // WorkerPoolOptions contains the resource limits for a worker pool.
@@ -91,28 +140,46 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 		return nil, fmt.Errorf("cgroups: MemPerWorkerBytes must be > 0")
 	}
 
-	root := opts.cgroupRoot()
+	root := filepath.Clean(opts.cgroupRoot())
 
 	// Verify cgroup v2 is available.
 	subCtl := filepath.Join(root, "cgroup.subtree_control")
 	if _, err := os.Stat(subCtl); err != nil {
+		if opts.CgroupRoot == "" && getEuid() != 0 {
+			return nil, fmt.Errorf("%w: %s not available: %v", ErrCgroupUnavailable, subCtl, err)
+		}
 		return nil, fmt.Errorf("cgroups: cgroup v2 not available (%s): %w", subCtl, err)
 	}
 
-	// Try to enable controllers on the root cgroup so they are
-	// available for delegation into our child hierarchy.  This is
-	// best-effort — the root may already have them, or we may lack
-	// permission, both of which are fine.
-	enableRootControllers(subCtl)
+	var parentDir string
+	var scope *scopeHolder
+	rootless := opts.CgroupRoot == "" && getEuid() != 0
+	if rootless {
+		var err error
+		parentDir, scope, err = createRootlessParentCgroup(root)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Try to enable controllers on the root cgroup so they are
+		// available for delegation into our child hierarchy.  This is
+		// best-effort — the root may already have them, or we may lack
+		// permission, both of which are fine.
+		enableRootControllers(subCtl)
 
-	parentDir := filepath.Join(root, fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1)))
-	if err := os.Mkdir(parentDir, 0755); err != nil {
-		return nil, fmt.Errorf("cgroups: failed to create parent dir %s: %w", parentDir, err)
+		parentDir = filepath.Join(root, fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1)))
+		if err := os.Mkdir(parentDir, 0755); err != nil {
+			return nil, fmt.Errorf("cgroups: failed to create parent dir %s: %w", parentDir, err)
+		}
 	}
 
 	useCpuset, err := enableControllers(parentDir, opts)
 	if err != nil {
-		os.Remove(parentDir)
+		scope.stop()
+		_ = os.Remove(parentDir)
+		if rootless {
+			return nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
+		}
 		return nil, err
 	}
 
@@ -121,17 +188,216 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 		parentDir: parentDir,
 		opts:      &optsCopy,
 		useCpuset: useCpuset,
+		scope:     scope,
 	}
 	for i := range opts.Parallelism {
 		wc, err := createWorkerCgroup(parentDir, i, opts, useCpuset)
 		if err != nil {
 			pool.Close()
+			if rootless {
+				return nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
+			}
 			return nil, err
 		}
 		pool.workers = append(pool.workers, wc)
 	}
 
 	return pool, nil
+}
+
+// readSelfCgroupRel reads the caller's unified cgroup v2 relative path from
+// /proc/self/cgroup (the "0::<path>" line).
+func readSelfCgroupRel(procPath string) (string, error) {
+	data, err := os.ReadFile(procPath)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if after, ok := strings.CutPrefix(line, "0::"); ok {
+			return strings.TrimSpace(after), nil
+		}
+	}
+	return "", errors.New("no unified cgroup v2 entry in /proc/self/cgroup")
+}
+
+// commonAncestorCgroup returns the deepest common ancestor directory of a and b.
+func commonAncestorCgroup(a, b string) string {
+	cleanA := filepath.Clean(a)
+	cleanB := filepath.Clean(b)
+	for {
+		if cleanA == cleanB {
+			return cleanA
+		}
+		if strings.HasPrefix(cleanB, cleanA+"/") || (cleanA == "/" && strings.HasPrefix(cleanB, "/")) {
+			return cleanA
+		}
+		parent := filepath.Dir(cleanA)
+		if parent == cleanA {
+			return cleanA
+		}
+		cleanA = parent
+	}
+}
+
+// isWritableFile checks whether path exists and can be opened for writing.
+func isWritableFile(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// isStrictSubdir reports whether target lies strictly underneath cleanRoot.
+func isStrictSubdir(cleanRoot, target string) bool {
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+// limitedBuffer caps captured bytes so a noisy child process cannot cause
+// unbounded memory growth while we still drain the pipe to avoid backpressure.
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	rem := b.max - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
+
+// startScopeHolder spawns systemd-run --user --scope -p Delegate=yes with
+// positional parameters (no shell interpolation) and waits up to
+// scopeStartTimeout for the holder shell to report its scope directory.
+func startScopeHolder(runPath, root, procFile string) (*scopeHolder, string, error) {
+	unitName := fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1))
+	// Use "0" (cgroup v2's self-PID token) rather than "$$" because systemd-run
+	// interprets "$$" in unit command arguments as a specifier escape for literal "$".
+	const holderScript = `cg="$1$(awk -F: '/^0::/{print $3}' "$2")"; mkdir -p "$cg/init" && echo 0 > "$cg/init/cgroup.procs" && printf '%s\n' "$cg" && read _`
+	cmd := exec.Command(
+		runPath, "--user", "--scope", "--quiet",
+		"--unit="+unitName, "-p", "Delegate=yes",
+		"--", "/bin/sh", "-c", holderScript, "_", root, procFile,
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: stdin pipe: %v", ErrCgroupUnavailable, err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, "", fmt.Errorf("%w: stdout pipe: %v", ErrCgroupUnavailable, err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return nil, "", fmt.Errorf("%w: stderr pipe: %v", ErrCgroupUnavailable, err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		return nil, "", fmt.Errorf("%w: failed to start delegated scope: %v", ErrCgroupUnavailable, err)
+	}
+
+	firstLine := make(chan string, 1)
+	stderrBuf := &limitedBuffer{max: 4096}
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+	go func() {
+		defer ioWG.Done()
+		r := bufio.NewReader(stdout)
+		line, _ := r.ReadString('\n')
+		firstLine <- strings.TrimSpace(line)
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	go func() {
+		defer ioWG.Done()
+		_, _ = io.Copy(stderrBuf, stderr)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		ioWG.Wait()
+		_ = cmd.Wait()
+		close(done)
+	}()
+
+	sh := &scopeHolder{cmd: cmd, stdin: stdin, done: done}
+	var scopeDir string
+	select {
+	case scopeDir = <-firstLine:
+	case <-time.After(scopeStartTimeout):
+		sh.stop()
+		return nil, "", fmt.Errorf("%w: timed out waiting for delegated scope", ErrCgroupUnavailable)
+	}
+	if scopeDir == "" {
+		sh.stop()
+		msg := strings.TrimSpace(stderrBuf.String())
+		if msg == "" {
+			msg = "empty scope path"
+		}
+		return nil, "", fmt.Errorf("%w: %s", ErrCgroupUnavailable, msg)
+	}
+	return sh, scopeDir, nil
+}
+
+// createRootlessParentCgroup spawns a transient delegated systemd user scope,
+// moves the holder shell into <scope>/init to satisfy the no-internal-processes
+// rule, and validates that clone3(CLONE_INTO_CGROUP) can migrate from the
+// caller's cgroup into child worker cgroups.
+func createRootlessParentCgroup(root string) (string, *scopeHolder, error) {
+	runPath, err := exec.LookPath(systemdRunBin)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %s not found: %v", ErrCgroupUnavailable, systemdRunBin, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
+		return "", nil, fmt.Errorf("%w: cgroup.controllers missing: %v", ErrCgroupUnavailable, err)
+	}
+	callerRel, err := readSelfCgroupRel(selfCgroupFile)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
+	}
+	callerDir := filepath.Join(root, filepath.FromSlash(callerRel))
+
+	sh, scopeDir, err := startScopeHolder(runPath, root, selfCgroupFile)
+	if err != nil {
+		return "", nil, err
+	}
+	scopeDir = filepath.Clean(scopeDir)
+	if !isStrictSubdir(root, scopeDir) {
+		sh.stop()
+		return "", nil, fmt.Errorf("%w: invalid scope dir %q outside %q", ErrCgroupUnavailable, scopeDir, root)
+	}
+	sh.initDir = filepath.Join(scopeDir, "init")
+
+	ancestor := commonAncestorCgroup(callerDir, scopeDir)
+	if !isWritableFile(filepath.Join(ancestor, "cgroup.procs")) {
+		sh.stop()
+		_ = removeCgroupDir(scopeDir, false)
+		return "", nil, fmt.Errorf(
+			"%w: common ancestor %s/cgroup.procs is not writable",
+			ErrCgroupUnavailable, ancestor,
+		)
+	}
+	return scopeDir, sh, nil
 }
 
 // enableControllers enables cgroup v2 controllers on the parent directory.
@@ -435,8 +701,13 @@ func (p *WorkerPool) Close() {
 	}
 	p.staleDirs = remaining
 
+	if p.scope != nil {
+		p.scope.stop()
+		p.scope = nil
+	}
+
 	if p.parentDir != "" {
-		if err := removeCgroupDir(p.parentDir, false); err == nil {
+		if err := removeCgroupDir(p.parentDir, false); err == nil || os.IsNotExist(err) {
 			p.parentDir = ""
 		}
 	}
