@@ -3,6 +3,8 @@ package commands
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -32,8 +34,9 @@ func qemuSystemBinary() string {
 }
 
 const (
-	rootPassword     = "matrix"
-	vmMaxBufferedOut = 1 << 20 // 1 MiB rolling buffer cap
+	rootPassword       = "matrix"
+	vmMaxBufferedOut   = 1 << 20 // 1 MiB rolling buffer cap
+	maxSmbiosCredBytes = 64000   // well below the 64 KiB SMBIOS structure limit
 )
 
 type VMDriver struct {
@@ -355,6 +358,7 @@ type VMCommand struct {
 	cpus          string
 	extraDisk     bool
 	extraDiskSize string
+	luksKey       string
 }
 
 // NewVMCommand creates a new VMCommand
@@ -379,6 +383,7 @@ func NewVMCommand() *VMCommand {
 	c.fs.StringVar(&c.display, "display", "sdl", "Display type for the VM (e.g., 'sdl', 'gtk', default: 'sdl')")
 	c.fs.BoolVar(&c.extraDisk, "extra_disk", false, "Attach an additional empty block device to the VM")
 	c.fs.StringVar(&c.extraDiskSize, "extra_disk_size", "64G", "Size of the extra block device (default '64G')")
+	c.fs.StringVar(&c.luksKey, "luks_key", "", "LUKS passphrase or path to key file for automated unlock in non-interactive mode (defaults to Imager.EncryptionKey when Imager.Encryption=true)")
 	return c
 }
 
@@ -525,6 +530,20 @@ func (c *VMCommand) run() error {
 		// Override SMBIOS manufacturer so grub.cfg enables serial console.
 		// See image/boot/*/*/*/grub.cfg
 		qemuArgs = append(qemuArgs, "-smbios", "type=1,manufacturer=matrixos-testmode-serial")
+
+		luksKey, hasLuks, err := c.resolveLuksPassphrase()
+		if err != nil {
+			return fmt.Errorf("failed to resolve LUKS unlock key: %w", err)
+		}
+		if hasLuks {
+			credPath, err := writeLuksCredentialFile(tempDir, luksKey)
+			if err != nil {
+				return fmt.Errorf("failed to write LUKS credential file: %w", err)
+			}
+			escapedPath := strings.ReplaceAll(credPath, ",", ",,")
+			qemuArgs = append(qemuArgs, "-smbios", "type=11,path="+escapedPath)
+			c.Println("Passing LUKS unlock credential to VM via SMBIOS type 11")
+		}
 	}
 
 	if c.audio {
@@ -541,6 +560,61 @@ func (c *VMCommand) run() error {
 	} else {
 		return c.runTests(qemuArgs)
 	}
+}
+
+func resolveLuksKeyBytes(keySpec string) ([]byte, error) {
+	if keySpec == "" {
+		return nil, errors.New("LUKS encryption key is empty")
+	}
+	if filesystems.FileExists(keySpec) {
+		data, err := os.ReadFile(keySpec)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read LUKS key file %s: %w", keySpec, err)
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("LUKS key file %s is empty", keySpec)
+		}
+		return data, nil
+	}
+	return []byte(keySpec), nil
+}
+
+func (c *VMCommand) resolveLuksPassphrase() ([]byte, bool, error) {
+	if c.interactive {
+		return nil, false, nil
+	}
+	if c.luksKey != "" {
+		b, err := resolveLuksKeyBytes(c.luksKey)
+		return b, err == nil, err
+	}
+	if c.cfg == nil {
+		return nil, false, nil
+	}
+	enc, err := c.cfg.GetBool("Imager.Encryption")
+	if err != nil || !enc {
+		return nil, false, nil
+	}
+	keySpec, err := c.cfg.GetItem("Imager.EncryptionKey")
+	if err != nil {
+		return nil, false, fmt.Errorf("Imager.Encryption=true but failed to read Imager.EncryptionKey: %w", err)
+	}
+	b, err := resolveLuksKeyBytes(keySpec)
+	return b, err == nil, err
+}
+
+func writeLuksCredentialFile(dir string, passphrase []byte) (string, error) {
+	if len(passphrase) == 0 {
+		return "", errors.New("LUKS passphrase is empty")
+	}
+	payload := "io.systemd.credential.binary:cryptsetup.passphrase=" + base64.StdEncoding.EncodeToString(passphrase)
+	if len(payload) > maxSmbiosCredBytes {
+		return "", fmt.Errorf("LUKS credential payload (%d bytes) exceeds SMBIOS limit", len(payload))
+	}
+	credPath := filepath.Join(dir, "luks-cred.txt")
+	if err := os.WriteFile(credPath, []byte(payload), 0o600); err != nil {
+		return "", err
+	}
+	return credPath, nil
 }
 
 func (c *VMCommand) displayArgs() []string {

@@ -2,9 +2,13 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +117,9 @@ func TestVMCommandInitDefaults(t *testing.T) {
 	if c.extraDiskSize != "64G" {
 		t.Errorf("default extraDiskSize should be %q, got %q", "64G", c.extraDiskSize)
 	}
+	if c.luksKey != "" {
+		t.Errorf("default luksKey should be empty, got %q", c.luksKey)
+	}
 }
 
 func TestVMCommandFlagOverrides(t *testing.T) {
@@ -135,6 +142,7 @@ func TestVMCommandFlagOverrides(t *testing.T) {
 		"-gpu_memory", "1G",
 		"-extra_disk",
 		"-extra_disk_size", "128G",
+		"-luks_key", "/tmp/luks.key",
 	})
 	if err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -190,6 +198,9 @@ func TestVMCommandFlagOverrides(t *testing.T) {
 	}
 	if c.extraDiskSize != "128G" {
 		t.Errorf("extraDiskSize: got %q, want %q", c.extraDiskSize, "128G")
+	}
+	if c.luksKey != "/tmp/luks.key" {
+		t.Errorf("luksKey: got %q, want %q", c.luksKey, "/tmp/luks.key")
 	}
 }
 
@@ -846,5 +857,156 @@ func TestExpectTestResultReadErrorDoesNotAcceptTruncatedCode(t *testing.T) {
 	}
 	if code != -1 {
 		t.Errorf("expected code -1 on read error, got %d", code)
+	}
+}
+
+func TestResolveLuksPassphrase(t *testing.T) {
+	tmp := t.TempDir()
+	keyFile := filepath.Join(tmp, "key.bin")
+	rawKey := []byte{0x00, 0x73, 0x65, 0x63, 0xff, '\n'}
+	if err := os.WriteFile(keyFile, rawKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyKeyFile := filepath.Join(tmp, "empty.bin")
+	if err := os.WriteFile(emptyKeyFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("interactive_ignores_config_and_flag", func(t *testing.T) {
+		c := &VMCommand{
+			interactive: true,
+			luksKey:     "flag-pass",
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": true},
+				Items: map[string][]string{"Imager.EncryptionKey": {"cfg-pass"}},
+			},
+		}
+		got, ok, err := c.resolveLuksPassphrase()
+		if err != nil || ok || got != nil {
+			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", got, ok, err)
+		}
+	})
+
+	t.Run("encryption_disabled_no_flag", func(t *testing.T) {
+		c := &VMCommand{
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": false},
+				Items: map[string][]string{"Imager.EncryptionKey": {"cfg-pass"}},
+			},
+		}
+		got, ok, err := c.resolveLuksPassphrase()
+		if err != nil || ok || got != nil {
+			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", got, ok, err)
+		}
+	})
+
+	t.Run("config_literal", func(t *testing.T) {
+		c := &VMCommand{
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": true},
+				Items: map[string][]string{"Imager.EncryptionKey": {"MatrixOS2026Enc"}},
+			},
+		}
+		got, ok, err := c.resolveLuksPassphrase()
+		if err != nil || !ok || string(got) != "MatrixOS2026Enc" {
+			t.Fatalf("got (%q, %v, %v), want (%q, true, nil)", got, ok, err, "MatrixOS2026Enc")
+		}
+	})
+
+	t.Run("config_keyfile_raw_bytes", func(t *testing.T) {
+		c := &VMCommand{
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": true},
+				Items: map[string][]string{"Imager.EncryptionKey": {keyFile}},
+			},
+		}
+		got, ok, err := c.resolveLuksPassphrase()
+		if err != nil || !ok || !bytes.Equal(got, rawKey) {
+			t.Fatalf("got (%x, %v, %v), want (%x, true, nil)", got, ok, err, rawKey)
+		}
+	})
+
+	t.Run("config_missing_or_empty_key", func(t *testing.T) {
+		c := &VMCommand{
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": true},
+				Items: map[string][]string{},
+			},
+		}
+		if _, _, err := c.resolveLuksPassphrase(); err == nil {
+			t.Fatal("expected error when Imager.EncryptionKey is missing")
+		}
+	})
+
+	t.Run("flag_literal_overrides_disabled_config", func(t *testing.T) {
+		c := &VMCommand{
+			luksKey: "override-pass",
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": false},
+			},
+		}
+		got, ok, err := c.resolveLuksPassphrase()
+		if err != nil || !ok || string(got) != "override-pass" {
+			t.Fatalf("got (%q, %v, %v), want (%q, true, nil)", got, ok, err, "override-pass")
+		}
+	})
+
+	t.Run("flag_keyfile", func(t *testing.T) {
+		c := &VMCommand{
+			luksKey: keyFile,
+			cfg: &config.MockConfig{
+				Bools: map[string]bool{"Imager.Encryption": false},
+			},
+		}
+		got, ok, err := c.resolveLuksPassphrase()
+		if err != nil || !ok || !bytes.Equal(got, rawKey) {
+			t.Fatalf("got (%x, %v, %v), want (%x, true, nil)", got, ok, err, rawKey)
+		}
+	})
+
+	t.Run("empty_keyfile_errors", func(t *testing.T) {
+		c := &VMCommand{luksKey: emptyKeyFile}
+		if _, _, err := c.resolveLuksPassphrase(); err == nil {
+			t.Fatal("expected error for empty key file")
+		}
+	})
+}
+
+func TestWriteLuksCredentialFile(t *testing.T) {
+	tmp := t.TempDir()
+	raw := []byte("MatrixOS\x00\xffPass\n")
+
+	path, err := writeLuksCredentialFile(tmp, raw)
+	if err != nil {
+		t.Fatalf("writeLuksCredentialFile: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := fi.Mode().Perm(); mode != 0o600 {
+		t.Errorf("mode = %o, want 0600", mode)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	const prefix = "io.systemd.credential.binary:cryptsetup.passphrase="
+	if !strings.HasPrefix(string(content), prefix) {
+		t.Fatalf("unexpected prefix in %q", string(content))
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(string(content), prefix))
+	if err != nil {
+		t.Fatalf("base64 decode: %v", err)
+	}
+	if !bytes.Equal(decoded, raw) {
+		t.Errorf("decoded %x, want %x", decoded, raw)
+	}
+
+	if _, err := writeLuksCredentialFile(tmp, nil); err == nil {
+		t.Error("expected error for empty passphrase")
+	}
+	if _, err := writeLuksCredentialFile(tmp, bytes.Repeat([]byte("a"), maxSmbiosCredBytes)); err == nil {
+		t.Error("expected error for oversized passphrase")
 	}
 }
