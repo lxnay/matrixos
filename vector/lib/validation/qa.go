@@ -353,9 +353,16 @@ func (q *QA) verifyWithPrivateRepo(imageDir string, executables []string) error 
 
 // VerifyReleaserEnvironmentSetup checks for tools required by releaser
 func (q *QA) VerifyReleaserEnvironmentSetup(imageDir string) error {
-	return q.verifyWithPrivateRepo(imageDir, []string{
+	err := q.verifyWithPrivateRepo(imageDir, []string{
 		"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare",
 	})
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(imageDir) == "/" && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
 }
 
 // hasValidSubIDRange reports whether path grants username or uid at least

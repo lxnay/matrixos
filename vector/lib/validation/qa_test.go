@@ -592,3 +592,72 @@ func TestVerifyRootlessSetup(t *testing.T) {
 		}
 	})
 }
+
+func TestVerifyReleaserEnvironmentSetup_Rootless(t *testing.T) {
+	origEuid := getEuid
+	origSubuid := subuidPath
+	origSubgid := subgidPath
+	origClone := unprivilegedUsernsClonePath
+	origUser := currentUser
+	origLookPath := lookPath
+	defer func() {
+		getEuid = origEuid
+		subuidPath = origSubuid
+		subgidPath = origSubgid
+		unprivilegedUsernsClonePath = origClone
+		currentUser = origUser
+		lookPath = origLookPath
+	}()
+
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare"} {
+		if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	su := filepath.Join(tmp, "subuid")
+	sg := filepath.Join(tmp, "subgid")
+	cl := filepath.Join(tmp, "unprivileged_userns_clone")
+	subuidPath = su
+	subgidPath = sg
+	unprivilegedUsernsClonePath = cl
+	lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	currentUser = func() (*user.User, error) {
+		return &user.User{Username: "bob", Uid: "1001"}, nil
+	}
+	os.WriteFile(su, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(sg, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(cl, []byte("1\n"), 0o644)
+
+	privDir := filepath.Join(tmp, "private")
+	if err := os.MkdirAll(privDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := New(&config.MockConfig{Items: map[string][]string{
+		"matrixOS.PrivateGitRepoPath": {privDir},
+	}})
+
+	t.Run("NonRootChecksSubuid", func(t *testing.T) {
+		getEuid = func() int { return 1001 }
+		err := q.VerifyReleaserEnvironmentSetup("/")
+		if err == nil {
+			t.Fatal("expected error for missing subuid/subgid when non-root, got nil")
+		}
+		if !strings.Contains(err.Error(), "sudo ./dev/install.sh") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("RootOrInUserNSSkipsSubuid", func(t *testing.T) {
+		getEuid = func() int { return 0 }
+		if err := q.VerifyReleaserEnvironmentSetup("/"); err != nil {
+			t.Errorf("expected nil when euid is 0, got %v", err)
+		}
+	})
+}
