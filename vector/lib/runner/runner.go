@@ -11,10 +11,6 @@ import (
 	"syscall"
 )
 
-// RootlessEnvVar signals child wrappers (such as build/init/init.sh) that
-// execution is running inside an unprivileged multi-UID user namespace.
-const RootlessEnvVar = "MATRIXOS_ROOTLESS"
-
 // InUserNSEnvVar marks a process that has already re-executed into an
 // unprivileged multi-UID user namespace.
 const InUserNSEnvVar = "MATRIXOS_IN_USERNS"
@@ -53,12 +49,6 @@ func NeedsUserNS() bool {
 // rootless multi-UID user namespace.
 func InUserNS() bool {
 	return getEnv(InUserNSEnvVar) == "1"
-}
-
-// IsRootless reports whether execution is rootless (either unprivileged on the
-// host or already running inside a rootless multi-UID user namespace).
-func IsRootless() bool {
-	return NeedsUserNS() || InUserNS()
 }
 
 // UserNSArgs builds the unshare argument list to run name [args...] inside
@@ -123,26 +113,8 @@ func ReexecInUserNS() error {
 		childArgs = args[1:]
 	}
 	argv := append([]string{unsharePath}, UserNSArgs(exe, childArgs)...)
-	env := withEnvVars(
-		processEnviron(),
-		[2]string{InUserNSEnvVar, "1"},
-		[2]string{RootlessEnvVar, "1"},
-	)
+	env := withEnvVars(processEnviron(), [2]string{InUserNSEnvVar, "1"})
 	return execSyscall(unsharePath, argv, env)
-}
-
-// chrootEnv returns a copy of env with MATRIXOS_ROOTLESS=1 set when running
-// rootless. When env is nil in rootless mode, it starts from os.Environ() so
-// callers relying on environment inheritance keep PATH and standard variables.
-func chrootEnv(env []string) []string {
-	if !IsRootless() {
-		return env
-	}
-	base := env
-	if base == nil {
-		base = processEnviron()
-	}
-	return withEnvVars(base, [2]string{RootlessEnvVar, "1"})
 }
 
 // Cmd describes an external command to execute. Zero-value fields are
@@ -207,7 +179,7 @@ var UserNSRun Func = func(c *Cmd) error {
 		Name:        "unshare",
 		Args:        UserNSArgs(c.Name, c.Args),
 		Dir:         c.Dir,
-		Env:         chrootEnv(c.Env),
+		Env:         c.Env,
 		Stdin:       c.Stdin,
 		Stdout:      c.Stdout,
 		Stderr:      c.Stderr,
@@ -318,7 +290,7 @@ var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 	return Run(&Cmd{
 		Name:        "unshare",
 		Args:        uArgs,
-		Env:         chrootEnv(c.Env),
+		Env:         c.Env,
 		Stdin:       c.Stdin,
 		Stdout:      c.Stdout,
 		Stderr:      c.Stderr,
@@ -335,7 +307,7 @@ var ChrootOutput ChrootOutputFunc = func(c *ChrootCmd) ([]byte, error) {
 	return Output(&Cmd{
 		Name:        "unshare",
 		Args:        uArgs,
-		Env:         chrootEnv(c.Env),
+		Env:         c.Env,
 		Stdin:       c.Stdin,
 		SysProcAttr: c.SysProcAttr,
 	})

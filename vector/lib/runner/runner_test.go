@@ -663,7 +663,7 @@ func TestChrootRun_ForwardsSysProcAttr(t *testing.T) {
 // Rootless user namespace support
 // ---------------------------------------------------------------------------
 
-func TestIsRootless(t *testing.T) {
+func TestNeedsAndInUserNS(t *testing.T) {
 	origEuid := getEuid
 	origEnv := getEnv
 	defer func() {
@@ -677,13 +677,12 @@ func TestIsRootless(t *testing.T) {
 		inUserNS  string
 		wantNeeds bool
 		wantIn    bool
-		wantRootl bool
 	}{
-		{"host_root", 0, "", false, false, false},
-		{"in_userns", 0, "1", false, true, true},
-		{"in_userns_other_val", 0, "0", false, false, false},
-		{"non_root", 1000, "", true, false, true},
-		{"non_root_loop_flag", 1000, "1", true, true, true},
+		{"host_root", 0, "", false, false},
+		{"in_userns", 0, "1", false, true},
+		{"in_userns_other_val", 0, "0", false, false},
+		{"non_root", 1000, "", true, false},
+		{"non_root_loop_flag", 1000, "1", true, true},
 	}
 
 	for _, tc := range cases {
@@ -700,9 +699,6 @@ func TestIsRootless(t *testing.T) {
 			}
 			if got := InUserNS(); got != tc.wantIn {
 				t.Errorf("InUserNS() = %v, want %v", got, tc.wantIn)
-			}
-			if got := IsRootless(); got != tc.wantRootl {
-				t.Errorf("IsRootless() = %v, want %v", got, tc.wantRootl)
 			}
 		})
 	}
@@ -779,9 +775,7 @@ func TestChrootRun_RootlessArgsAndEnvNoMutation(t *testing.T) {
 		return nil
 	}
 
-	origEnv := make([]string, 2, 4)
-	origEnv[0] = "FOO=bar"
-	origEnv[1] = "MATRIXOS_ROOTLESS=0"
+	origEnv := []string{"FOO=bar"}
 	err := ChrootRun(&ChrootCmd{
 		Cmd: Cmd{
 			Name:        "/bin/sh",
@@ -798,41 +792,8 @@ func TestChrootRun_RootlessArgsAndEnvNoMutation(t *testing.T) {
 		captured.Args[2] != "--map-root-user" || captured.Args[3] != "--setgroups=allow" {
 		t.Errorf("missing rootless userns flags in args: %v", captured.Args)
 	}
-	found := 0
-	for _, e := range captured.Env {
-		if e == "MATRIXOS_ROOTLESS=1" {
-			found++
-		}
-		if e == "MATRIXOS_ROOTLESS=0" {
-			t.Errorf("stale MATRIXOS_ROOTLESS=0 leaked into env: %v", captured.Env)
-		}
-	}
-	if found != 1 {
-		t.Errorf("expected exactly one MATRIXOS_ROOTLESS=1, got %d in %v", found, captured.Env)
-	}
-	if origEnv[1] != "MATRIXOS_ROOTLESS=0" {
-		t.Errorf("caller Env slice was mutated: %v", origEnv)
-	}
-}
-
-func TestChrootEnv_NilStartsFromHostEnv(t *testing.T) {
-	origEuid := getEuid
-	defer func() { getEuid = origEuid }()
-	getEuid = func() int { return 1000 }
-
-	t.Setenv("PATH", "/usr/bin:/bin")
-	env := chrootEnv(nil)
-	var hasPath, hasRootless bool
-	for _, e := range env {
-		if strings.HasPrefix(e, "PATH=") {
-			hasPath = true
-		}
-		if e == "MATRIXOS_ROOTLESS=1" {
-			hasRootless = true
-		}
-	}
-	if !hasPath || !hasRootless {
-		t.Errorf("expected PATH and MATRIXOS_ROOTLESS=1 in env, got hasPath=%v hasRootless=%v", hasPath, hasRootless)
+	if len(captured.Env) != 1 || captured.Env[0] != "FOO=bar" {
+		t.Errorf("expected caller env forwarded unchanged, got %v", captured.Env)
 	}
 }
 
@@ -905,14 +866,8 @@ func TestChrootRun_AlreadyInUserNS(t *testing.T) {
 			t.Errorf("unexpected nested userns flag %q in args: %v", arg, captured.Args)
 		}
 	}
-	foundRootless := false
-	for _, e := range captured.Env {
-		if e == RootlessEnvVar+"=1" {
-			foundRootless = true
-		}
-	}
-	if !foundRootless {
-		t.Errorf("expected %s=1 injected into minimal env inside userns, got %v", RootlessEnvVar, captured.Env)
+	if len(captured.Env) != 2 || captured.Env[0] != "MATRIXOS_DEV_DIR=/repo" || captured.Env[1] != "RUNNER_TYPE=releaser" {
+		t.Errorf("expected minimal env forwarded unchanged, got %v", captured.Env)
 	}
 }
 
@@ -982,10 +937,9 @@ func TestReexecInUserNS(t *testing.T) {
 			return "/usr/bin/unshare", nil
 		}
 		processArgs = func() []string { return []string{"vector", "build", "releases", "--verbose"} }
-		baseEnv := make([]string, 3, 6)
+		baseEnv := make([]string, 2, 4)
 		baseEnv[0] = "PATH=/usr/bin"
 		baseEnv[1] = "MATRIXOS_IN_USERNS=0"
-		baseEnv[2] = "MATRIXOS_ROOTLESS=0"
 		processEnviron = func() []string { return baseEnv }
 
 		var gotPath string
@@ -1016,21 +970,19 @@ func TestReexecInUserNS(t *testing.T) {
 				t.Errorf("argv[%d] = %q, want %q", i, gotArgv[i], wantArgv[i])
 			}
 		}
-		inCount, rootlessCount := 0, 0
+		inCount := 0
 		for _, e := range gotEnv {
 			switch e {
 			case "MATRIXOS_IN_USERNS=1":
 				inCount++
-			case "MATRIXOS_ROOTLESS=1":
-				rootlessCount++
-			case "MATRIXOS_IN_USERNS=0", "MATRIXOS_ROOTLESS=0":
+			case "MATRIXOS_IN_USERNS=0":
 				t.Errorf("stale env entry leaked: %q", e)
 			}
 		}
-		if inCount != 1 || rootlessCount != 1 {
-			t.Errorf("expected exactly one of each env var, got in=%d rootless=%d in %v", inCount, rootlessCount, gotEnv)
+		if inCount != 1 {
+			t.Errorf("expected exactly one MATRIXOS_IN_USERNS=1, got %d in %v", inCount, gotEnv)
 		}
-		if baseEnv[1] != "MATRIXOS_IN_USERNS=0" || baseEnv[2] != "MATRIXOS_ROOTLESS=0" {
+		if baseEnv[1] != "MATRIXOS_IN_USERNS=0" {
 			t.Errorf("caller environ slice was mutated: %v", baseEnv)
 		}
 	})

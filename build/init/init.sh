@@ -27,29 +27,11 @@
 # mounted.
 # Runner: seeder.
 #
-# IMAGER_EFI_MOUNT
-# The path to the EFI partition mount point from outside the chroot. This is expected
-# to be bind mount inside the chroot at /efi if not already mounted.
-# Runner: imager.
-#
-# IMAGER_BOOT_MOUNT
-# The path to the boot partition mount point from outside the chroot. This is expected
-# to be bind mount inside the chroot at /boot if not already mounted.
-# Runner: imager.
-#
-# IMAGER_EFI_ROOT
-# The path to the EFI partition root from the perspective of the chroot.
-# Runner: imager.
-#
-# IMAGER_BOOT_ROOT
-# The path to the boot partition root from the perspective of the chroot.
-# Runner: imager.
-#
 # RUNNER_TYPE
 # The type of the runner executing the seeding process. This is used to
 # determine who is calling us and act accordingly. For example, if the runner is the Releaser,
 # we know that we are in a release context.
-# Valid values are: "seeder", "releaser", "imager".
+# Valid values are: "seeder", "releaser".
 #
 # This script takes the following arguments:
 # $1: The path to the chroot dir.
@@ -125,10 +107,6 @@ maybe_mount_private_git() {
     fi
 }
 
-_is_rootless() {
-    [ "${MATRIXOS_ROOTLESS:-0}" = "1" ]
-}
-
 maybe_mount_sys() {
     local chroot_dir="${1}"
     if [ -z "${chroot_dir}" ]; then
@@ -139,50 +117,12 @@ maybe_mount_sys() {
     local dst_sys="${chroot_dir%/}/sys"
     mkdir -p "${dst_sys}"
     if ! mountpoint -q "${dst_sys}"; then
-        if _is_rootless; then
-            echo "Mounting pristine tmpfs on ${dst_sys} (rootless) ..."
-            mount -t tmpfs sysfs "${dst_sys}" -o rw,nosuid,nodev,noexec,mode=0755
-            mount --make-private "${dst_sys}"
-        else
-            echo "Mounting sysfs on ${dst_sys} ..."
-            mount -t sysfs sys "${dst_sys}"
-        fi
+        echo "Mounting pristine tmpfs on ${dst_sys} ..."
+        mount -t tmpfs sysfs "${dst_sys}" -o rw,nosuid,nodev,noexec,mode=0755
+        mount --make-private "${dst_sys}"
     else
         echo "${dst_sys} is already mounted on the host, skipping mounting it inside chroot." >&2
     fi
-}
-
-_setup_rootless_dev() {
-    local dst_dev="${1}"
-    echo "Mounting synthetic tmpfs on ${dst_dev} (rootless) ..."
-    mkdir -p "${dst_dev}"
-    mount -t tmpfs devtmpfs "${dst_dev}" -o rw,nosuid,mode=0755
-    mount --make-private "${dst_dev}"
-
-    local dev=
-    for dev in null zero full random urandom tty; do
-        if [ -e "/dev/${dev}" ]; then
-            touch "${dst_dev}/${dev}"
-            mount --bind "/dev/${dev}" "${dst_dev}/${dev}"
-            mount --make-private "${dst_dev}/${dev}"
-        fi
-    done
-
-    ln -sfn /proc/self/fd "${dst_dev}/fd"
-    ln -sfn /proc/self/fd/0 "${dst_dev}/stdin"
-    ln -sfn /proc/self/fd/1 "${dst_dev}/stdout"
-    ln -sfn /proc/self/fd/2 "${dst_dev}/stderr"
-    ln -sfn pts/ptmx "${dst_dev}/ptmx"
-
-    mkdir -p "${dst_dev}/pts"
-    echo "Mounting devpts (newinstance) on ${dst_dev}/pts ..."
-    mount -t devpts devpts "${dst_dev}/pts" -o rw,nosuid,noexec,relatime,newinstance,gid=5,mode=600,ptmxmode=0666
-    mount --make-private "${dst_dev}/pts"
-
-    mkdir -p "${dst_dev}/shm"
-    echo "Mounting tmpfs on ${dst_dev}/shm ..."
-    mount -t tmpfs devshm "${dst_dev}/shm" -o rw,nosuid,nodev,mode=1777
-    mount --make-private "${dst_dev}/shm"
 }
 
 maybe_mount_dev() {
@@ -194,31 +134,34 @@ maybe_mount_dev() {
 
     local dst_dev="${chroot_dir%/}/dev"
     if ! mountpoint -q "${dst_dev}"; then
-        if _is_rootless; then
-            _setup_rootless_dev "${dst_dev}"
-            return 0
-        fi
-        echo "Mounting devtmpfs on ${dst_dev} ..."
-
+        echo "Mounting synthetic tmpfs on ${dst_dev} ..."
         mkdir -p "${dst_dev}"
-        mount -t devtmpfs devtmpfs "${dst_dev}"
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
+        mount -t tmpfs devtmpfs "${dst_dev}" -o rw,nosuid,mode=0755
         mount --make-private "${dst_dev}"
 
-        echo "Mounting devpts on ${dst_dev}/pts ..."
-        mount -t devpts devpts "${dst_dev}/pts" -o rw,nosuid,noexec,relatime,gid=5,mode=600,ptmxmode=000
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
+        local dev=
+        for dev in null zero full random urandom tty; do
+            if [ -e "/dev/${dev}" ]; then
+                touch "${dst_dev}/${dev}"
+                mount --bind "/dev/${dev}" "${dst_dev}/${dev}"
+                mount --make-private "${dst_dev}/${dev}"
+            fi
+        done
+
+        ln -sfn /proc/self/fd "${dst_dev}/fd"
+        ln -sfn /proc/self/fd/0 "${dst_dev}/stdin"
+        ln -sfn /proc/self/fd/1 "${dst_dev}/stdout"
+        ln -sfn /proc/self/fd/2 "${dst_dev}/stderr"
+        ln -sfn pts/ptmx "${dst_dev}/ptmx"
+
+        mkdir -p "${dst_dev}/pts"
+        echo "Mounting devpts (newinstance) on ${dst_dev}/pts ..."
+        mount -t devpts devpts "${dst_dev}/pts" -o rw,nosuid,noexec,relatime,newinstance,gid=5,mode=600,ptmxmode=0666
         mount --make-private "${dst_dev}/pts"
 
+        mkdir -p "${dst_dev}/shm"
         echo "Mounting tmpfs on ${dst_dev}/shm ..."
         mount -t tmpfs devshm "${dst_dev}/shm" -o rw,nosuid,nodev,mode=1777
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
         mount --make-private "${dst_dev}/shm"
     else
         echo "${dst_dev} is already mounted on the host, skipping mounting it inside chroot." >&2
@@ -247,58 +190,6 @@ maybe_mount_run_lock() {
     fi
 }
 
-maybe_mount_efi() {
-    local chroot_dir="${1}"
-    if [ -z "${chroot_dir}" ]; then
-        echo "chroot_dir is not set, unable to mount EFI partition." >&2
-        return 1
-    fi
-
-    if [ -z "${IMAGER_EFI_MOUNT:-}" ]; then
-        echo "IMAGER_EFI_MOUNT is not set, unable to setup chroot environment for imager." >&2
-        return 1
-    fi
-
-    local dst_efi="${chroot_dir%/}${IMAGER_EFI_ROOT}"
-    mkdir -p "${dst_efi}"
-    if ! mountpoint -q "${dst_efi}"; then
-        echo "Mounting ${IMAGER_EFI_MOUNT} on ${dst_efi} ..."
-        mount --bind "${IMAGER_EFI_MOUNT}" "${dst_efi}"
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
-        mount --make-private "${dst_efi}"
-    else
-        echo "${dst_efi} already mounted on the host, skipping mounting it inside chroot." >&2
-    fi
-}
-
-maybe_mount_boot() {
-    local chroot_dir="${1}"
-    if [ -z "${chroot_dir}" ]; then
-        echo "chroot_dir is not set, unable to mount boot partition." >&2
-        return 1
-    fi
-
-    if [ -z "${IMAGER_BOOT_MOUNT:-}" ]; then
-        echo "IMAGER_BOOT_MOUNT is not set, unable to setup chroot environment for imager." >&2
-        return 1
-    fi
-
-    local dst_boot="${chroot_dir%/}${IMAGER_BOOT_ROOT}"
-    mkdir -p "${dst_boot}"
-    if ! mountpoint -q "${dst_boot}"; then
-        echo "Mounting ${IMAGER_BOOT_MOUNT} on ${dst_boot} ..."
-        mount --bind "${IMAGER_BOOT_MOUNT}" "${dst_boot}"
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
-        mount --make-private "${dst_boot}"
-    else
-        echo "${dst_boot} already mounted on the host, skipping mounting it inside chroot." >&2
-    fi
-}
-
 maybe_mount_cgroup2() {
     local chroot_dir="${1}"
     if [ -z "${chroot_dir}" ]; then
@@ -310,12 +201,8 @@ maybe_mount_cgroup2() {
     mkdir -p "${dst_cgroup}"
     if ! mountpoint -q "${dst_cgroup}"; then
         echo "Mounting cgroup2 on ${dst_cgroup} ..."
-        if _is_rootless; then
-            if ! mount -t cgroup2 none "${dst_cgroup}"; then
-                echo "WARNING: unable to mount cgroup2 on ${dst_cgroup} in rootless mode; continuing without cgroupfs." >&2
-            fi
-        else
-            mount -t cgroup2 none "${dst_cgroup}"
+        if ! mount -t cgroup2 none "${dst_cgroup}"; then
+            echo "WARNING: unable to mount cgroup2 on ${dst_cgroup}; continuing without cgroupfs." >&2
         fi
     else
         echo "${dst_cgroup} already mounted, skipping cgroup2 mount." >&2
@@ -341,10 +228,6 @@ setup_chroot_env() {
         maybe_mount_distfiles "${chroot_dir}"
         maybe_mount_binpkgs "${chroot_dir}"
         maybe_mount_private_git "${chroot_dir}"
-    fi
-    if [ "${runner_type}" = "imager" ]; then
-        maybe_mount_efi "${chroot_dir}"
-        maybe_mount_boot "${chroot_dir}"
     fi
 
     maybe_mount_sys "${chroot_dir}"
