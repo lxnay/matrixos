@@ -251,9 +251,21 @@ func (im *Imager) ShowFinalFilesystemInfo() error {
 		im.PrintWarning("WARNING: failed to list EFI directory tree: %v\n", err)
 	}
 
-	im.Print("Block devices on %s:\n", im.devicePath)
-	if err := filesystems.PrintBlockDeviceInfo(im.Stdout(), im.devicePath); err != nil {
-		im.PrintWarning("WARNING: failed to get block device info: %v\n", err)
+	if im.imageLayout != nil {
+		l := im.imageLayout
+		im.Print("Planned partition layout on %s:\n", im.imagePath)
+		im.Print("  p1 (EFI):  offset=%d size=%d UUID=%s PARTUUID=%s\n", l.efi.offsetBytes, l.efi.sizeBytes, l.efiFsUUID, l.efiPartUUID)
+		im.Print("  p2 (BOOT): offset=%d size=%d UUID=%s PARTUUID=%s\n", l.boot.offsetBytes, l.boot.sizeBytes, l.bootFsUUID, l.bootPartUUID)
+		if im.encrypted {
+			im.Print("  p3 (ROOT): offset=%d size=%d UUID=%s LUKS_UUID=%s PARTUUID=%s\n", l.root.offsetBytes, l.root.sizeBytes, l.rootFsUUID, l.luksUUID, l.rootPartUUID)
+		} else {
+			im.Print("  p3 (ROOT): offset=%d size=%d UUID=%s PARTUUID=%s\n", l.root.offsetBytes, l.root.sizeBytes, l.rootFsUUID, l.rootPartUUID)
+		}
+	} else {
+		im.Print("Block devices on %s:\n", im.devicePath)
+		if err := filesystems.PrintBlockDeviceInfo(im.Stdout(), im.devicePath); err != nil {
+			im.PrintWarning("WARNING: failed to get block device info: %v\n", err)
+		}
 	}
 
 	im.Print("Filesystem setup complete!\n")

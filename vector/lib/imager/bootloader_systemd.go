@@ -1,6 +1,7 @@
 package imager
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -65,6 +66,9 @@ func (s *SystemdBootBootloader) Install() error {
 	if err != nil {
 		return err
 	}
+	if im.imageLayout != nil {
+		return s.installImageFiles(info)
+	}
 
 	im.Print("Installing systemd-boot ...\n")
 
@@ -109,6 +113,66 @@ func (s *SystemdBootBootloader) Install() error {
 	}
 
 	return nil
+}
+
+// installImageFiles installs systemd-boot EFI binaries, directories, and a
+// random seed directly onto staged plain directories (no FAT mount required).
+func (s *SystemdBootBootloader) installImageFiles(info *bootloaderInstallInfo) error {
+	im := s.im
+	im.Print("Installing systemd-boot files directly into staged ESP/boot ...\n")
+
+	systemdEfiDir := filepath.Join(im.efifsMount, "EFI", "systemd")
+	for _, dir := range []string{
+		systemdEfiDir,
+		info.efibootDir,
+		filepath.Join(im.efifsMount, "EFI", "Linux"),
+		filepath.Join(im.efifsMount, "loader", "entries"),
+		filepath.Join(im.bootfsMount, "EFI", "Linux"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("failed to create %s: %w", dir, err)
+		}
+	}
+
+	efiSrcDir := filepath.Join(im.rootfs, "usr", "lib", "systemd", "boot", "efi")
+	srcX64 := filepath.Join(efiSrcDir, "systemd-bootx64.efi.signed")
+	if !filesystems.FileExists(srcX64) {
+		im.PrintWarning("signed systemd-boot binary not found at %s, falling back to unsigned\n", srcX64)
+		srcX64 = filepath.Join(efiSrcDir, "systemd-bootx64.efi")
+	}
+	dstSystemdX64 := filepath.Join(systemdEfiDir, "systemd-bootx64.efi")
+	dstFallbackX64 := filepath.Join(info.efibootDir, info.efiExe)
+	if err := filesystems.CopyFile(srcX64, dstSystemdX64); err != nil {
+		return fmt.Errorf("failed to copy systemd-boot x64 binary: %w", err)
+	}
+	if err := filesystems.CopyFile(srcX64, dstFallbackX64); err != nil {
+		return fmt.Errorf("failed to copy systemd-boot fallback binary: %w", err)
+	}
+
+	srcIA32 := filepath.Join(efiSrcDir, "systemd-bootia32.efi.signed")
+	if !filesystems.FileExists(srcIA32) {
+		srcIA32 = filepath.Join(efiSrcDir, "systemd-bootia32.efi")
+	}
+	if filesystems.FileExists(srcIA32) {
+		if err := filesystems.CopyFile(srcIA32, filepath.Join(systemdEfiDir, "systemd-bootia32.efi")); err != nil {
+			return fmt.Errorf("failed to copy systemd-boot ia32 binary: %w", err)
+		}
+		if err := filesystems.CopyFile(srcIA32, filepath.Join(info.efibootDir, "BOOTIA32.EFI")); err != nil {
+			return fmt.Errorf("failed to copy systemd-boot ia32 fallback binary: %w", err)
+		}
+	}
+
+	seed := make([]byte, 32)
+	if _, err := rand.Read(seed); err != nil {
+		return fmt.Errorf("failed to generate systemd-boot random seed: %w", err)
+	}
+	seedPath := filepath.Join(im.efifsMount, "loader", "random-seed")
+	if err := os.WriteFile(seedPath, seed, 0o600); err != nil {
+		return fmt.Errorf("failed to write systemd-boot random seed: %w", err)
+	}
+
+	_, err := verifyEfiExecutable(info.efibootDir, info.efiExe, "systemd-boot install")
+	return err
 }
 
 // ConfigureMemtest writes a systemd-boot Type-1 loader entry for the

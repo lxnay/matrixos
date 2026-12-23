@@ -90,11 +90,11 @@ func (im *Imager) prepareBootloaderConfig() (*bootloaderConfigInfo, error) {
 		return nil, fmt.Errorf("failed to determine EFI boot directory: %w", err)
 	}
 
-	efiDeviceUUID, err := filesystems.DeviceUUID(im.efiDevice)
+	efiDeviceUUID, err := im.efiFsUUID()
 	if err != nil {
 		return nil, fmt.Errorf("unable to get UUID for %s: %w", im.efiDevice, err)
 	}
-	bootDeviceUUID, err := filesystems.DeviceUUID(im.bootDevice)
+	bootDeviceUUID, err := im.bootFsUUID()
 	if err != nil {
 		return nil, fmt.Errorf("unable to get UUID for %s: %w", im.bootDevice, err)
 	}
@@ -316,15 +316,6 @@ func (im *Imager) GenerateKernelBootArgs() ([]string, error) {
 		return nil, errors.New("missing rootDevice, not set in NewImagerOptions")
 	}
 
-	// if we are encrypting, use the realRootDevice
-	rootDevice := im.rootDevice
-	if im.encrypted {
-		if im.realRootDevice == "" {
-			return nil, errors.New("missing realRootDevice for encrypted image")
-		}
-		rootDevice = im.realRootDevice
-	}
-
 	bootArgs := im.RootfsKernelArgs()
 
 	bootloaderBootArgs, err := im.GenerateBootArgs()
@@ -334,9 +325,9 @@ func (im *Imager) GenerateKernelBootArgs() ([]string, error) {
 	bootArgs = append(bootArgs, bootloaderBootArgs...)
 
 	// Root device UUID for LUKS.
-	rootDeviceUUID, err := filesystems.DeviceUUID(rootDevice)
+	rootDeviceUUID, err := im.realRootFsUUID()
 	if err != nil {
-		return nil, fmt.Errorf("unable to get device UUID for %s: %w", rootDevice, err)
+		return nil, fmt.Errorf("unable to get root device UUID: %w", err)
 	}
 	if im.encrypted {
 		bootArgs = append(bootArgs, fmt.Sprintf("rd.luks.uuid=%s", rootDeviceUUID))

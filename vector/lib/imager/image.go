@@ -75,8 +75,10 @@ type Imager struct {
 	ostree         ostree.IOstree
 	fsenc          filesystems.IFsenc
 	runner         runner.Func
+	outputRunner   runner.OutputFunc
 	chrootRunner   runner.ChrootRunFunc
 	bootloader     Bootloader
+	imageLayout    *imagePartitionLayout
 	efiDevice      string
 	bootDevice     string
 	rootDevice     string
@@ -346,6 +348,7 @@ func NewImager(cfg config.IConfig, ot ostree.IOstree, fsenc filesystems.IFsenc, 
 		fsenc:        fsenc,
 		qa:           qa,
 		runner:       runner.Run,
+		outputRunner: runner.Output,
 		chrootRunner: runner.ChrootRun,
 		encrypted:    encrypted,
 	}

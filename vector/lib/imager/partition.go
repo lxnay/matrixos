@@ -367,6 +367,10 @@ func (im *Imager) FinalizeFilesystems() error {
 		return errors.New("missing efifsMount, call MountEfifs first")
 	}
 
+	if im.imageLayout != nil {
+		return nil
+	}
+
 	// fstrim may fail on USB sticks, so errors are intentionally ignored.
 	filesystems.FstrimAll(
 		im.runner, im.Stdout(), im.Stderr(),

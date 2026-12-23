@@ -172,8 +172,8 @@ func (im *Imager) setupWholeDevice(device, efiSize, bootSize, imageSize string) 
 	return nil
 }
 
-// setupImageFile creates a disk image file, sets up a loop device,
-// partitions it, and formats the EFI partition.
+// setupImageFile creates a sparse disk image file and partitions it directly
+// in userspace with pre-generated UUIDs/PARTUUIDs (no losetup or mount).
 func (im *Imager) setupImageFile(efiSize, bootSize, imageSize string) error {
 	imagePath, err := im.BuildImagePath()
 	if err != nil {
@@ -188,35 +188,15 @@ func (im *Imager) setupImageFile(efiSize, bootSize, imageSize string) error {
 		return fmt.Errorf("failed to create image: %w", err)
 	}
 
-	im.SetDevicePath(imagePath)
-	if err := im.PartitionDevices(efiSize, bootSize, imageSize); err != nil {
+	layout, err := im.partitionImageFile(efiSize, bootSize, imageSize)
+	if err != nil {
 		return fmt.Errorf("failed to partition image: %w", err)
 	}
-
-	blockDevice, err := im.attachImageLoop(imagePath, filesystems.NewLoop, func(l *filesystems.Loop) error {
-		return l.Attach()
-	})
-	if err != nil {
-		return err
-	}
-	im.SetDevicePath(blockDevice)
-	filesystems.DevicesSettle()
-
-	loopPartEfi := blockDevice + "p1"
-	loopPartBoot := blockDevice + "p2"
-	loopPartRoot := blockDevice + "p3"
-	for _, lp := range []string{loopPartEfi, loopPartBoot, loopPartRoot} {
-		if !filesystems.PathExists(lp) {
-			return fmt.Errorf("%s does not exist", lp)
-		}
-	}
-
-	im.SetEfiDevice(loopPartEfi)
-	if err := im.FormatEfifs(); err != nil {
-		return fmt.Errorf("failed to format EFI: %w", err)
-	}
-	im.SetBootDevice(loopPartBoot)
-	im.SetRootDevice(loopPartRoot)
+	im.imageLayout = layout
+	im.SetDevicePath(imagePath)
+	im.SetEfiDevice(imagePath + "#p1")
+	im.SetBootDevice(imagePath + "#p2")
+	im.SetRootDevice(imagePath + "#p3")
 	return nil
 }
 
@@ -277,9 +257,33 @@ func (im *Imager) setupExistingPartitions(opts *BuildOptions) error {
 	return nil
 }
 
-// formatAndMountFilesystems formats boot/root partitions (with optional
-// encryption), mounts rootfs, EFI, and boot, and returns the root device UUID.
+// formatAndMountFilesystems prepares the staging directories (in userspace
+// image-file mode) or formats and mounts block devices (in flash mode), and
+// returns the root filesystem UUID.
 func (im *Imager) formatAndMountFilesystems(mountRootfs string) (string, error) {
+	efiRoot, err := im.EfiRoot()
+	if err != nil {
+		return "", err
+	}
+	bootRoot, err := im.BootRoot()
+	if err != nil {
+		return "", err
+	}
+	mountEfifs := filepath.Join(mountRootfs, efiRoot)
+	mountBootfs := filepath.Join(mountRootfs, bootRoot)
+
+	if im.imageLayout != nil {
+		for _, dir := range []string{mountEfifs, mountBootfs} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return "", fmt.Errorf("failed to create staging dir %s: %w", dir, err)
+			}
+		}
+		im.rootfsMount = mountRootfs
+		im.efifsMount = mountEfifs
+		im.bootfsMount = mountBootfs
+		return im.imageLayout.rootFsUUID, nil
+	}
+
 	if err := im.FormatBootfs(); err != nil {
 		return "", fmt.Errorf("failed to format boot: %w", err)
 	}
@@ -299,21 +303,9 @@ func (im *Imager) formatAndMountFilesystems(mountRootfs string) (string, error) 
 	if err := im.MountRootfs(mountRootfs); err != nil {
 		return "", fmt.Errorf("failed to mount rootfs: %w", err)
 	}
-
-	efiRoot, err := im.EfiRoot()
-	if err != nil {
-		return "", err
-	}
-	mountEfifs := filepath.Join(mountRootfs, efiRoot)
 	if err := im.MountEfifs(mountEfifs); err != nil {
 		return "", fmt.Errorf("failed to mount EFI: %w", err)
 	}
-
-	bootRoot, err := im.BootRoot()
-	if err != nil {
-		return "", err
-	}
-	mountBootfs := filepath.Join(mountRootfs, bootRoot)
 	if err := im.MountBootfs(mountBootfs); err != nil {
 		return "", fmt.Errorf("failed to mount boot: %w", err)
 	}
@@ -429,8 +421,14 @@ func (im *Imager) finalizeBuild(releaseVersion string, pkgList []string) error {
 		return fmt.Errorf("ostree post-copy phase failed: %w", err)
 	}
 
-	// This unmounts everything, after this point we cannot touch the filesystems
-	// anymore.
+	if im.imageLayout != nil {
+		if err := im.packImagePartitions(); err != nil {
+			return fmt.Errorf("failed to pack image partitions: %w", err)
+		}
+	}
+
+	// This unmounts/cleans up everything, after this point we cannot touch the
+	// staged filesystems anymore.
 	im.Cleanup()
 
 	switch im.ImageMode() {
