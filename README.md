@@ -285,7 +285,7 @@ under the `[Seeder]` section:
 | `Parallelism` | `2` | Number of seed builds to run concurrently. |
 | `MaxMemoryGiB` | `0` (all) | Maximum total memory (GiB) across all workers. Each worker gets `MaxMemoryGiB / Parallelism`. |
 | `MaxCores` | `0` (all) | Maximum CPU cores across all workers. Each worker gets `MaxCores / Parallelism`. |
-| `CoresMultiplier` | `1.0` | CPU cores oversubscription multiplier. Values > 1.0 allow overlapping cpuset ranges, useful when build load is asymmetric or when using cgroups with soft CPU limits. |
+| `CoresMultiplier` | `1.5` | CPU cores oversubscription multiplier. Values > 1.0 allow overlapping cpuset ranges, useful when build load is asymmetric or when using cgroups with soft CPU limits. |
 
 Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a delegated systemd user scope when running rootless, with soft env-var fallback if unavailable).
 

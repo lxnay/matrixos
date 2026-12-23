@@ -1,9 +1,9 @@
 # Rootless Seeding Architecture
 
-- **Status:** Implemented (first pass — `vector build seeds`, `vector dev enter`, `vector dev janitor` / `SeedsCleaner`)
+- **Status:** Implemented & Verified (Phase 1; unified single-path in Phase 4)
 - **Branch:** `userspace`
 - **Scope:** Building, inspecting, and cleaning matrixOS seed chroots without root privileges or `sudo`
-- **Future companion designs:** Rootless Releaser, Rootless Imager (reusing the same UID/GID mapping)
+- **Companion designs:** [rootless-releases.md](rootless-releases.md), [rootless-imager.md](rootless-imager.md)
 
 ---
 
@@ -21,7 +21,7 @@ without losing any core build guarantees:
 - Lossless preservation of `setuid`, `setgid`, sticky bits, extended attributes (`security.capability` v3 namespaced xattrs), numeric UIDs/GIDs, hardlinks, and copy-on-write reflinks (`cp -a --preserve=links --reflink=auto`).
 - Host networking with a pristine `/sys` and minimal synthetic `/dev` so host hardware state does not leak into seed builds.
 - Per-worker cgroup v2 resource limits when systemd delegation is available, with graceful fallback to soft CPU/memory env limits when not.
-- Full backward compatibility when running as `root` (`euid == 0`), so `release`, `image`, and `all` continue working unchanged until migrated.
+- Full backward compatibility when running as `root` (`euid == 0`) on the same unified code path (across `seeds`, `release`, `releases`, `image`, `images`, and `all`).
 
 ---
 
@@ -126,9 +126,9 @@ In `vector/commands/seeds.go`, `ErrCgroupUnavailable` logs a warning and degrade
   2. Ensures non-overlapping `/etc/subuid` and `/etc/subgid` ranges (≥ 65536 IDs) for the target user (`--user`, defaulting to `${SUDO_USER:-$(id -un)}`). Refuses to configure `root` implicitly.
   3. Configures `kernel.unprivileged_userns_clone = 1` and `user.max_user_namespaces = 28633` via `/etc/sysctl.d/99-matrixos-rootless.conf` when host sysctls restrict unprivileged user namespaces, and warns on Ubuntu's `kernel.apparmor_restrict_unprivileged_userns = 1`.
   4. Writes `/etc/systemd/system/user@.service.d/delegate.conf` with `Delegate=cpu cpuset io memory pids` and runs `systemctl daemon-reload` when systemd is active.
-  5. Creates/chowns top-level workspace directories (`locks`, `logs`, `out`, `out/seeder/{downloads,distfiles,binpkgs,gpg-keys,chroots}`) without ever running `chown -R` on `out/seeder/chroots`.
+  5. Creates/chowns top-level workspace directories (`locks/{seeder,releaser,imager}`, `logs`, `ostree`, `out`, `out/images`, `out/mounts`, `out/seeder/{downloads,distfiles,binpkgs,gpg-keys,chroots}` — plus recursive non-symlink chown of `locks`, `logs`, `ostree`, `out/images`, `out/ostree-gpg-private`, `out/seeder/{downloads,gpg-keys}`) without ever running `chown -R` on `out/mounts` or `out/seeder/{chroots,distfiles,binpkgs}`.
 
-`dev/build.sh` runs `dev/install.sh --check` when invoked as a non-root user and supports `./dev/build.sh seeds [args...]` alongside the default `build all` flow.
+`dev/build.sh` runs `dev/install.sh --check` when invoked as a non-root user and supports `./dev/build.sh {all,seeds,release,releases,image,images} [args...]`.
 
 ---
 
@@ -137,6 +137,6 @@ In `vector/commands/seeds.go`, `ErrCgroupUnavailable` logs a warning and degrade
 - **Destructive cleanup safety:** `SeedsCleaner` verifies `filesystems.CheckDirIsRoot(path)` and `filesystems.CheckActiveMounts(path)` before invoking `runner.UserNSRun` on `rm -rf -- <path>`.
 - **No recursive chown on chroot trees:** `dev/install.sh` only `chown -R`s `locks`, `logs`, `out/seeder/downloads`, and `out/seeder/gpg-keys` (never `out/seeder/chroots`, `distfiles`, or `binpkgs`, which may hold subuid-owned files).
 - **Shared host caches (`distfiles`, `binpkgs`):** Files written by Portage as `portage:portage` (`250:250`) appear on the host under subuid `100249`. In-chroot cleanup (`poster.sh`) works transparently; host-side manual cleanup requires the userns helper (`unshare --user --map-auto --map-root-user --setgroups=allow -- rm -rf ...`).
-- **Environment slice safety:** `runner.chrootEnv` always clones the input slice (or `os.Environ()` when `nil`) before appending `MATRIXOS_ROOTLESS=1`, preventing aliasing bugs across parallel workers.
+- **Environment slice safety:** `runner.withEnvVar` always clones the input slice before setting `MATRIXOS_IN_USERNS=1`, preventing aliasing bugs across parallel workers.
 - **Pipe backpressure & goroutine lifecycle:** The rootless cgroup scope holder drains stdout/stderr continuously in dedicated goroutines with bounded timeouts so child processes can never deadlock on full pipes.
-- **Root backward compatibility:** When `os.Geteuid() == 0`, `runner.ChrootRun`, `runner.UserNSRun`, `cgroups.WorkerPool`, `validation.QA`, and `init.sh` retain their original behavior unchanged.
+- **Root backward compatibility:** When `os.Geteuid() == 0`, `runner.ChrootRun` and `runner.UserNSRun` skip `--user --map-auto` and run directly, while `build/init/init.sh` always uses the same unified pristine `tmpfs` `/sys` and synthetic `tmpfs` `/dev` mount setup for both root and non-root invocations.

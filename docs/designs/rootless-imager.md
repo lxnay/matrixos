@@ -65,8 +65,9 @@ plain directories inside the A1 user namespace:
 ### 3. Pure-Go Bootloader File Installation
 
 Both `bootctl install` and `grub-install` refuse to operate on non-FAT plain
-directories. For `ModeCreateImageFile`, each bootloader installs its EFI and
-support files directly in Go:
+directories. Each bootloader installs its EFI and support files directly in Go
+(single unified implementation for both `ModeCreateImageFile` and
+`ModeFlashToDevice`):
 
 - **systemd-boot** (single unified implementation for both image-file and
   `ModeFlashToDevice`): creates `EFI/systemd`, `<RelativeEfiBootPath>`,
@@ -108,13 +109,19 @@ tracked sibling temp dir (`packDir/{efi,boot}`) and recreates empty
     splices sparsely, removes `part2.img`.
 - **ROOT (p3, `btrfs`, optional rootless LUKS2)**:
   - Unencrypted: `mkfs.btrfs -q -f -L MR<date> -U <rootFsUUID> --compress zstd:6 --rootdir stageRoot part3.img`.
-  - Encrypted (`Imager.Encryption=true`): builds `part3_plain.img` of size
-    `p3.sizeBytes - 32 MiB`, copies sparsely into `part3.img` of size
-    `p3.sizeBytes`, and runs:
+  - Encrypted (`Imager.Encryption=true`): rounds `p3.sizeBytes` down to a
+    4 KiB boundary (`alignedLuksContainerSize`, matching `cryptsetup reencrypt`
+    regular-file I/O alignment), builds `part3_plain.img` of size
+    `luksSize - 32 MiB`, copies sparsely into `part3.img` of size `luksSize`,
+    and runs:
     `cryptsetup reencrypt --encrypt --type luks2 --cipher aes-xts-plain64 --key-size 512 --uuid <luksUUID> --reduce-device-size 32M --disable-locks --batch-mode --key-file=<file|-> part3.img`
     (zero dm-crypt device mapping required).
   - Splices `part3.img` sparsely into `imagePath` at `p3.offsetBytes`, removes
     `part3.img`.
+  - Automated non-interactive VM smoke tests (`vector dev vm`) unlock encrypted
+    images via systemd credentials (`io.systemd.credential.binary:cryptsetup.passphrase`)
+    passed through QEMU SMBIOS type 11 (`0600` temp file; never logged or put
+    in argv).
 
 ### 5. `ModeFlashToDevice` Scope
 
@@ -122,12 +129,18 @@ Direct block-device flashing (`--install-device`, `--{efi,boot,root}-device-path
 and `vector flash`) still requires host root privileges to write/mount physical
 block devices and remains on the existing block-device path.
 
-## Host Prerequisites (`dev/install.sh`)
+## Host Prerequisites
 
-- Binaries: `mcopy` (`mtools`), `sfdisk` (`util-linux`), `mkfs.btrfs` (with
-  `--rootdir`), `mkfs.vfat`, `sgdisk`, `cryptsetup`, `qemu-system-x86_64`,
-  `qemu-img`, `ostree`.
-- Workspace dirs managed by `dev/install.sh`: `locks/imager`, `out/images`
-  (recursive, no symlinks), and `out/mounts` (top-level only — never
-  `chown -R` `out/mounts` as it may transiently hold subuid staging trees).
-- `/dev/kvm` access (user in `kvm` group) for QEMU VM smoke tests inside userns.
+- **Checked/configured by `dev/install.sh`:**
+  - `unshare`, `newuidmap`, `newgidmap` with setuid or per-binary
+    `cap_setuid`/`cap_setgid` capabilities, `/etc/subuid` & `/etc/subgid`
+    ranges (>= 65536, first matching entry), userns sysctls, and systemd
+    cgroup v2 delegation.
+  - Workspace dirs: `locks/imager`, `out/images` (recursive, no symlinks), and
+    `out/mounts` (top-level only — never `chown -R` `out/mounts` as it may
+    transiently hold subuid staging trees).
+- **Checked by `vector dev check` (`VerifyImageFileEnvironmentSetup`):**
+  - `mcopy` (`mtools`), `sfdisk` (`util-linux`), `mkfs.btrfs` (with `--rootdir`),
+    `mkfs.vfat`, `mkfs.ext4`, `sgdisk`, `cryptsetup`, `qemu-system-x86_64`,
+    `qemu-img`, `ostree`, `gpg`, `openssl`, `xz`.
+  - `/dev/kvm` access (user in `kvm` group) for QEMU VM smoke tests inside userns.

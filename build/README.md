@@ -2,9 +2,9 @@
 
 This directory contains the core build system for matrixOS, specifically the "seeders". Seeders are the architectural layers of the operating system, built sequentially to form the final distribution images.
 
-## The Orchestrator: `vector seeds`
+## The Orchestrator: `vector build seeds`
 
-The heart of the build system is the `vector seeds` command (located at `vector/commands/seeds.go`). This command is responsible for orchestrating the entire build process. It is not just a simple runner; it handles:
+The heart of the build system is the `vector build seeds` command (located at `vector/commands/seeds.go`). This command is responsible for orchestrating the entire build process. It is not just a simple runner; it handles:
 
 * **Dependency Management:** It detects available seeders in `build/seeders/` and executes them in the correct order (lexicographically, e.g., `00-bedrock` -> `10-server`).
 * **Environment Setup:** It prepares the build environment, ensuring necessary directories exist and permissions are correct.

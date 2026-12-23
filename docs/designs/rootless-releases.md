@@ -49,16 +49,15 @@ lock acquisition, `imageDir` creation, or GPG daemon startup.
 Important implementation detail: `os.Executable()` is resolved before calling
 `unshare`. Passing `/proc/self/exe` would resolve to `unshare` after `execve`.
 
-## Distinguishing `NeedsUserNS`, `InUserNS`, and `IsRootless`
+## Distinguishing `NeedsUserNS` and `InUserNS`
 
 Once inside the re-exec'd user namespace, `os.Geteuid()` is `0` (mapped to the
-invoking host user). `vector/lib/runner` separates three predicates:
+invoking host user). `vector/lib/runner` separates two predicates:
 
 | Helper | Definition | Meaning |
 | --- | --- | --- |
 | `NeedsUserNS()` | `getEuid() != 0` | Caller is unprivileged on the host and must enter a multi-UID userns. |
 | `InUserNS()` | `os.Getenv("MATRIXOS_IN_USERNS") == "1"` | Process was re-exec'd into a rootless multi-UID userns. |
-| `IsRootless()` | `NeedsUserNS() \|\| InUserNS()` | Execution is rootless overall (host unprivileged or already inside userns). |
 
 This separation avoids two failure modes:
 
@@ -67,11 +66,15 @@ This separation avoids two failure modes:
    `NeedsUserNS()`, so nested chroots (`worker.RunInitChroot`,
    `filesystems.ChrootOutput`, `release_common.chroot`) do not invoke
    `newuidmap` again.
-2. **Keep `MATRIXOS_ROOTLESS=1` for `build/init/init.sh`**: `runner.chrootEnv`
-   checks `IsRootless()`, so even minimal environments constructed by
-   `worker.RunInitChroot` (without inheriting `os.Environ()`) still receive
-   `MATRIXOS_ROOTLESS=1` and mount pristine `tmpfs` `/sys`, synthetic `tmpfs`
-   `/dev`, and tolerant `cgroup2`.
+2. **Prevent privileged host-device operations in userns**: `commands.requireRootFn`
+   rejects `InUserNS() == true`, and `cgroups.WorkerPool` returns
+   `ErrCgroupUnavailable` when invoked inside a userns without a delegated host
+   cgroup root.
+
+*(In Phase 4 unification, `MATRIXOS_ROOTLESS` and `IsRootless()` were removed
+because `build/init/init.sh` unconditionally uses pristine `tmpfs` `/sys`,
+synthetic `tmpfs` `/dev`, and tolerant `cgroup2` mounts for both root and
+non-root builds.)*
 
 An anti-loop guard rejects `MATRIXOS_IN_USERNS=1` when `euid != 0` in both
 `runner.ReexecInUserNS()` and `commands.ensureInUserNS()`, preventing infinite
@@ -96,7 +99,7 @@ Inside the A1 multi-UID user namespace (`0 -> host euid`, `1..65535 -> subuid`):
 ## Hooks, QA, and GPG Signing
 
 - `SetupServices` and `PostCleanShrink` run `build/init/init.sh` through
-  `worker.RunInitChroot` with `MATRIXOS_ROOTLESS=1` and no nested `--user`.
+  `worker.RunInitChroot` with no nested `--user`.
 - `ReleaseHook` runs directly inside the userns, where `chown root`,
   `grep -rlFI`, and `release_common.chroot` (`unshare --pid --fork ...`) work
   natively.
@@ -119,10 +122,9 @@ In addition to the seeding directories, `dev/install.sh` manages ownership for:
 `dev/install.sh --check` fails if existing `ostree/`, `ostree/repo/`, or
 `out/ostree-gpg-private/` directories are not writable by the target user.
 
-## Future Unification
+## Single-Path Unification (Phase 4)
 
-Superseded by Phase 4 single-path unification: `_is_rootless()` /
-`MATRIXOS_ROOTLESS` and `IsRootless()` have been removed, `build/init/init.sh`
-always uses pristine `tmpfs` `/sys` and synthetic `tmpfs` `/dev`, and
-`vector build all` now runs rootless via subprocess dispatch for `releases` and
-`images`.
+`_is_rootless()` / `MATRIXOS_ROOTLESS` and `IsRootless()` have been removed,
+`build/init/init.sh` always uses pristine `tmpfs` `/sys` and synthetic `tmpfs`
+`/dev`, and `vector build all` runs rootless via guarded subprocess dispatch
+for `releases` and `images`.

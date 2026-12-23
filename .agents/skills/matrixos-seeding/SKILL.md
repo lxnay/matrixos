@@ -69,7 +69,7 @@ Execute as the unprivileged user:
      ls -ln out/seeder/chroots/bedrock-*/usr/bin/su out/seeder/chroots/bedrock-*/usr/bin/passwd
    ```
    - `setuid`/`setgid` bits should be intact (`-rwsr-xr-x` / `04755` etc.).
-   - Check multi-UID ownership (e.g. `0:0` for root binaries, `250:250` for `/var/cache/portage` or portage-owned files).
+   - Check multi-UID ownership (e.g. `0:0` for root binaries, `250:250` for `/var/cache/edb`, `/var/cache/{distfiles,binpkgs}`, or `/var/db/repos` portage-owned files).
    - Check xattrs where installed (e.g. `getcap` inside the chroot).
 3. To inspect interactively:
    ```bash
@@ -83,7 +83,7 @@ Execute as the unprivileged user:
 ## Troubleshooting
 
 - **Missing `/etc/subuid` or `/etc/subgid` range (< 65536):** Ask the user to run `sudo ./dev/install.sh`.
-- **`cpuset` not delegated yet:** `cpu.max` throttling works immediately; user can re-login or run `systemctl --user restart` / `sudo systemctl restart user@$(id -u).service` to activate `cpuset`.
+- **`cpuset` not delegated yet:** `cpu.max` throttling works immediately; log out and back in to activate `cpuset` delegation (do not restart `user@$(id -u).service` from inside an active desktop session, as that terminates the session).
 - **Rootless cgroup v2 unavailable (non-systemd or SSH session):** `vector build seeds` automatically logs a warning and falls back to `SEEDER_MAX_PROCS` / `SEEDER_MAX_MEM_GIB` soft limits.
 - **Permission denied deleting `out/seeder/chroots/*`, `distfiles/*`, or `binpkgs/*` manually:** Files written by non-root container UIDs (e.g. `portage` UID `250`) are owned by mapped subuids on the host. Use `./vector/vector dev janitor` or:
   ```bash
