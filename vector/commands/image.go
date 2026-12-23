@@ -22,7 +22,7 @@ type ImageCommand struct {
 	// Library instances
 	im    imager.IImager
 	fsenc filesystems.IFsenc
-	qa    *validation.QA
+	qa    imagerEnvVerifier
 
 	// Flags
 	ref            string
@@ -91,17 +91,33 @@ func (c *ImageCommand) parseArgs(args []string) error {
 	if c.ref == "" {
 		return fmt.Errorf("--ref is required")
 	}
-	if err := requireRoot(); err != nil {
-		return err
+	if c.isDeviceMode() {
+		if err := requireRoot(); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// Run uses the SignalGuard to ensure that all registered cleanup functions
-// (mounts, loop devices, temp dirs, etc.) are executed even when the process
-// is terminated by SIGINT or SIGTERM.
+// isDeviceMode reports whether the command targets physical block devices or
+// existing partitions rather than creating a disk image file.
+func (c *ImageCommand) isDeviceMode() bool {
+	return c.wholeDevice != "" || c.efiDevicePath != "" || c.bootDevicePath != "" || c.rootDevicePath != ""
+}
+
+// Run re-execs into a multi-UID user namespace for unprivileged image-file
+// creation, then executes the build under SignalGuard.
 func (c *ImageCommand) Run() error {
+	if !c.isDeviceMode() {
+		var verify func() error
+		if c.qa != nil {
+			verify = c.qa.VerifyRootlessSetup
+		}
+		if err := ensureInUserNS(verify); err != nil {
+			return err
+		}
+	}
 	return c.RunWithGuard(c.runImage)
 }
 
@@ -128,7 +144,7 @@ func failFastChecks(ot ostree.IOstree, icfg *imager.ImagerConfig) error {
 func initImagerRuntime(
 	cfg config.IConfig,
 	ot ostree.IOstree,
-	qa *validation.QA,
+	qa imagerEnvVerifier,
 	ui *UI,
 	envRoot string,
 	existingIm imager.IImager,

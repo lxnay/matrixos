@@ -22,7 +22,7 @@ type ImagesCommand struct {
 	fs *flag.FlagSet
 
 	// Library instances
-	qa *validation.QA
+	qa imagerEnvVerifier
 
 	// Flags
 	localOstree         bool
@@ -92,10 +92,6 @@ func (c *ImagesCommand) parseArgs(args []string) error {
 		return err
 	}
 
-	if err := requireRoot(); err != nil {
-		return err
-	}
-
 	// Parse the comma-separated filter lists.
 	c.skipReleases = SplitCSV(c.skipReleasesRaw)
 	c.onlyReleases = SplitCSV(c.onlyReleasesRaw)
@@ -103,9 +99,16 @@ func (c *ImagesCommand) parseArgs(args []string) error {
 	return nil
 }
 
-// Run uses the SignalGuard to ensure cleanup functions are executed even
-// when the process is terminated by SIGINT or SIGTERM.
+// Run re-execs into a multi-UID user namespace when invoked as non-root, then
+// executes the build under SignalGuard.
 func (c *ImagesCommand) Run() error {
+	var verify func() error
+	if c.qa != nil {
+		verify = c.qa.VerifyRootlessSetup
+	}
+	if err := ensureInUserNS(verify); err != nil {
+		return err
+	}
 	return c.RunWithGuard(c.runImages)
 }
 

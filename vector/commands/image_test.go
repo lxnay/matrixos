@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,10 +12,24 @@ import (
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/imager"
 	"matrixos/vector/lib/ostree"
-	"matrixos/vector/lib/validation"
 )
 
 // --- Test helpers ---
+
+type mockImagerEnvVerifier struct {
+	envErr      error
+	rootlessErr error
+	rootlessHit bool
+}
+
+func (m *mockImagerEnvVerifier) VerifyImagerEnvironmentSetup(string) error {
+	return m.envErr
+}
+
+func (m *mockImagerEnvVerifier) VerifyRootlessSetup() error {
+	m.rootlessHit = true
+	return m.rootlessErr
+}
 
 // defaultMockOstree returns a MockOstree with sensible defaults for image tests.
 func defaultMockOstree() *ostree.MockOstree {
@@ -35,12 +50,7 @@ func newTestImageCommand(
 	cmd.im = im
 	cmd.fsenc = fsenc
 	cmd.cfg = cfg
-
-	qa, err := validation.New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	cmd.qa = qa
+	cmd.qa = &mockImagerEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -152,19 +162,62 @@ func TestImageParseArgsDefaults(t *testing.T) {
 	}
 }
 
-func TestImageParseArgsNotRoot(t *testing.T) {
+func TestImageParseArgsNonRootAllowedForImageFile(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewImageCommand()
 	cmd.StartUI()
-	err := cmd.parseArgs([]string{"--ref", "mybranch"})
+	if err := cmd.parseArgs([]string{"--ref", "mybranch"}); err != nil {
+		t.Fatalf("expected non-root parseArgs for image file to succeed, got: %v", err)
+	}
+}
+
+func TestImageParseArgsNotRootForDeviceMode(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 1000 }
+	defer func() { getEuid = origEuid }()
+
+	cmd := NewImageCommand()
+	cmd.StartUI()
+	err := cmd.parseArgs([]string{"--ref", "mybranch", "--install-device", "/dev/sda"})
 	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+		t.Fatal("Expected error for non-root device mode, got nil")
 	}
 	if !strings.Contains(err.Error(), "must be run as root") {
 		t.Errorf("Unexpected error: %v", err)
+	}
+}
+
+func TestImageRunUserNSReexec(t *testing.T) {
+	origNeeds := needsUserNS
+	origIn := inUserNS
+	origReexec := reexecInUserNS
+	defer func() {
+		needsUserNS = origNeeds
+		inUserNS = origIn
+		reexecInUserNS = origReexec
+	}()
+
+	sentinel := errors.New("reexec invoked")
+	needsUserNS = func() bool { return true }
+	inUserNS = func() bool { return false }
+	reexecInUserNS = func() error { return sentinel }
+
+	qa := &mockImagerEnvVerifier{}
+	cmd, err := newTestImageCommand(defaultMockOstree(), imager.DefaultMockImager(), filesystems.DefaultMockFsenc(), defaultImageTestConfig(), []string{"--ref", "matrixos/amd64/dev/bedrock"})
+	if err != nil {
+		t.Fatalf("newTestImageCommand: %v", err)
+	}
+	cmd.qa = qa
+	if err := cmd.Run(); !errors.Is(err, sentinel) || !qa.rootlessHit {
+		t.Fatalf("expected VerifyRootlessSetup + sentinel reexec error, got err=%v rootlessHit=%v", err, qa.rootlessHit)
+	}
+
+	inUserNS = func() bool { return true }
+	if err := cmd.Run(); err == nil || !strings.Contains(err.Error(), "MATRIXOS_IN_USERNS") {
+		t.Fatalf("expected loop guard error, got %v", err)
 	}
 }
 
@@ -188,8 +241,13 @@ func TestImageRunLuksValidationFail(t *testing.T) {
 	requireImagerTools(t)
 
 	origEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 0 }
-	defer func() { getEuid = origEuid }()
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origEuid
+		needsUserNS = origNeeds
+	}()
 
 	ot := defaultMockOstree()
 	im := imager.DefaultMockImager()

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,7 +10,6 @@ import (
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/imager"
 	"matrixos/vector/lib/ostree"
-	"matrixos/vector/lib/validation"
 )
 
 // --- Test helpers ---
@@ -37,12 +37,7 @@ func newTestImagesCommand(
 	cmd := NewImagesCommand()
 	cmd.ot = ot
 	cmd.cfg = cfg
-
-	qa, err := validation.New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	cmd.qa = qa
+	cmd.qa = &mockImagerEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -151,19 +146,46 @@ func TestImagesParseArgsFlags(t *testing.T) {
 	}
 }
 
-func TestImagesParseArgsNotRoot(t *testing.T) {
+func TestImagesParseArgsNonRootAllowed(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewImagesCommand()
 	cmd.StartUI()
-	err := cmd.parseArgs([]string{})
-	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+	if err := cmd.parseArgs([]string{}); err != nil {
+		t.Fatalf("expected non-root parseArgs to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("Unexpected error: %v", err)
+}
+
+func TestImagesRunUserNSReexec(t *testing.T) {
+	origNeeds := needsUserNS
+	origIn := inUserNS
+	origReexec := reexecInUserNS
+	defer func() {
+		needsUserNS = origNeeds
+		inUserNS = origIn
+		reexecInUserNS = origReexec
+	}()
+
+	sentinel := errors.New("reexec invoked")
+	needsUserNS = func() bool { return true }
+	inUserNS = func() bool { return false }
+	reexecInUserNS = func() error { return sentinel }
+
+	qa := &mockImagerEnvVerifier{}
+	cmd, err := newTestImagesCommand(&ostree.MockOstree{}, defaultImagesTestConfig(), []string{})
+	if err != nil {
+		t.Fatalf("newTestImagesCommand: %v", err)
+	}
+	cmd.qa = qa
+	if err := cmd.Run(); !errors.Is(err, sentinel) || !qa.rootlessHit {
+		t.Fatalf("expected VerifyRootlessSetup + sentinel reexec error, got err=%v rootlessHit=%v", err, qa.rootlessHit)
+	}
+
+	inUserNS = func() bool { return true }
+	if err := cmd.Run(); err == nil || !strings.Contains(err.Error(), "MATRIXOS_IN_USERNS") {
+		t.Fatalf("expected loop guard error, got %v", err)
 	}
 }
 

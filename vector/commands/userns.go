@@ -16,6 +16,15 @@ type releaserEnvVerifier interface {
 
 var _ releaserEnvVerifier = (*validation.QA)(nil)
 
+// imagerEnvVerifier abstracts imager environment checks used by ImageCommand
+// and ImagesCommand. *validation.QA satisfies this interface.
+type imagerEnvVerifier interface {
+	VerifyImagerEnvironmentSetup(imageDir string) error
+	VerifyRootlessSetup() error
+}
+
+var _ imagerEnvVerifier = (*validation.QA)(nil)
+
 var (
 	needsUserNS    = runner.NeedsUserNS
 	inUserNS       = runner.InUserNS
