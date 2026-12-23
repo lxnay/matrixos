@@ -685,8 +685,7 @@ func TestFlashDetectRemotedAndPlainRefs_LocalRefsError(t *testing.T) {
 // --- Comprehensive Run() integration tests ---
 
 // withFakeInstallRoot creates a temporary directory tree that satisfies
-// QA.VerifyImagerEnvironmentSetup: executable stubs in usr/bin/ and
-// the required /usr/share/shim directory.
+// QA.VerifyImagerEnvironmentSetup: executable stubs in usr/bin/.
 func withFakeInstallRoot(t *testing.T) {
 	t.Helper()
 	root := t.TempDir()
@@ -695,13 +694,9 @@ func withFakeInstallRoot(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(root+"/usr/share/shim", 0o755); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, exe := range []string{
-		"blockdev", "btrfs", "chroot", "cryptsetup", "efibootmgr",
-		"findmnt", "fstrim", "gpg", "grub-install",
+		"chroot", "cryptsetup", "findmnt", "fstrim", "gpg",
 		"mkfs.vfat", "mkfs.btrfs", "openssl", "ostree", "partprobe",
 		"qemu-img", "qemu-system-x86_64", "sgdisk", "unshare",
 		"udevadm", "xz",

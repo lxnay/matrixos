@@ -23,7 +23,7 @@ func (m *mockEnvironmentChecker) VerifyReleaserEnvironmentSetup(_ string) error 
 	return m.releaserErr
 }
 
-func (m *mockEnvironmentChecker) VerifyImagerEnvironmentSetup(_ string) error {
+func (m *mockEnvironmentChecker) VerifyImageFileEnvironmentSetup(_ string) error {
 	return m.imagerErr
 }
 

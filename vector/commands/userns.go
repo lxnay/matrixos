@@ -20,6 +20,7 @@ var _ releaserEnvVerifier = (*validation.QA)(nil)
 // and ImagesCommand. *validation.QA satisfies this interface.
 type imagerEnvVerifier interface {
 	VerifyImagerEnvironmentSetup(imageDir string) error
+	VerifyImageFileEnvironmentSetup(imageDir string) error
 	VerifyRootlessSetup() error
 }
 

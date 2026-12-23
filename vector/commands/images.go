@@ -156,7 +156,7 @@ func (c *ImagesCommand) runImages() error {
 	c.PushCleanup(c.killGpg)
 
 	// Verify imager environment.
-	if err := c.qa.VerifyImagerEnvironmentSetup("/"); err != nil {
+	if err := c.qa.VerifyImageFileEnvironmentSetup("/"); err != nil {
 		return fmt.Errorf("environment verification failed: %w", err)
 	}
 

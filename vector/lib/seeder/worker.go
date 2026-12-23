@@ -652,6 +652,22 @@ func (s *Seeder) runInChroot(opts *SeedOptions, execName string, args []string) 
 	if opts.MaxMemGiB > 0 {
 		env = append(env, fmt.Sprintf("SEEDER_MAX_MEM_GIB=%d", opts.MaxMemGiB))
 	}
+	// Ensure unshare --map-auto can locate newuidmap/newgidmap when PATH lives
+	// outside glibc's default /bin:/usr/bin (e.g. NixOS /run/wrappers/bin).
+	if runner.NeedsUserNS() {
+		hasPath := false
+		for _, e := range env {
+			if len(e) >= 5 && e[:5] == "PATH=" {
+				hasPath = true
+				break
+			}
+		}
+		if !hasPath {
+			if hostPath := os.Getenv("PATH"); hostPath != "" {
+				env = append(env, "PATH="+hostPath)
+			}
+		}
+	}
 
 	devDir, err := s.DevDir()
 	if err != nil {

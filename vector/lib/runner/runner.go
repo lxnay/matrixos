@@ -62,26 +62,17 @@ func UserNSArgs(name string, args []string) []string {
 	return out
 }
 
-// withEnvVars returns a copy of base with existing entries for each key in
-// pairs removed and the new key=value pairs appended. It never mutates base.
-func withEnvVars(base []string, pairs ...[2]string) []string {
-	out := make([]string, 0, len(base)+len(pairs))
+// withEnvVar returns a copy of base with existing entries for key removed and
+// key=val appended. It never mutates base.
+func withEnvVar(base []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
 	for _, entry := range base {
-		replace := false
-		for _, p := range pairs {
-			if strings.HasPrefix(entry, p[0]+"=") {
-				replace = true
-				break
-			}
-		}
-		if !replace {
+		if !strings.HasPrefix(entry, prefix) {
 			out = append(out, entry)
 		}
 	}
-	for _, p := range pairs {
-		out = append(out, p[0]+"="+p[1])
-	}
-	return out
+	return append(out, prefix+val)
 }
 
 // ReexecInUserNS replaces the current process with itself inside a multi-UID
@@ -113,7 +104,7 @@ func ReexecInUserNS() error {
 		childArgs = args[1:]
 	}
 	argv := append([]string{unsharePath}, UserNSArgs(exe, childArgs)...)
-	env := withEnvVars(processEnviron(), [2]string{InUserNSEnvVar, "1"})
+	env := withEnvVar(processEnviron(), InUserNSEnvVar, "1")
 	return execSyscall(unsharePath, argv, env)
 }
 

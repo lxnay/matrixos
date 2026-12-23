@@ -14,7 +14,7 @@ import (
 type InitChrootOptions struct {
 	DevDir     string
 	ChrootDir  string
-	RunnerType string // e.g. "imager" or "releaser"
+	RunnerType string // e.g. "seeder" or "releaser"
 	Name       string
 	Args       []string
 	Env        []string

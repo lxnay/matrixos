@@ -69,8 +69,8 @@ type IRelease interface {
 	ExecuteWithReleaseLock(fn func() error) error
 	// Build runs the full release pipeline for a single branch.
 	Build() error
-	// Cleanup unmounts all mount points tracked by this Releaser instance
-	// in reverse order. It is safe to call multiple times.
+	// Cleanup releases any resources held by this Releaser instance.
+	// It is safe to call multiple times.
 	Cleanup()
 }
 

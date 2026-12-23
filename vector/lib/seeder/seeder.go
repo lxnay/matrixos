@@ -107,8 +107,8 @@ type ISeeder interface {
 	ExecutePrepper(
 		info SeederInfo, params *SeederParams, opts *PrepperOptions,
 	) error
-	// Cleanup unmounts all mount points tracked by this Seeder instance
-	// in reverse order. It is safe to call multiple times.
+	// Cleanup releases any resources held by this Seeder instance.
+	// It is safe to call multiple times.
 	Cleanup()
 	// SetupChrootDNS copies /etc/resolv.conf into the chroot.
 	SetupChrootDNS(chrootDir string) error

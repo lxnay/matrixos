@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"matrixos/vector/lib/runner"
 )
 
 const (
@@ -154,6 +156,9 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 	var parentDir string
 	var scope *scopeHolder
 	rootless := opts.CgroupRoot == "" && getEuid() != 0
+	if opts.CgroupRoot == "" && !rootless && runner.InUserNS() {
+		return nil, fmt.Errorf("%w: running inside a user namespace without delegated host cgroup root", ErrCgroupUnavailable)
+	}
 	if rootless {
 		var err error
 		parentDir, scope, err = createRootlessParentCgroup(root)
@@ -169,6 +174,9 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 
 		parentDir = filepath.Join(root, fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1)))
 		if err := os.Mkdir(parentDir, 0755); err != nil {
+			if opts.CgroupRoot == "" && errors.Is(err, os.ErrPermission) {
+				return nil, fmt.Errorf("%w: cannot create parent dir %s: %v", ErrCgroupUnavailable, parentDir, err)
+			}
 			return nil, fmt.Errorf("cgroups: failed to create parent dir %s: %w", parentDir, err)
 		}
 	}
@@ -176,7 +184,7 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 	useCpuset, err := enableControllers(parentDir, opts)
 	if err != nil {
 		scope.stop()
-		_ = os.Remove(parentDir)
+		removeCgroupDir(parentDir, false)
 		if rootless {
 			return nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
 		}
@@ -289,7 +297,7 @@ func startScopeHolder(runPath, root, procFile string) (*scopeHolder, string, err
 	unitName := fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1))
 	// Use "0" (cgroup v2's self-PID token) rather than "$$" because systemd-run
 	// interprets "$$" in unit command arguments as a specifier escape for literal "$".
-	const holderScript = `cg="$1$(awk -F: '/^0::/{print $3}' "$2")"; mkdir -p "$cg/init" && echo 0 > "$cg/init/cgroup.procs" && printf '%s\n' "$cg" && read _`
+	const holderScript = `cg="$1$(awk '/^0::/{sub(/^0::/,""); print}' "$2")"; mkdir -p "$cg/init" && echo 0 > "$cg/init/cgroup.procs" && printf '%s\n' "$cg" && read _`
 	cmd := exec.Command(
 		runPath, "--user", "--scope", "--quiet",
 		"--unit="+unitName, "-p", "Delegate=yes",

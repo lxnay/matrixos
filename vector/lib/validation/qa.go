@@ -297,11 +297,8 @@ func verifyEnvironmentSetup(imageDir string, executables, dirs []string) error {
 }
 
 var imagerBaseExecutables = []string{
-	"blockdev",
-	"btrfs",
 	"chroot",
 	"cryptsetup",
-	"efibootmgr",
 	"findmnt",
 	"fstrim",
 	"gpg",
@@ -324,7 +321,7 @@ func (q *QA) VerifyDistroRootfsEnvironmentSetup(imageDir string) error {
 		return errors.New("missing parameter imageDir")
 	}
 	imageDir = filepath.Clean(imageDir)
-	executables := append(append([]string{}, imagerBaseExecutables...), "find", "git", "wget")
+	executables := append(append([]string{}, imagerBaseExecutables...), "blockdev", "btrfs", "efibootmgr", "find", "git", "wget")
 	if imageDir != "/" {
 		executables = append(executables, "/usr/bin/grub-install")
 	}
@@ -364,8 +361,9 @@ func (q *QA) VerifyReleaserEnvironmentSetup(imageDir string) error {
 	return nil
 }
 
-// hasValidSubIDRange reports whether path grants username or uid at least
-// minCount subordinate IDs.
+// hasValidSubIDRange reports whether the FIRST matching entry for username or
+// uid in path grants at least minCount subordinate IDs (matching util-linux
+// `unshare --user --map-auto` semantics).
 func hasValidSubIDRange(path, username, uid string, minCount int) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -385,15 +383,13 @@ func hasValidSubIDRange(path, username, uid string, minCount int) (bool, error) 
 		}
 		start, errStart := strconv.Atoi(parts[1])
 		count, errCount := strconv.Atoi(parts[2])
-		if errStart == nil && errCount == nil && start >= 0 && count >= minCount {
-			return true, nil
-		}
+		return errStart == nil && errCount == nil && start >= 0 && count >= minCount, nil
 	}
 	return false, nil
 }
 
 // VerifyRootlessSetup checks host prerequisites required for unprivileged
-// multi-UID seeding (newuidmap, newgidmap, /etc/subuid, /etc/subgid, and
+// multi-UID builds (newuidmap, newgidmap, /etc/subuid, /etc/subgid, and
 // kernel.unprivileged_userns_clone).
 func (q *QA) VerifyRootlessSetup() error {
 	var errs []string
@@ -422,7 +418,7 @@ func (q *QA) VerifyRootlessSetup() error {
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf(
-			"%s; run \"sudo ./dev/install.sh\" to configure rootless seeding",
+			"%s; run \"sudo ./dev/install.sh\" to configure rootless builds",
 			strings.Join(errs, "; "),
 		)
 	}
@@ -443,14 +439,27 @@ func (q *QA) VerifySeederEnvironmentSetup(imageDir string) error {
 	return nil
 }
 
-// VerifyImagerEnvironmentSetup checks tools for imager
+// VerifyImagerEnvironmentSetup checks tools required for block-device flashing
+// and general imager operations. It does not require host image-file packing
+// tools (mcopy, sfdisk, mkfs.ext4) so `vector flash` works on bedrock/server.
 func (q *QA) VerifyImagerEnvironmentSetup(imageDir string) error {
-	executables := append(append([]string{}, imagerBaseExecutables...), "grub-install")
+	executables := append([]string{}, imagerBaseExecutables...)
 	isHost := filepath.Clean(imageDir) == "/"
-	if isHost {
-		executables = append(executables, "mcopy", "sfdisk")
+	if err := verifyEnvironmentSetup(imageDir, executables, nil); err != nil {
+		return err
 	}
-	if err := verifyEnvironmentSetup(imageDir, executables, []string{"/usr/share/shim"}); err != nil {
+	if isHost && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
+}
+
+// VerifyImageFileEnvironmentSetup checks tools required for userspace
+// disk-image-file creation and automated VM smoke tests on the host.
+func (q *QA) VerifyImageFileEnvironmentSetup(imageDir string) error {
+	executables := append(append([]string{}, imagerBaseExecutables...), "mcopy", "sfdisk", "mkfs.ext4")
+	isHost := filepath.Clean(imageDir) == "/"
+	if err := verifyEnvironmentSetup(imageDir, executables, nil); err != nil {
 		return err
 	}
 	if isHost && getEuid() != 0 {

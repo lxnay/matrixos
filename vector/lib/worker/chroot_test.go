@@ -28,7 +28,7 @@ func TestRunInitChroot_SuccessAndEnvFiltering(t *testing.T) {
 	err := RunInitChroot(InitChrootOptions{
 		DevDir:     devDir,
 		ChrootDir:  "/tmp/test-chroot",
-		RunnerType: "imager",
+		RunnerType: "releaser",
 		Name:       "/bin/echo",
 		Args:       []string{"hello"},
 		Env:        []string{"MATRIXOS_DEV_DIR=/old", "RUNNER_TYPE=old", "KEEP=1"},
@@ -54,7 +54,7 @@ func TestRunInitChroot_SuccessAndEnvFiltering(t *testing.T) {
 	if gotCmd.Stdout != &outBuf || gotCmd.Stderr != &errBuf {
 		t.Error("Stdout/Stderr were not wired to ChrootCmd")
 	}
-	wantEnv := []string{"KEEP=1", "MATRIXOS_DEV_DIR=" + devDir, "RUNNER_TYPE=imager"}
+	wantEnv := []string{"KEEP=1", "MATRIXOS_DEV_DIR=" + devDir, "RUNNER_TYPE=releaser"}
 	if !slices.Equal(gotCmd.Env, wantEnv) {
 		t.Errorf("Env = %v, want %v", gotCmd.Env, wantEnv)
 	}

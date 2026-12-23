@@ -12,7 +12,7 @@ import (
 type environmentChecker interface {
 	VerifySeederEnvironmentSetup(imageDir string) error
 	VerifyReleaserEnvironmentSetup(imageDir string) error
-	VerifyImagerEnvironmentSetup(imageDir string) error
+	VerifyImageFileEnvironmentSetup(imageDir string) error
 }
 
 // CheckCommand verifies that the host has all the required binaries
@@ -74,7 +74,7 @@ func (c *CheckCommand) Run() error {
 	}{
 		{"seeders support (to build root filesystem from gentoo stage3)", c.qa.VerifySeederEnvironmentSetup},
 		{"releaser support (to release chroots to ostree)", c.qa.VerifyReleaserEnvironmentSetup},
-		{"imager support (to create bootable images)", c.qa.VerifyImagerEnvironmentSetup},
+		{"imager support (to create bootable images)", c.qa.VerifyImageFileEnvironmentSetup},
 	}
 
 	for _, chk := range checks {

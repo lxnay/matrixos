@@ -26,6 +26,10 @@ func (m *mockImagerEnvVerifier) VerifyImagerEnvironmentSetup(string) error {
 	return m.envErr
 }
 
+func (m *mockImagerEnvVerifier) VerifyImageFileEnvironmentSetup(string) error {
+	return m.envErr
+}
+
 func (m *mockImagerEnvVerifier) VerifyRootlessSetup() error {
 	m.rootlessHit = true
 	return m.rootlessErr
@@ -222,14 +226,14 @@ func TestImageRunUserNSReexec(t *testing.T) {
 }
 
 // requireImagerTools skips the test if the host does not have
-// the executables that VerifyImagerEnvironmentSetup checks for.
+// the executables that VerifyImageFileEnvironmentSetup checks for.
 func requireImagerTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{
-		"blockdev", "btrfs", "chroot", "cryptsetup", "efibootmgr",
-		"findmnt", "fstrim", "gpg", "grub-install",
-		"mkfs.vfat", "mkfs.btrfs", "openssl", "ostree", "partprobe",
-		"qemu-img", "qemu-system-x86_64", "sgdisk", "unshare", "udevadm", "xz",
+		"chroot", "cryptsetup", "findmnt", "fstrim", "gpg", "mcopy",
+		"mkfs.btrfs", "mkfs.ext4", "mkfs.vfat", "openssl", "ostree",
+		"partprobe", "qemu-img", "qemu-system-x86_64", "sfdisk",
+		"sgdisk", "unshare", "udevadm", "xz",
 	} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("skipping: required tool %q not found in PATH", tool)

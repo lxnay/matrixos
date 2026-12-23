@@ -683,7 +683,7 @@ func TestVerifyImagerEnvironmentSetup_Rootless(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tools := append(append([]string{}, imagerBaseExecutables...), "grub-install", "mcopy", "sfdisk")
+	tools := append(append([]string{}, imagerBaseExecutables...), "mcopy", "sfdisk", "mkfs.ext4")
 	for _, tool := range tools {
 		if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -706,13 +706,10 @@ func TestVerifyImagerEnvironmentSetup_Rootless(t *testing.T) {
 	os.WriteFile(cl, []byte("1\n"), 0o644)
 
 	q, _ := New(&config.MockConfig{})
-	if _, err := os.Stat("/usr/share/shim"); err != nil {
-		t.Skip("/usr/share/shim not present on host")
-	}
 
 	t.Run("NonRootChecksSubuid", func(t *testing.T) {
 		getEuid = func() int { return 1001 }
-		err := q.VerifyImagerEnvironmentSetup("/")
+		err := q.VerifyImageFileEnvironmentSetup("/")
 		if err == nil || !strings.Contains(err.Error(), "sudo ./dev/install.sh") {
 			t.Fatalf("expected rootless setup error, got %v", err)
 		}
@@ -720,8 +717,18 @@ func TestVerifyImagerEnvironmentSetup_Rootless(t *testing.T) {
 
 	t.Run("RootOrInUserNSSkipsSubuid", func(t *testing.T) {
 		getEuid = func() int { return 0 }
-		if err := q.VerifyImagerEnvironmentSetup("/"); err != nil {
+		if err := q.VerifyImageFileEnvironmentSetup("/"); err != nil {
 			t.Errorf("expected nil when euid is 0, got %v", err)
+		}
+	})
+
+	t.Run("ShortFirstSubuidEntryRejected", func(t *testing.T) {
+		os.WriteFile(su, []byte("bob:100000:1000\nbob:200000:65536\n"), 0o644)
+		os.WriteFile(sg, []byte("bob:100000:65536\n"), 0o644)
+		getEuid = func() int { return 1001 }
+		err := q.VerifyRootlessSetup()
+		if err == nil || !strings.Contains(err.Error(), "lacks a range") {
+			t.Fatalf("expected error for short first subuid entry, got %v", err)
 		}
 	})
 }

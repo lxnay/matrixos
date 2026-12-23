@@ -147,14 +147,21 @@ func initImagerRuntime(
 	qa imagerEnvVerifier,
 	ui *UI,
 	envRoot string,
+	imageFileMode bool,
 	existingIm imager.IImager,
 ) (filesystems.IFsenc, imager.IImager, error) {
 	ot.SetStdout(ui.StdoutWriter())
 	ot.SetStderr(ui.StderrWriter())
 	ot.SetVerbose(false) // ostree's own verbose flag, separate from ours.
 
-	if err := qa.VerifyImagerEnvironmentSetup(envRoot); err != nil {
-		return nil, nil, fmt.Errorf("environment verification failed: %w", err)
+	var verifyErr error
+	if imageFileMode {
+		verifyErr = qa.VerifyImageFileEnvironmentSetup(envRoot)
+	} else {
+		verifyErr = qa.VerifyImagerEnvironmentSetup(envRoot)
+	}
+	if verifyErr != nil {
+		return nil, nil, fmt.Errorf("environment verification failed: %w", verifyErr)
 	}
 
 	fsenc, err := filesystems.NewFsenc(
@@ -245,7 +252,7 @@ func (c *ImageCommand) runImage() error {
 		)
 	}
 
-	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, "/", nil)
+	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, "/", !c.isDeviceMode(), nil)
 	if err != nil {
 		return err
 	}

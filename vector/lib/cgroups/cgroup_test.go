@@ -645,3 +645,20 @@ func TestNewWorkerPool_CPUQuotaFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestNewWorkerPool_InUserNSReturnsUnavailable(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+	t.Setenv("MATRIXOS_IN_USERNS", "1")
+
+	_, err := NewWorkerPool(&WorkerPoolOptions{
+		Parallelism:       2,
+		NumCPUs:           4,
+		MemPerWorkerBytes: 1 << 30,
+		TotalMemBytes:     2 << 30,
+	})
+	if !errors.Is(err, ErrCgroupUnavailable) {
+		t.Fatalf("expected ErrCgroupUnavailable inside userns, got: %v", err)
+	}
+}
