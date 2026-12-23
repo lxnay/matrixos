@@ -14,17 +14,25 @@ The heart of the build system is the `vector seeds` command (located at `vector/
 
 ### Usage
 
-While typically invoked by the high-level `dev/build.sh` wrapper, `vector seeds` can be run manually for debugging or specific build tasks:
+Seeders run **rootless** (no `sudo` required) after running the one-time host setup script `sudo ./dev/install.sh`. Verify prerequisites with `./dev/install.sh --check`. See [docs/designs/rootless-seeding.md](../docs/designs/rootless-seeding.md) for how multi-UID user namespaces, synthetic `/dev`, pristine `/sys`, reflinks, and rootless cgroups v2 work.
+
+While typically invoked via `./dev/build.sh seeds`, `vector build seeds` can be run manually for debugging or specific build tasks:
 
 ```bash
-# Build all seeders
-vector seeds --verbose
+# Build all seeders (rootless)
+./vector/vector build seeds --verbose
 
-# Build only the bedrock layer, resuming if it failed previously
-vector seeds --only-seeders=00-bedrock --resume --verbose
+# Build only the bedrock and server layers, resuming if it failed previously
+./vector/vector build seeds --only-seeders=00-bedrock,10-server --resume --verbose
 
 # Skip the bedrock layer
-vector seeds --skip-seeders=00-bedrock
+./vector/vector build seeds --skip-seeders=00-bedrock
+
+# Enter a seeded chroot interactively (rootless)
+./vector/vector dev enter 00-bedrock
+
+# Clean up old seed chroots and artifacts (rootless)
+./vector/vector dev janitor
 ```
 
 ## Seeder Architecture

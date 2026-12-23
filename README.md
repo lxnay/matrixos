@@ -287,17 +287,25 @@ under the `[Seeder]` section:
 | `MaxCores` | `0` (all) | Maximum CPU cores across all workers. Each worker gets `MaxCores / Parallelism`. |
 | `CoresMultiplier` | `1.0` | CPU cores oversubscription multiplier. Values > 1.0 allow overlapping cpuset ranges, useful when build load is asymmetric or when using cgroups with soft CPU limits. |
 
-Resource limits are enforced via cgroups v2 when `Parallelism` > 1.
+Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a delegated systemd user scope when running rootless, with soft env-var fallback if unavailable).
 
 ### Build Workflow
 
-Run the build script as root. It handles the entire pipeline.
+#### One-Time Host Setup (Rootless Seeding)
+
+Seeders (`vector build seeds`, `vector dev enter`, `vector dev janitor`) can run without root privileges using multi-UID user namespaces. Run the idempotent setup script once as root:
 
 ```shell
-./dev/build.sh
+sudo ./dev/install.sh
 ```
 
-- **Resume**: `./dev/build.sh --resume`
+Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md) for architecture details.
+
+#### Running Builds
+
+- **Rootless seeding**: `./dev/build.sh seeds` (or `./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose`)
+- **Full pipeline (root)**: `./dev/build.sh`
+- **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
 - **Force specific steps**: `--force-release`, `--force-images`, `--only-images`
 
 ### Vector Build Commands
