@@ -5,9 +5,65 @@ package runner
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 )
+
+// RootlessEnvVar signals child wrappers (such as build/init/init.sh) that
+// execution is running inside an unprivileged multi-UID user namespace.
+const RootlessEnvVar = "MATRIXOS_ROOTLESS"
+
+var (
+	// getEuid returns the effective user ID. Replaceable in unit tests.
+	getEuid = os.Geteuid
+
+	userNSFlags = []string{
+		"--user",
+		"--map-auto",
+		"--map-root-user",
+		"--setgroups=allow",
+	}
+)
+
+// IsRootless reports whether commands should run inside an unprivileged
+// multi-UID user namespace rather than directly as host root.
+func IsRootless() bool {
+	return getEuid() != 0
+}
+
+// UserNSArgs builds the unshare argument list to run name [args...] inside
+// a multi-UID user namespace where the caller maps to UID/GID 0 and
+// subordinate IDs from /etc/subuid and /etc/subgid map to 1..65535.
+func UserNSArgs(name string, args []string) []string {
+	out := make([]string, 0, len(userNSFlags)+2+len(args))
+	out = append(out, userNSFlags...)
+	out = append(out, "--", name)
+	out = append(out, args...)
+	return out
+}
+
+// chrootEnv returns a copy of env with MATRIXOS_ROOTLESS=1 set when running
+// rootless. When env is nil in rootless mode, it starts from os.Environ() so
+// callers relying on environment inheritance keep PATH and standard variables.
+func chrootEnv(env []string) []string {
+	if !IsRootless() {
+		return env
+	}
+	base := env
+	if base == nil {
+		base = os.Environ()
+	}
+	prefix := RootlessEnvVar + "="
+	out := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+"1")
+}
 
 // Cmd describes an external command to execute. Zero-value fields are
 // treated as "inherit from parent" or "not set":
@@ -57,6 +113,27 @@ var Run Func = func(c *Cmd) error {
 	return cmd.Run()
 }
 
+// UserNSRun executes c inside a multi-UID user namespace when running
+// rootless, or directly via Run when running as root.
+var UserNSRun Func = func(c *Cmd) error {
+	if !IsRootless() {
+		return Run(c)
+	}
+	if c.Name == "" {
+		return fmt.Errorf("missing command name parameter")
+	}
+	return Run(&Cmd{
+		Name:        "unshare",
+		Args:        UserNSArgs(c.Name, c.Args),
+		Dir:         c.Dir,
+		Env:         chrootEnv(c.Env),
+		Stdin:       c.Stdin,
+		Stdout:      c.Stdout,
+		Stderr:      c.Stderr,
+		SysProcAttr: c.SysProcAttr,
+	})
+}
+
 // Output is the default OutputFunc implementation. It executes the named
 // program and returns its standard output, mirroring (*exec.Cmd).Output().
 var Output OutputFunc = func(c *Cmd) ([]byte, error) {
@@ -81,7 +158,11 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 		dirArgs = []string{"--wd", c.Dir}
 	}
 
-	unshareArgs := []string{
+	var unshareArgs []string
+	if IsRootless() {
+		unshareArgs = append(unshareArgs, userNSFlags...)
+	}
+	unshareArgs = append(unshareArgs,
 		"--pid",
 		"--fork",
 		"--kill-child",
@@ -89,7 +170,7 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 		"--uts",
 		"--ipc",
 		fmt.Sprintf("--mount-proc=%s/proc", c.ChrootDir),
-	}
+	)
 	if c.SysProcAttr != nil && c.SysProcAttr.UseCgroupFD {
 		unshareArgs = append(unshareArgs, "--cgroup")
 	}
@@ -156,7 +237,7 @@ var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 	return Run(&Cmd{
 		Name:        "unshare",
 		Args:        uArgs,
-		Env:         c.Env,
+		Env:         chrootEnv(c.Env),
 		Stdin:       c.Stdin,
 		Stdout:      c.Stdout,
 		Stderr:      c.Stderr,
@@ -173,7 +254,7 @@ var ChrootOutput ChrootOutputFunc = func(c *ChrootCmd) ([]byte, error) {
 	return Output(&Cmd{
 		Name:        "unshare",
 		Args:        uArgs,
-		Env:         c.Env,
+		Env:         chrootEnv(c.Env),
 		Stdin:       c.Stdin,
 		SysProcAttr: c.SysProcAttr,
 	})
