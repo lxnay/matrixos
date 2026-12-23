@@ -2,16 +2,16 @@
 
 Thank you for your interest in contributing! matrixOS is a hobby project — contributions are welcome, but please keep them focused and small.
 
-## What you can work on without a full Gentoo build environment
+## What you can work on without a full build environment
 
-The following areas do not require a Gentoo host with root, OSTree, or significant disk and RAM:
+The following areas do not require OSTree, the rootless build host setup, or significant disk and RAM:
 
 - The `vector` CLI tool (`vector/` — requires Go to be installed)
 - Shell build scripts and their BATS tests (`dev/`)
 - Documentation (`README.md`, `SECURITY.md`, etc.)
 - CI/CD workflows (`.github/workflows/`)
 
-Changes to the build layers (`build/seeders/`), release hooks (`release/`), or image creation (`image/`) require a Gentoo host with root, OSTree, and significant disk and RAM. Please discuss these in an issue before starting work.
+Changes to the build layers (`build/seeders/`), release hooks (`release/`), or image creation (`image/`) require a Linux build host configured for rootless builds (one-time `sudo ./dev/install.sh`, tools verified by `./vector/vector dev check`), OSTree, and significant disk and RAM. Please discuss these in an issue before starting work.
 
 ## Getting started
 

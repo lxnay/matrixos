@@ -135,7 +135,7 @@ In `vector/commands/seeds.go`, `ErrCgroupUnavailable` logs a warning and degrade
 ## 7. Security & Soundness Notes
 
 - **Destructive cleanup safety:** `SeedsCleaner` verifies `filesystems.CheckDirIsRoot(path)` and `filesystems.CheckActiveMounts(path)` before invoking `runner.UserNSRun` on `rm -rf -- <path>`.
-- **No recursive chown on chroot trees:** `dev/install.sh` only `chown -R`s `locks`, `logs`, `out/seeder/downloads`, and `out/seeder/gpg-keys` (never `out/seeder/chroots`, `distfiles`, or `binpkgs`, which may hold subuid-owned files).
+- **No recursive chown on chroot/staging trees:** `dev/install.sh` only `chown -h -R -P`s `locks`, `logs`, `ostree`, `out/images`, `out/ostree-gpg-private`, `out/seeder/downloads`, and `out/seeder/gpg-keys` (never `out/mounts` or `out/seeder/{chroots,distfiles,binpkgs}`, which may hold subuid-owned files).
 - **Shared host caches (`distfiles`, `binpkgs`):** Files written by Portage as `portage:portage` (`250:250`) appear on the host under subuid `100249`. In-chroot cleanup (`poster.sh`) works transparently; host-side manual cleanup requires the userns helper (`unshare --user --map-auto --map-root-user --setgroups=allow -- rm -rf ...`).
 - **Environment slice safety:** `runner.withEnvVar` always clones the input slice before setting `MATRIXOS_IN_USERNS=1`, preventing aliasing bugs across parallel workers.
 - **Pipe backpressure & goroutine lifecycle:** The rootless cgroup scope holder drains stdout/stderr continuously in dedicated goroutines with bounded timeouts so child processes can never deadlock on full pipes.

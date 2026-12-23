@@ -294,10 +294,11 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a dele
 #### One-Time Host Setup (Rootless Builds)
 
 Seeders (`vector build seeds`, `vector dev enter`, `vector dev janitor`),
-releasers (`vector build release`, `vector build releases`), and disk-image
+releasers (`vector build release`, `vector build releases`), disk-image
 builders (`vector build image`, `vector build images` without `--install-device`
-or `--*-device-path`) can run without root privileges using multi-UID user
-namespaces. Run the idempotent setup script once as root:
+or `--*-device-path`), and the full pipeline (`vector build all`) can run
+without root privileges using multi-UID user namespaces. Run the idempotent
+setup script once as root:
 
 ```shell
 sudo ./dev/install.sh
@@ -312,7 +313,7 @@ Verify prerequisites at any time as a regular user with `./dev/install.sh --chec
 - **Single rootless release**: `./dev/build.sh release --ref <branch> --chroot-dir <src> --image-dir <dst>`
 - **Rootless images**: `./dev/build.sh images --local-ostree`
 - **Single rootless image**: `./dev/build.sh image --ref <branch> --local-ostree`
-- **Full rootless pipeline**: `./dev/build.sh`
+- **Full rootless pipeline**: `./dev/build.sh` (or `./dev/build.sh all`)
 - **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
 - **Force specific steps**: `--force-release`, `--force-images`, `--only-images`
 
@@ -322,6 +323,7 @@ The `vector` CLI also provides direct access to individual build stages:
 
 | Command | Description |
 | --------- | ------------- |
+| `vector build all` | Run the full pipeline (`seeds` → `releases` → `images` → `janitor`). |
 | `vector build seeds` | Run the seeding stage. |
 | `vector build release` | Run a single release. |
 | `vector build releases` | Run all releases. |
@@ -330,7 +332,7 @@ The `vector` CLI also provides direct access to individual build stages:
 | `vector dev enter <name>` | Enter a build chroot. |
 | `vector dev janitor` | Clean up build artifacts. |
 | `vector dev check` | Verify host has required tools/data. |
-| `vector dev vm` | Test a generated image with QEMU. |
+| `vector dev vm` | Test a generated image with QEMU (auto-unlocks LUKS in non-interactive mode when `Imager.Encryption=true` or `-luks_key` is set). |
 | `vector cfg get <key>...` | Print config values as `key=value` lines (script-friendly). |
 
 For a full list of flags on any command, run `vector <command> --help`.

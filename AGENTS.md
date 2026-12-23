@@ -11,7 +11,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 - `release/` — Releaser hooks (`release/hooks/`) and service configs (`release/services/`), following the `OSNAME/ARCH/SEEDER_NAME.{sh,conf}` convention.
 - `image/` — Bootloader configs (`image/boot/`), imager hooks (`image/hooks/`) for partitioning, bootloaders, and image creation, and image test runners (`image/tests/`).
 - `conf/` — INI configuration files: `conf/matrixos.conf` (build/base config) and `conf/client.conf` (deployed-system overlay with `ParentConfig=matrixos.conf`), plus `*.conf.d/*.conf` drop-in overrides. Toolkit root discovery walks up from CWD looking for the `.matrixos` marker file (falling back to `/etc/matrixos/conf` when `config.SystemSearchPathEnabled` is true).
-- `dev/` — Developer wrapper scripts (`dev/build.sh`, `dev/test.sh`, `dev/cdn_pusher.example.sh`) and their BATS tests.
+- `dev/` — Developer wrapper scripts (`dev/install.sh`, `dev/build.sh`, `dev/test.sh`, `dev/cdn_pusher.example.sh`) and their BATS tests.
 - `pubkeys/` — Public GPG and SecureBoot keys.
 - **Gitignored / host-state directories (NEVER commit, expose, or modify secrets/build outputs here)**:
   - `private/` — Local private signing keys repo (GPG, SecureBoot). Never read, print, copy, or commit anything under `private/`.
