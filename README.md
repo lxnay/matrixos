@@ -291,19 +291,24 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a dele
 
 ### Build Workflow
 
-#### One-Time Host Setup (Rootless Seeding)
+#### One-Time Host Setup (Rootless Seeding & Releases)
 
-Seeders (`vector build seeds`, `vector dev enter`, `vector dev janitor`) can run without root privileges using multi-UID user namespaces. Run the idempotent setup script once as root:
+Seeders (`vector build seeds`, `vector dev enter`, `vector dev janitor`) and
+releasers (`vector build release`, `vector build releases`) can run without root
+privileges using multi-UID user namespaces. Run the idempotent setup script once
+as root:
 
 ```shell
 sudo ./dev/install.sh
 ```
 
-Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md) for architecture details.
+Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md) and [docs/designs/rootless-releases.md](docs/designs/rootless-releases.md) for architecture details.
 
 #### Running Builds
 
 - **Rootless seeding**: `./dev/build.sh seeds` (or `./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose`)
+- **Rootless releases**: `./dev/build.sh releases` (or `./dev/build.sh releases --only-seeders=00-bedrock,10-server --verbose`)
+- **Single rootless release**: `./dev/build.sh release --ref <branch> --chroot-dir <src> --image-dir <dst>`
 - **Full pipeline (root)**: `./dev/build.sh`
 - **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
 - **Force specific steps**: `--force-release`, `--force-images`, `--only-images`

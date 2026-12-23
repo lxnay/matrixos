@@ -181,6 +181,34 @@ EOF
     [[ "$output" == *"ARGS: build seeds --only-seeders=00-bedrock"* ]]
 }
 
+@test "main dispatches release and releases subcommands for non-root user" {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "1000"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    cat > "${MATRIXOS_DEV_DIR}/dev/install.sh" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/dev/install.sh"
+
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+
+    run main release --ref matrixos/amd64/dev/bedrock
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build release --ref matrixos/amd64/dev/bedrock"* ]]
+
+    run main releases --only-seeders=00-bedrock
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build releases --only-seeders=00-bedrock"* ]]
+}
+
 @test "main skips root check and warning when --help is passed" {
     mkdir -p "${MATRIXOS_DEV_DIR}/vector"
     cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'

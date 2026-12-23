@@ -168,6 +168,19 @@ EOF
     [[ "$output" == *"not writable"* ]]
 }
 
+@test "install: _check_or_configure_workspace_dirs detects unwritable release dirs in check mode" {
+    local rel_dir=""
+    for rel_dir in "ostree" "ostree/repo" "out/ostree-gpg-private"; do
+        mkdir -p "${MATRIXOS_DEV_DIR}/${rel_dir}"
+        chmod 0555 "${MATRIXOS_DEV_DIR}/${rel_dir}"
+        run _check_or_configure_workspace_dirs "lxnay" "users" "1"
+        chmod 0755 "${MATRIXOS_DEV_DIR}/${rel_dir}"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"${rel_dir}"* ]]
+        [[ "$output" == *"not writable"* ]]
+    done
+}
+
 @test "install: main refuses apply mode when non-root" {
     local cur_user
     cur_user=$(id -un)

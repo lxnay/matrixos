@@ -72,10 +72,12 @@ _check_prerequisites() {
 
 main() {
     local subcmd="all"
-    if [ "$#" -gt 0 ] && [ "${1}" = "seeds" ]; then
-        subcmd="seeds"
-        shift
-    fi
+    case "${1:-}" in
+        seeds|release|releases)
+            subcmd="${1}"
+            shift
+            ;;
+    esac
 
     if ! _is_help_in_args "${@}"; then
         _check_prerequisites
@@ -85,8 +87,8 @@ main() {
     cd "${MATRIXOS_DEV_DIR}"
     VECTOR_EXEC="${MATRIXOS_DEV_DIR}/vector/vector"
 
-    if [ "${subcmd}" = "seeds" ]; then
-        exec "${VECTOR_EXEC}" build seeds "${@}"
+    if [ "${subcmd}" != "all" ]; then
+        exec "${VECTOR_EXEC}" build "${subcmd}" "${@}"
     fi
     exec "${VECTOR_EXEC}" build all --on-build-server --disable-send-mail "${@}"
 }

@@ -415,7 +415,9 @@ _check_or_configure_workspace_dirs() {
     local top_dirs=(
         "${MATRIXOS_DEV_DIR}/locks"
         "${MATRIXOS_DEV_DIR}/locks/seeder"
+        "${MATRIXOS_DEV_DIR}/locks/releaser"
         "${MATRIXOS_DEV_DIR}/logs"
+        "${MATRIXOS_DEV_DIR}/ostree"
         "${MATRIXOS_DEV_DIR}/out"
         "${MATRIXOS_DEV_DIR}/out/seeder"
         "${MATRIXOS_DEV_DIR}/out/seeder/downloads"
@@ -424,9 +426,17 @@ _check_or_configure_workspace_dirs() {
         "${MATRIXOS_DEV_DIR}/out/seeder/gpg-keys"
         "${MATRIXOS_DEV_DIR}/out/seeder/chroots"
     )
+    local optional_check_dirs=(
+        "${MATRIXOS_DEV_DIR}/ostree/repo"
+        "${MATRIXOS_DEV_DIR}/out/ostree-gpg-private"
+    )
+    # Safe to chown recursively (no symlinks followed): none of these hold
+    # mapped subuid chroot trees. ostree/repo uses --mode=archive.
     local recursive_dirs=(
         "${MATRIXOS_DEV_DIR}/locks"
         "${MATRIXOS_DEV_DIR}/logs"
+        "${MATRIXOS_DEV_DIR}/ostree"
+        "${MATRIXOS_DEV_DIR}/out/ostree-gpg-private"
         "${MATRIXOS_DEV_DIR}/out/seeder/downloads"
         "${MATRIXOS_DEV_DIR}/out/seeder/gpg-keys"
     )
@@ -434,7 +444,7 @@ _check_or_configure_workspace_dirs() {
     if [ "${check_only}" = "1" ]; then
         local ok=0
         local dir=""
-        for dir in "${top_dirs[@]}"; do
+        for dir in "${top_dirs[@]}" "${optional_check_dirs[@]}"; do
             if [ -d "${dir}" ] && [ ! -w "${dir}" ]; then
                 echo "ERROR: directory '${dir}' is not writable by '${target_user}'." >&2
                 ok=1
