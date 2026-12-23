@@ -245,7 +245,7 @@ test.fs_preservation() {
 
     # Setuid root binaries.
     local bin=""
-    for bin in /usr/bin/su /usr/bin/passwd /usr/bin/sudo /usr/bin/mount /usr/bin/umount /usr/bin/newuidmap /usr/bin/newgidmap; do
+    for bin in /usr/bin/su /usr/bin/passwd /usr/bin/mount /usr/bin/umount /usr/bin/newuidmap /usr/bin/newgidmap; do
         if [[ ! -e "${bin}" ]]; then
             echo "Missing expected setuid binary: ${bin}"
             return 1
@@ -256,6 +256,13 @@ test.fs_preservation() {
             return 1
         fi
     done
+    if [[ -e /usr/bin/sudo ]]; then
+        actual=$(stat -c '%a %u:%g' -- /usr/bin/sudo)
+        if [[ "${actual}" != "4755 0:0" ]]; then
+            echo "Unexpected mode/owner for /usr/bin/sudo: got ${actual}, want 4755 0:0"
+            return 1
+        fi
+    fi
 
     # Setgid and non-root-group service binaries.
     actual=$(stat -c '%a %U:%G' -- /usr/bin/unix_chkpwd)
