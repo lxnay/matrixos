@@ -48,7 +48,7 @@ func (c *SeedsCleaner) removeSeedDir(path string) error {
 	if c.removeDirFn != nil {
 		return c.removeDirFn(path)
 	}
-	if !runner.IsRootless() {
+	if !runner.NeedsUserNS() {
 		return os.RemoveAll(path)
 	}
 	return runner.UserNSRun(&runner.Cmd{

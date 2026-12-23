@@ -15,9 +15,25 @@ import (
 // execution is running inside an unprivileged multi-UID user namespace.
 const RootlessEnvVar = "MATRIXOS_ROOTLESS"
 
+// InUserNSEnvVar marks a process that has already re-executed into an
+// unprivileged multi-UID user namespace.
+const InUserNSEnvVar = "MATRIXOS_IN_USERNS"
+
 var (
 	// getEuid returns the effective user ID. Replaceable in unit tests.
 	getEuid = os.Geteuid
+	// getEnv looks up an environment variable. Replaceable in unit tests.
+	getEnv = os.Getenv
+	// executablePath returns the path to the current executable. Replaceable in unit tests.
+	executablePath = os.Executable
+	// lookPath searches PATH for an executable. Replaceable in unit tests.
+	lookPath = exec.LookPath
+	// execSyscall replaces the current process image. Replaceable in unit tests.
+	execSyscall = syscall.Exec
+	// processArgs returns the process command-line arguments. Replaceable in unit tests.
+	processArgs = func() []string { return os.Args }
+	// processEnviron returns the process environment. Replaceable in unit tests.
+	processEnviron = os.Environ
 
 	userNSFlags = []string{
 		"--user",
@@ -27,10 +43,22 @@ var (
 	}
 )
 
-// IsRootless reports whether commands should run inside an unprivileged
-// multi-UID user namespace rather than directly as host root.
-func IsRootless() bool {
+// NeedsUserNS reports whether the caller is unprivileged on the host and must
+// enter a multi-UID user namespace to gain namespace/uid-mapping capabilities.
+func NeedsUserNS() bool {
 	return getEuid() != 0
+}
+
+// InUserNS reports whether the current process has already re-executed into a
+// rootless multi-UID user namespace.
+func InUserNS() bool {
+	return getEnv(InUserNSEnvVar) == "1"
+}
+
+// IsRootless reports whether execution is rootless (either unprivileged on the
+// host or already running inside a rootless multi-UID user namespace).
+func IsRootless() bool {
+	return NeedsUserNS() || InUserNS()
 }
 
 // UserNSArgs builds the unshare argument list to run name [args...] inside
@@ -44,6 +72,65 @@ func UserNSArgs(name string, args []string) []string {
 	return out
 }
 
+// withEnvVars returns a copy of base with existing entries for each key in
+// pairs removed and the new key=value pairs appended. It never mutates base.
+func withEnvVars(base []string, pairs ...[2]string) []string {
+	out := make([]string, 0, len(base)+len(pairs))
+	for _, entry := range base {
+		replace := false
+		for _, p := range pairs {
+			if strings.HasPrefix(entry, p[0]+"=") {
+				replace = true
+				break
+			}
+		}
+		if !replace {
+			out = append(out, entry)
+		}
+	}
+	for _, p := range pairs {
+		out = append(out, p[0]+"="+p[1])
+	}
+	return out
+}
+
+// ReexecInUserNS replaces the current process with itself inside a multi-UID
+// user namespace when running as a non-root user. It returns nil immediately
+// when NeedsUserNS() is false, and refuses to loop if InUserNSEnvVar is
+// already set while euid is non-zero.
+func ReexecInUserNS() error {
+	if !NeedsUserNS() {
+		return nil
+	}
+	if InUserNS() {
+		return fmt.Errorf(
+			"%s=1 is set while euid=%d; refusing to loop user namespace re-exec",
+			InUserNSEnvVar, getEuid(),
+		)
+	}
+	// Resolve the real binary path before execve; /proc/self/exe would point to
+	// unshare after unshare starts.
+	exe, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("failed to resolve executable path: %w", err)
+	}
+	unsharePath, err := lookPath("unshare")
+	if err != nil {
+		return fmt.Errorf("failed to locate unshare: %w", err)
+	}
+	var childArgs []string
+	if args := processArgs(); len(args) > 1 {
+		childArgs = args[1:]
+	}
+	argv := append([]string{unsharePath}, UserNSArgs(exe, childArgs)...)
+	env := withEnvVars(
+		processEnviron(),
+		[2]string{InUserNSEnvVar, "1"},
+		[2]string{RootlessEnvVar, "1"},
+	)
+	return execSyscall(unsharePath, argv, env)
+}
+
 // chrootEnv returns a copy of env with MATRIXOS_ROOTLESS=1 set when running
 // rootless. When env is nil in rootless mode, it starts from os.Environ() so
 // callers relying on environment inheritance keep PATH and standard variables.
@@ -53,16 +140,9 @@ func chrootEnv(env []string) []string {
 	}
 	base := env
 	if base == nil {
-		base = os.Environ()
+		base = processEnviron()
 	}
-	prefix := RootlessEnvVar + "="
-	out := make([]string, 0, len(base)+1)
-	for _, entry := range base {
-		if !strings.HasPrefix(entry, prefix) {
-			out = append(out, entry)
-		}
-	}
-	return append(out, prefix+"1")
+	return withEnvVars(base, [2]string{RootlessEnvVar, "1"})
 }
 
 // Cmd describes an external command to execute. Zero-value fields are
@@ -113,10 +193,11 @@ var Run Func = func(c *Cmd) error {
 	return cmd.Run()
 }
 
-// UserNSRun executes c inside a multi-UID user namespace when running
-// rootless, or directly via Run when running as root.
+// UserNSRun executes c inside a multi-UID user namespace when the caller
+// needs one (unprivileged host user), or directly via Run when running as
+// host root or already inside a multi-UID user namespace.
 var UserNSRun Func = func(c *Cmd) error {
-	if !IsRootless() {
+	if !NeedsUserNS() {
 		return Run(c)
 	}
 	if c.Name == "" {
@@ -159,7 +240,7 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 	}
 
 	var unshareArgs []string
-	if IsRootless() {
+	if NeedsUserNS() {
 		unshareArgs = append(unshareArgs, userNSFlags...)
 	}
 	unshareArgs = append(unshareArgs,

@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -664,15 +665,46 @@ func TestChrootRun_ForwardsSysProcAttr(t *testing.T) {
 
 func TestIsRootless(t *testing.T) {
 	origEuid := getEuid
-	defer func() { getEuid = origEuid }()
+	origEnv := getEnv
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+	}()
 
-	getEuid = func() int { return 0 }
-	if IsRootless() {
-		t.Error("expected IsRootless() == false for euid 0")
+	cases := []struct {
+		name      string
+		euid      int
+		inUserNS  string
+		wantNeeds bool
+		wantIn    bool
+		wantRootl bool
+	}{
+		{"host_root", 0, "", false, false, false},
+		{"in_userns", 0, "1", false, true, true},
+		{"in_userns_other_val", 0, "0", false, false, false},
+		{"non_root", 1000, "", true, false, true},
+		{"non_root_loop_flag", 1000, "1", true, true, true},
 	}
-	getEuid = func() int { return 1000 }
-	if !IsRootless() {
-		t.Error("expected IsRootless() == true for euid 1000")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getEuid = func() int { return tc.euid }
+			getEnv = func(k string) string {
+				if k == InUserNSEnvVar {
+					return tc.inUserNS
+				}
+				return ""
+			}
+			if got := NeedsUserNS(); got != tc.wantNeeds {
+				t.Errorf("NeedsUserNS() = %v, want %v", got, tc.wantNeeds)
+			}
+			if got := InUserNS(); got != tc.wantIn {
+				t.Errorf("InUserNS() = %v, want %v", got, tc.wantIn)
+			}
+			if got := IsRootless(); got != tc.wantRootl {
+				t.Errorf("IsRootless() = %v, want %v", got, tc.wantRootl)
+			}
+		})
 	}
 }
 
@@ -694,11 +726,14 @@ func TestUserNSArgs(t *testing.T) {
 
 func TestUserNSRun_RootAndRootless(t *testing.T) {
 	origEuid := getEuid
+	origEnv := getEnv
 	origRun := Run
 	defer func() {
 		getEuid = origEuid
+		getEnv = origEnv
 		Run = origRun
 	}()
+	getEnv = func(string) string { return "" }
 
 	var captured *Cmd
 	Run = func(c *Cmd) error {
@@ -799,6 +834,230 @@ func TestChrootEnv_NilStartsFromHostEnv(t *testing.T) {
 	if !hasPath || !hasRootless {
 		t.Errorf("expected PATH and MATRIXOS_ROOTLESS=1 in env, got hasPath=%v hasRootless=%v", hasPath, hasRootless)
 	}
+}
+
+func TestUserNSRun_AlreadyInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origRun := Run
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		Run = origRun
+	}()
+	getEuid = func() int { return 0 }
+	getEnv = func(k string) string {
+		if k == InUserNSEnvVar {
+			return "1"
+		}
+		return ""
+	}
+
+	var captured *Cmd
+	Run = func(c *Cmd) error {
+		captured = c
+		return nil
+	}
+	if err := UserNSRun(&Cmd{Name: "rm", Args: []string{"-rf", "/seed"}}); err != nil {
+		t.Fatalf("UserNSRun in userns: %v", err)
+	}
+	if captured.Name != "rm" {
+		t.Errorf("expected direct execution of rm inside userns, got %q", captured.Name)
+	}
+}
+
+func TestChrootRun_AlreadyInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origRun := Run
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		Run = origRun
+	}()
+	getEuid = func() int { return 0 }
+	getEnv = func(k string) string {
+		if k == InUserNSEnvVar {
+			return "1"
+		}
+		return ""
+	}
+
+	var captured *Cmd
+	Run = func(c *Cmd) error {
+		captured = c
+		return nil
+	}
+
+	minimalEnv := []string{"MATRIXOS_DEV_DIR=/repo", "RUNNER_TYPE=releaser"}
+	if err := ChrootRun(&ChrootCmd{
+		Cmd: Cmd{
+			Name: "/bin/bash",
+			Args: []string{"-c", "true"},
+			Env:  minimalEnv,
+		},
+		ChrootDir: "/mnt/image",
+	}); err != nil {
+		t.Fatalf("ChrootRun in userns: %v", err)
+	}
+	for _, arg := range captured.Args {
+		if arg == "--user" || arg == "--map-auto" {
+			t.Errorf("unexpected nested userns flag %q in args: %v", arg, captured.Args)
+		}
+	}
+	foundRootless := false
+	for _, e := range captured.Env {
+		if e == RootlessEnvVar+"=1" {
+			foundRootless = true
+		}
+	}
+	if !foundRootless {
+		t.Errorf("expected %s=1 injected into minimal env inside userns, got %v", RootlessEnvVar, captured.Env)
+	}
+}
+
+func TestReexecInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origExe := executablePath
+	origLook := lookPath
+	origExec := execSyscall
+	origArgs := processArgs
+	origEnviron := processEnviron
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		executablePath = origExe
+		lookPath = origLook
+		execSyscall = origExec
+		processArgs = origArgs
+		processEnviron = origEnviron
+	}()
+
+	t.Run("RootNoOp", func(t *testing.T) {
+		getEuid = func() int { return 0 }
+		called := false
+		execSyscall = func(string, []string, []string) error {
+			called = true
+			return nil
+		}
+		if err := ReexecInUserNS(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if called {
+			t.Error("execSyscall should not be called when euid is 0")
+		}
+	})
+
+	t.Run("LoopGuard", func(t *testing.T) {
+		getEuid = func() int { return 1000 }
+		getEnv = func(k string) string {
+			if k == InUserNSEnvVar {
+				return "1"
+			}
+			return ""
+		}
+		called := false
+		execSyscall = func(string, []string, []string) error {
+			called = true
+			return nil
+		}
+		err := ReexecInUserNS()
+		if err == nil || !strings.Contains(err.Error(), InUserNSEnvVar) {
+			t.Fatalf("expected loop guard error mentioning %s, got %v", InUserNSEnvVar, err)
+		}
+		if called {
+			t.Error("execSyscall should not be called on loop guard failure")
+		}
+	})
+
+	t.Run("ExecArgsAndEnv", func(t *testing.T) {
+		getEuid = func() int { return 1000 }
+		getEnv = func(string) string { return "" }
+		executablePath = func() (string, error) { return "/opt/matrixos/vector", nil }
+		lookPath = func(name string) (string, error) {
+			if name != "unshare" {
+				t.Errorf("lookPath(%q), want unshare", name)
+			}
+			return "/usr/bin/unshare", nil
+		}
+		processArgs = func() []string { return []string{"vector", "build", "releases", "--verbose"} }
+		baseEnv := make([]string, 3, 6)
+		baseEnv[0] = "PATH=/usr/bin"
+		baseEnv[1] = "MATRIXOS_IN_USERNS=0"
+		baseEnv[2] = "MATRIXOS_ROOTLESS=0"
+		processEnviron = func() []string { return baseEnv }
+
+		var gotPath string
+		var gotArgv, gotEnv []string
+		execSyscall = func(argv0 string, argv, envv []string) error {
+			gotPath = argv0
+			gotArgv = argv
+			gotEnv = envv
+			return nil
+		}
+
+		if err := ReexecInUserNS(); err != nil {
+			t.Fatalf("ReexecInUserNS: %v", err)
+		}
+		if gotPath != "/usr/bin/unshare" {
+			t.Errorf("argv0 = %q, want /usr/bin/unshare", gotPath)
+		}
+		wantArgv := []string{
+			"/usr/bin/unshare",
+			"--user", "--map-auto", "--map-root-user", "--setgroups=allow",
+			"--", "/opt/matrixos/vector", "build", "releases", "--verbose",
+		}
+		if len(gotArgv) != len(wantArgv) {
+			t.Fatalf("argv = %v, want %v", gotArgv, wantArgv)
+		}
+		for i := range wantArgv {
+			if gotArgv[i] != wantArgv[i] {
+				t.Errorf("argv[%d] = %q, want %q", i, gotArgv[i], wantArgv[i])
+			}
+		}
+		inCount, rootlessCount := 0, 0
+		for _, e := range gotEnv {
+			switch e {
+			case "MATRIXOS_IN_USERNS=1":
+				inCount++
+			case "MATRIXOS_ROOTLESS=1":
+				rootlessCount++
+			case "MATRIXOS_IN_USERNS=0", "MATRIXOS_ROOTLESS=0":
+				t.Errorf("stale env entry leaked: %q", e)
+			}
+		}
+		if inCount != 1 || rootlessCount != 1 {
+			t.Errorf("expected exactly one of each env var, got in=%d rootless=%d in %v", inCount, rootlessCount, gotEnv)
+		}
+		if baseEnv[1] != "MATRIXOS_IN_USERNS=0" || baseEnv[2] != "MATRIXOS_ROOTLESS=0" {
+			t.Errorf("caller environ slice was mutated: %v", baseEnv)
+		}
+	})
+
+	t.Run("ErrorPaths", func(t *testing.T) {
+		getEuid = func() int { return 1000 }
+		getEnv = func(string) string { return "" }
+		processArgs = func() []string { return []string{"vector"} }
+		processEnviron = func() []string { return nil }
+
+		executablePath = func() (string, error) { return "", fmt.Errorf("exe boom") }
+		if err := ReexecInUserNS(); err == nil || !strings.Contains(err.Error(), "exe boom") {
+			t.Errorf("expected executablePath error, got %v", err)
+		}
+
+		executablePath = func() (string, error) { return "/bin/vector", nil }
+		lookPath = func(string) (string, error) { return "", fmt.Errorf("no unshare") }
+		if err := ReexecInUserNS(); err == nil || !strings.Contains(err.Error(), "no unshare") {
+			t.Errorf("expected lookPath error, got %v", err)
+		}
+
+		lookPath = func(string) (string, error) { return "/usr/bin/unshare", nil }
+		execSyscall = func(string, []string, []string) error { return fmt.Errorf("exec boom") }
+		if err := ReexecInUserNS(); err == nil || !strings.Contains(err.Error(), "exec boom") {
+			t.Errorf("expected execSyscall error, got %v", err)
+		}
+	})
 }
 
 func TestChrootOutput_ForwardsSysProcAttr(t *testing.T) {
