@@ -447,7 +447,17 @@ func (q *QA) VerifySeederEnvironmentSetup(imageDir string) error {
 // VerifyImagerEnvironmentSetup checks tools for imager
 func (q *QA) VerifyImagerEnvironmentSetup(imageDir string) error {
 	executables := append(append([]string{}, imagerBaseExecutables...), "grub-install")
-	return verifyEnvironmentSetup(imageDir, executables, []string{"/usr/share/shim"})
+	isHost := filepath.Clean(imageDir) == "/"
+	if isHost {
+		executables = append(executables, "mcopy", "sfdisk")
+	}
+	if err := verifyEnvironmentSetup(imageDir, executables, []string{"/usr/share/shim"}); err != nil {
+		return err
+	}
+	if isHost && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
 }
 
 // CheckNumberOfKernels verifies the number of vmlinuz files under /usr/lib/modules
