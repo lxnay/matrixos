@@ -76,7 +76,6 @@ type Imager struct {
 	fsenc          filesystems.IFsenc
 	runner         runner.Func
 	outputRunner   runner.OutputFunc
-	chrootRunner   runner.ChrootRunFunc
 	bootloader     Bootloader
 	imageLayout    *imagePartitionLayout
 	efiDevice      string
@@ -100,23 +99,20 @@ type Imager struct {
 
 	// cleanupMu serializes Cleanup() calls so concurrent callers (e.g.
 	// SignalGuard and finalizeBuild/defer) never remove temp dirs or close
-	// LUKS/loop devices while an earlier Cleanup() is still unmounting.
+	// LUKS devices while an earlier Cleanup() is still unmounting.
 	cleanupMu sync.Mutex
 
-	// trackMu guards trackedMounts, trackedTmpDirs, trackedLoopDevices,
-	// cleaning, and cleanupGen. Lock order: cleanupMu -> trackMu.
-	trackMu            sync.Mutex
-	trackedMounts      []string
-	trackedTmpDirs     []string
-	trackedLoopDevices []*filesystems.Loop
-	cleaning           bool
-	cleanupGen         uint64
+	// trackMu guards trackedMounts, trackedTmpDirs, cleaning, and cleanupGen.
+	// Lock order: cleanupMu -> trackMu.
+	trackMu        sync.Mutex
+	trackedMounts  []string
+	trackedTmpDirs []string
+	cleaning       bool
+	cleanupGen     uint64
 
-	// inFlightOps tracks mountPartition / setupImageFile operations that were
-	// admitted while !cleaning && cleanupGen == 0. Add(1) happens strictly
-	// under trackMu before Cleanup() sets cleaning=true/cleanupGen++ and calls
-	// Wait(), preventing Cleanup() from racing past an active mount(2) or
-	// loop.Attach() to delete tmpDirs or exit early.
+	// inFlightOps tracks mountPartition and device operations admitted while
+	// !cleaning && cleanupGen == 0. Add(1) happens strictly under trackMu
+	// before Cleanup() sets cleaning=true/cleanupGen++ and calls Wait().
 	inFlightOps sync.WaitGroup
 }
 
@@ -142,8 +138,8 @@ func (im *Imager) trackMountIfOpen(mnt string) bool {
 	return true
 }
 
-// finishTrackedOp marks a mountPartition or setupImageFile operation admitted
-// by trackMountIfOpen / trackLoopDeviceIfOpen as complete.
+// finishTrackedOp marks an operation admitted by trackMountIfOpen or
+// beginTrackedOp as complete.
 func (im *Imager) finishTrackedOp() {
 	im.inFlightOps.Done()
 }
@@ -166,28 +162,6 @@ func (im *Imager) untrackTmpDir(tmpDir string) {
 			return
 		}
 	}
-}
-
-// trackLoopDevice appends a loop device to the tracked list.
-func (im *Imager) trackLoopDevice(loop *filesystems.Loop) {
-	im.trackMu.Lock()
-	defer im.trackMu.Unlock()
-	im.trackedLoopDevices = append(im.trackedLoopDevices, loop)
-}
-
-// trackLoopDeviceIfOpen appends a loop device, increments inFlightOps, and
-// reports true only if Cleanup() has not started or already completed.
-// When it returns true, the caller MUST invoke finishTrackedOp() before
-// returning or calling Cleanup().
-func (im *Imager) trackLoopDeviceIfOpen(loop *filesystems.Loop) bool {
-	im.trackMu.Lock()
-	defer im.trackMu.Unlock()
-	if im.cleaning || im.cleanupGen > 0 {
-		return false
-	}
-	im.trackedLoopDevices = append(im.trackedLoopDevices, loop)
-	im.inFlightOps.Add(1)
-	return true
 }
 
 // beginTrackedOp increments inFlightOps and reports true only if Cleanup() has
@@ -227,11 +201,10 @@ func (im *Imager) Cleanup() {
 		im.trackMu.Unlock()
 	}()
 
-	// Wait for any already-admitted mount(2) or loop.Attach() to complete
-	// before unmounting, closing LUKS, detaching loops, or removing tmpDirs.
+	// Wait for any already-admitted mount(2) or device operation to complete
+	// before unmounting, closing LUKS, or removing tmpDirs.
 	im.inFlightOps.Wait()
 
-	var failedLoops []*filesystems.Loop
 	for {
 		im.trackMu.Lock()
 		mounts := slices.Clone(im.trackedMounts)
@@ -247,53 +220,22 @@ func (im *Imager) Cleanup() {
 			filesystems.CleanupMounts(copts)
 		}
 
-		// Close LUKS mappers after unmounting filesystems and before detaching
-		// the underlying loop devices so dm-crypt releases the backing image file.
+		// Close LUKS mappers after unmounting filesystems so dm-crypt releases
+		// the backing block device cleanly.
 		if im.fsenc != nil {
 			im.fsenc.Cleanup()
 		}
 
-		// Retry any loops that failed on an earlier pass alongside newly
-		// tracked loops now that newly drained mounts/LUKS mappers are closed.
-		im.trackMu.Lock()
-		loops := append(failedLoops, im.trackedLoopDevices...)
-		im.trackedLoopDevices = nil
-		im.trackMu.Unlock()
-		failedLoops = nil
-
-		for _, loop := range loops {
-			dev := loop.DevicePath()
-			if dev == "" {
-				continue
-			}
-			if err := loop.Detach(); err != nil {
-				im.PrintWarning(
-					"warning: failed to detach loop device %s (path: %s): %v\n",
-					dev,
-					loop.Path,
-					err,
-				)
-				if loop.DevicePath() != "" {
-					failedLoops = append(failedLoops, loop)
-				}
-			}
-		}
-
-		// Sync buffers for image files after umount/detach.
+		// Sync buffers after umount/close.
 		syscall.Sync()
 
-		// Re-drain only if new mounts or loop devices were tracked during this pass.
+		// Re-drain only if new mounts were tracked during this pass.
 		im.trackMu.Lock()
-		moreWork := len(im.trackedMounts) > 0 || len(im.trackedLoopDevices) > 0
+		moreWork := len(im.trackedMounts) > 0
 		im.trackMu.Unlock()
 		if !moreWork {
 			break
 		}
-	}
-	if len(failedLoops) > 0 {
-		im.trackMu.Lock()
-		im.trackedLoopDevices = append(failedLoops, im.trackedLoopDevices...)
-		im.trackMu.Unlock()
 	}
 
 	im.trackMu.Lock()
@@ -349,7 +291,6 @@ func NewImager(cfg config.IConfig, ot ostree.IOstree, fsenc filesystems.IFsenc, 
 		qa:           qa,
 		runner:       runner.Run,
 		outputRunner: runner.Output,
-		chrootRunner: runner.ChrootRun,
 		encrypted:    encrypted,
 	}
 	bootloaderName, err := im.Bootloader()

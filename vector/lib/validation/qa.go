@@ -305,7 +305,6 @@ var imagerBaseExecutables = []string{
 	"findmnt",
 	"fstrim",
 	"gpg",
-	"losetup",
 	"mkfs.btrfs",
 	"mkfs.vfat",
 	"openssl",

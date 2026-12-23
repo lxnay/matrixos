@@ -118,7 +118,7 @@ func TestNewImager_NilOptsPreservesEncryptedFlag(t *testing.T) {
 	}
 }
 
-func TestImagerCleanup_ClosesFsencBeforeDetachingLoop(t *testing.T) {
+func TestImagerCleanup_ClosesFsenc(t *testing.T) {
 	cfg := baseImageConfig()
 	var events []string
 
@@ -138,7 +138,7 @@ func TestImagerCleanup_ClosesFsencBeforeDetachingLoop(t *testing.T) {
 	im.Cleanup()
 
 	if len(events) != 1 || events[0] != "fsenc.Cleanup" {
-		t.Errorf("Imager.Cleanup did not invoke fsenc.Cleanup before detaching loops/syncing; events = %v", events)
+		t.Errorf("Imager.Cleanup did not invoke fsenc.Cleanup; events = %v", events)
 	}
 }
 
@@ -636,113 +636,6 @@ func TestImagerMount_DoesNotCreateMountDirAfterCleanup(t *testing.T) {
 	if _, err := os.Stat(leakedDir); !os.IsNotExist(err) {
 		t.Fatalf("MountRootfs created directory %s even though Cleanup() had already run", leakedDir)
 	}
-}
-
-func TestImagerCleanup_RetriesFailedLoopOnReDrain(t *testing.T) {
-	cfg := baseImageConfig()
-	var stderrBuf bytes.Buffer
-	var im *Imager
-	var fsencCalls atomic.Int32
-
-	fsenc := &orderTrackingFsenc{
-		MockFsenc: filesystems.DefaultMockFsenc(),
-		onCleanup: func() {
-			// On pass 1, simulate a late re-tracked mount arriving so Cleanup
-			// enters a second drain pass; the failed loop from pass 1 must be
-			// retried on pass 2 instead of being skipped.
-			if fsencCalls.Add(1) == 1 {
-				im.trackMount("/mnt/late-nonexistent-mount")
-			}
-		},
-	}
-
-	var err error
-	im, err = NewImager(cfg, &ostree.MockOstree{}, fsenc, nil)
-	if err != nil {
-		t.Fatalf("NewImager: %v", err)
-	}
-	im.SetStdout(io.Discard)
-	im.SetStderr(&stderrBuf)
-
-	im.trackLoopDevice(filesystems.NewLoopFromDevice("/dev/nonexistent-loop-redrain-test"))
-	im.Cleanup()
-
-	detachWarnings := bytes.Count(stderrBuf.Bytes(), []byte("failed to detach loop device /dev/nonexistent-loop-redrain-test"))
-	if detachWarnings < 2 {
-		t.Fatalf("expected failed loop to be retried on re-drain pass (warnings=%d, want >= 2):\n%s", detachWarnings, stderrBuf.String())
-	}
-}
-
-func TestImagerAttachImageLoop_RejectsEmptyDeviceAndHandlesConcurrentCleanup(t *testing.T) {
-	t.Run("RejectsEmptyDevicePath", func(t *testing.T) {
-		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
-		im.SetStdout(io.Discard)
-		im.SetStderr(io.Discard)
-
-		_, err := im.attachImageLoop("/tmp/fake.img", filesystems.NewLoop, func(*filesystems.Loop) error {
-			// Simulate an attached call leaving DevicePath() empty.
-			return nil
-		})
-		if err == nil {
-			t.Fatal("expected error when loop device path is empty (must not build relative p1/p2/p3 paths)")
-		}
-	})
-
-	t.Run("AbortsWhenCleanupInterruptsAttach", func(t *testing.T) {
-		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
-		im.SetStdout(io.Discard)
-		im.SetStderr(io.Discard)
-
-		inAttach := make(chan struct{})
-		releaseAttach := make(chan struct{})
-
-		errCh := make(chan error, 1)
-		go func() {
-			_, err := im.attachImageLoop("/tmp/fake.img", func(string) (*filesystems.Loop, error) {
-				return filesystems.NewLoopFromDevice("/dev/nonexistent-loop-test"), nil
-			}, func(*filesystems.Loop) error {
-				close(inAttach)
-				<-releaseAttach
-				return nil
-			})
-			errCh <- err
-		}()
-
-		<-inAttach
-		cleanupDone := make(chan struct{})
-		go func() {
-			im.Cleanup()
-			close(cleanupDone)
-		}()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) && !im.cleanupActiveOrRan() {
-			time.Sleep(time.Millisecond)
-		}
-		close(releaseAttach)
-		<-cleanupDone
-
-		if err := <-errCh; err == nil {
-			t.Fatal("expected attachImageLoop to abort when Cleanup interrupted attach")
-		}
-	})
-
-	t.Run("ReturnsDevicePathBeforeCleanupCanClearIt", func(t *testing.T) {
-		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
-		im.SetStdout(io.Discard)
-		im.SetStderr(io.Discard)
-
-		dev, err := im.attachImageLoop("/tmp/fake.img", func(string) (*filesystems.Loop, error) {
-			return filesystems.NewLoopFromDevice("/dev/loop42"), nil
-		}, func(*filesystems.Loop) error {
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("attachImageLoop: %v", err)
-		}
-		if dev != "/dev/loop42" {
-			t.Errorf("device = %q, want /dev/loop42", dev)
-		}
-	})
 }
 
 func TestImagerFormatAndPartition_CoordinatesWithCleanup(t *testing.T) {

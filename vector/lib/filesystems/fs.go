@@ -30,6 +30,7 @@ var (
 
 	// Mockable paths for block-device sysfs queries.
 	sysClassBlockPath = "/sys/class/block"
+	readFileBytes     = os.ReadFile
 )
 
 // PathMode represents the mode of a path.

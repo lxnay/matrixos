@@ -27,20 +27,11 @@ func TestImageCleanupTracking(t *testing.T) {
 	im.trackTmpDir(t.TempDir())
 	im.trackTmpDir(t.TempDir())
 
-	loop, err := filesystems.NewLoop("/tmp/fake.img")
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	im.trackLoopDevice(loop)
-
 	if len(im.trackedMounts) != 2 {
 		t.Errorf("Expected 2 mounts, got %d", len(im.trackedMounts))
 	}
 	if len(im.trackedTmpDirs) != 2 {
 		t.Errorf("Expected 2 tmpDirs, got %d", len(im.trackedTmpDirs))
-	}
-	if len(im.trackedLoopDevices) != 1 {
-		t.Errorf("Expected 1 loop device, got %d", len(im.trackedLoopDevices))
 	}
 
 	im.Cleanup()
@@ -50,9 +41,6 @@ func TestImageCleanupTracking(t *testing.T) {
 	}
 	if len(im.trackedTmpDirs) != 0 {
 		t.Errorf("Expected 0 tmpDirs after cleanup, got %d", len(im.trackedTmpDirs))
-	}
-	if len(im.trackedLoopDevices) != 0 {
-		t.Errorf("Expected 0 loop devices after cleanup, got %d", len(im.trackedLoopDevices))
 	}
 }
 

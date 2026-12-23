@@ -701,7 +701,7 @@ func withFakeInstallRoot(t *testing.T) {
 
 	for _, exe := range []string{
 		"blockdev", "btrfs", "chroot", "cryptsetup", "efibootmgr",
-		"findmnt", "fstrim", "gpg", "grub-install", "losetup",
+		"findmnt", "fstrim", "gpg", "grub-install",
 		"mkfs.vfat", "mkfs.btrfs", "openssl", "ostree", "partprobe",
 		"qemu-img", "qemu-system-x86_64", "sgdisk", "unshare",
 		"udevadm", "xz",
