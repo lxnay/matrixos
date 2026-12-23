@@ -53,24 +53,41 @@ _print_build_warning() {
     sleep 5
 }
 
-_root_privs() {
+_check_prerequisites() {
     local uid=
     uid=$(id -u)
-    if [ "${uid}" != "0" ]; then
-        echo "Run ${0} as root." >&2
+    if [ "${uid}" = "0" ]; then
+        return 0
+    fi
+    local install_script="${MATRIXOS_DEV_DIR}/dev/install.sh"
+    if [ ! -x "${install_script}" ]; then
+        echo "ERROR: ${install_script} not found or not executable." >&2
+        return 1
+    fi
+    if ! "${install_script}" --check; then
+        echo "Run: sudo ${install_script}" >&2
         return 1
     fi
 }
 
 main() {
+    local subcmd="all"
+    if [ "$#" -gt 0 ] && [ "${1}" = "seeds" ]; then
+        subcmd="seeds"
+        shift
+    fi
+
     if ! _is_help_in_args "${@}"; then
-        _root_privs
+        _check_prerequisites
         _print_build_warning
     fi
 
     cd "${MATRIXOS_DEV_DIR}"
     VECTOR_EXEC="${MATRIXOS_DEV_DIR}/vector/vector"
 
+    if [ "${subcmd}" = "seeds" ]; then
+        exec "${VECTOR_EXEC}" build seeds "${@}"
+    fi
     exec "${VECTOR_EXEC}" build all --on-build-server --disable-send-mail "${@}"
 }
 

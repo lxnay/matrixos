@@ -1,0 +1,202 @@
+#!/usr/bin/env bats
+# Unit tests for dev/install.sh
+
+setup() {
+    TEST_TMPDIR="$(mktemp -d)"
+    export TEST_TMPDIR
+    export MATRIXOS_DEV_DIR="${TEST_TMPDIR}/matrixos"
+    mkdir -p "${MATRIXOS_DEV_DIR}/dev"
+
+    export SUBUID_FILE="${TEST_TMPDIR}/subuid"
+    export SUBGID_FILE="${TEST_TMPDIR}/subgid"
+    export SYSCTL_FILE="${TEST_TMPDIR}/99-matrixos-rootless.conf"
+    export SYSTEMD_DELEGATE_FILE="${TEST_TMPDIR}/delegate.conf"
+    export PROC_SYS_DIR="${TEST_TMPDIR}/proc_sys"
+    export SYSTEMD_RUN_MARKER="${TEST_TMPDIR}/run_systemd"
+    export CGROUP_ROOT="${TEST_TMPDIR}/cgroup"
+    mkdir -p "${PROC_SYS_DIR}/kernel" "${PROC_SYS_DIR}/user" "${SYSTEMD_RUN_MARKER}" "${CGROUP_ROOT}"
+
+    touch "${SUBUID_FILE}" "${SUBGID_FILE}"
+
+    local tmp="${TEST_TMPDIR}/_install.sh"
+    sed '/^main "\${@}"$/d' "${BATS_TEST_DIRNAME}/install.sh" > "${tmp}"
+    source "${tmp}"
+
+    STUB_BIN="${TEST_TMPDIR}/bin"
+    mkdir -p "${STUB_BIN}"
+    export PATH="${STUB_BIN}:${PATH}"
+
+    for cmd in unshare newuidmap newgidmap; do
+        cat > "${STUB_BIN}/${cmd}" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+        chmod 4755 "${STUB_BIN}/${cmd}" 2>/dev/null || chmod 0755 "${STUB_BIN}/${cmd}"
+    done
+}
+
+teardown() {
+    rm -rf "${TEST_TMPDIR}"
+}
+
+@test "install: _has_valid_subid_range matches username with >= 65536" {
+    echo "alice:100000:65536" > "${SUBUID_FILE}"
+    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    [ "$status" -eq 0 ]
+}
+
+@test "install: _has_valid_subid_range matches numeric uid" {
+    echo "1000:100000:65536" > "${SUBUID_FILE}"
+    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    [ "$status" -eq 0 ]
+}
+
+@test "install: _has_valid_subid_range rejects short range" {
+    echo "alice:100000:1000" > "${SUBUID_FILE}"
+    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    [ "$status" -ne 0 ]
+}
+
+@test "install: _has_valid_subid_range ignores comments and blank lines" {
+    cat > "${SUBUID_FILE}" << 'EOF'
+# alice:100000:65536
+
+bob:200000:65536
+EOF
+    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    [ "$status" -ne 0 ]
+}
+
+@test "install: _find_free_subid_start returns 100000 when empty" {
+    run _find_free_subid_start "${SUBUID_FILE}" "${SUBGID_FILE}" 65536
+    [ "$status" -eq 0 ]
+    [ "$output" = "100000" ]
+}
+
+@test "install: _find_free_subid_start skips overlapping ranges across both files" {
+    echo "bob:100000:65536" > "${SUBUID_FILE}"
+    echo "carol:165536:65536" > "${SUBGID_FILE}"
+    run _find_free_subid_start "${SUBUID_FILE}" "${SUBGID_FILE}" 65536
+    [ "$status" -eq 0 ]
+    [ "$output" = "231072" ]
+}
+
+@test "install: _validate_target_user rejects root in apply mode" {
+    run _validate_target_user "root" "0"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"refusing to configure rootless seeding for user 'root'"* ]]
+}
+
+@test "install: _validate_target_user rejects invalid characters" {
+    run _validate_target_user "bad;user" "1"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"invalid target username"* ]]
+}
+
+@test "install: _check_or_configure_sysctls fails check when userns disabled" {
+    echo "0" > "${PROC_SYS_DIR}/kernel/unprivileged_userns_clone"
+    run _check_or_configure_sysctls "1"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unprivileged_userns_clone is 0"* ]]
+}
+
+@test "install: _check_or_configure_sysctls fails check when max_user_namespaces too low" {
+    echo "100" > "${PROC_SYS_DIR}/user/max_user_namespaces"
+    run _check_or_configure_sysctls "1"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"max_user_namespaces"* ]]
+}
+
+@test "install: _check_or_configure_sysctls warns on apparmor restriction" {
+    echo "1" > "${PROC_SYS_DIR}/kernel/apparmor_restrict_unprivileged_userns"
+    run _check_or_configure_sysctls "1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"apparmor_restrict_unprivileged_userns"* ]]
+}
+
+@test "install: _check_or_configure_sysctls writes sysctl file in apply mode" {
+    echo "0" > "${PROC_SYS_DIR}/kernel/unprivileged_userns_clone"
+    echo "100" > "${PROC_SYS_DIR}/user/max_user_namespaces"
+    cat > "${STUB_BIN}/sysctl" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+    chmod +x "${STUB_BIN}/sysctl"
+
+    run _check_or_configure_sysctls "0"
+    [ "$status" -eq 0 ]
+    grep -q "kernel.unprivileged_userns_clone = 1" "${SYSCTL_FILE}"
+    grep -q "user.max_user_namespaces = 28633" "${SYSCTL_FILE}"
+}
+
+@test "install: _write_file_if_changed is idempotent" {
+    local target="${TEST_TMPDIR}/out.conf"
+    run _write_file_if_changed "${target}" 0644 "hello"
+    [ "$status" -eq 0 ]
+    run _write_file_if_changed "${target}" 0644 "hello"
+    [ "$status" -eq 1 ]
+    run _write_file_if_changed "${target}" 0644 "world"
+    [ "$status" -eq 0 ]
+    [ "$(cat "${target}")" = "world" ]
+}
+
+@test "install: _check_or_configure_systemd_delegation writes drop-in idempotently" {
+    cat > "${STUB_BIN}/systemctl" << 'EOF'
+#!/bin/bash
+echo "systemctl $*" >> "${TEST_TMPDIR}/systemctl.log"
+exit 0
+EOF
+    chmod +x "${STUB_BIN}/systemctl"
+
+    run _check_or_configure_systemd_delegation "lxnay" "1000" "0"
+    [ "$status" -eq 0 ]
+    grep -q "Delegate=cpu cpuset io memory pids" "${SYSTEMD_DELEGATE_FILE}"
+    grep -q "daemon-reload" "${TEST_TMPDIR}/systemctl.log"
+
+    rm -f "${TEST_TMPDIR}/systemctl.log"
+    run _check_or_configure_systemd_delegation "lxnay" "1000" "0"
+    [ "$status" -eq 0 ]
+    [ ! -f "${TEST_TMPDIR}/systemctl.log" ]
+}
+
+@test "install: _check_or_configure_workspace_dirs detects unwritable directory in check mode" {
+    mkdir -p "${MATRIXOS_DEV_DIR}/locks"
+    chmod 0555 "${MATRIXOS_DEV_DIR}/locks"
+    run _check_or_configure_workspace_dirs "lxnay" "users" "1"
+    chmod 0755 "${MATRIXOS_DEV_DIR}/locks"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not writable"* ]]
+}
+
+@test "install: main refuses apply mode when non-root" {
+    local cur_user
+    cur_user=$(id -un)
+    if [ "$(id -u)" -eq 0 ]; then
+        skip "must run as non-root"
+    fi
+    run main --user "${cur_user}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"must be run as root"* ]]
+}
+
+@test "install: main --check fails cleanly when subuid is empty" {
+    local cur_user
+    cur_user=$(id -un)
+    run main --check --user "${cur_user}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Rootless seeding prerequisites are missing"* ]]
+}
+
+@test "install: main --check succeeds when prerequisites are satisfied" {
+    local cur_user
+    cur_user=$(id -un)
+    echo "${cur_user}:100000:65536" > "${SUBUID_FILE}"
+    echo "${cur_user}:100000:65536" > "${SUBGID_FILE}"
+
+    # Fake _has_file_privilege in case tmpfs is mounted nosuid.
+    _has_file_privilege() { return 0; }
+
+    run main --check --user "${cur_user}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK: rootless seeding prerequisites satisfied"* ]]
+}
