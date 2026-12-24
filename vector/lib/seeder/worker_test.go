@@ -1671,6 +1671,105 @@ func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
 	}
 }
 
+func TestImportGentooGpgKeys_FallbackToCachedKey(t *testing.T) {
+	tmp := t.TempDir()
+	gpgDir := filepath.Join(tmp, "gpg")
+
+	calls := 0
+	var stderr bytes.Buffer
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner: func(cmd *runner.Cmd) error {
+			calls++
+			if calls == 1 {
+				return fmt.Errorf("wkd 503")
+			}
+			_, _ = cmd.Stdout.Write([]byte("pub:-:4096:1:BB572E0E2D182910:1251236664:1846022400::-:::scSC::::::23:\n"))
+			return nil
+		},
+		chrootRunner: runner.NewMockRunner().ChrootRun,
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&stderr)
+
+	if err := sd.ImportGentooGpgKeys(); err != nil {
+		t.Fatalf("ImportGentooGpgKeys: unexpected error %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 gpg calls, got %d", calls)
+	}
+	if !strings.Contains(stderr.String(), "reusing cached Gentoo GPG keys") {
+		t.Errorf("expected cached key warning on stderr, got %q", stderr.String())
+	}
+}
+
+func TestImportGentooGpgKeys_FallbackRejectsExpiredOrRevokedKey(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{"expired", "pub:e:4096:1:BB572E0E2D182910:1251236664:1500000000::-:::scSC:\n"},
+		{"revoked", "pub:r:4096:1:BB572E0E2D182910:1251236664:1846022400::-:::scSC:\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			gpgDir := filepath.Join(tmp, "gpg")
+			calls := 0
+			cfg := workerTestConfig()
+			cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
+
+			sd := &Seeder{
+				SeederConfig: NewSeederConfig(cfg),
+				runner: func(cmd *runner.Cmd) error {
+					calls++
+					if calls == 1 {
+						return fmt.Errorf("wkd 503")
+					}
+					_, _ = cmd.Stdout.Write([]byte(tc.line))
+					return nil
+				},
+				chrootRunner: runner.NewMockRunner().ChrootRun,
+			}
+			sd.SetStdout(&bytes.Buffer{})
+			sd.SetStderr(&bytes.Buffer{})
+
+			err := sd.ImportGentooGpgKeys()
+			if err == nil || !strings.Contains(err.Error(), "wkd 503") {
+				t.Fatalf("expected original wkd 503 error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestHasValidGpgPubKey(t *testing.T) {
+	tests := []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{"unknown validity", "pub:-:4096:1:KEY:1:2::-:::scSC:\n", true},
+		{"ultimate validity", "pub:u:4096:1:KEY:1:2::-:::scSC:\n", true},
+		{"expired", "pub:e:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"revoked", "pub:r:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"invalid", "pub:i:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"disabled validity", "pub:d:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"not valid", "pub:n:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"disabled capability", "pub:-:4096:1:KEY:1:2::-:::scESCD:\n", false},
+		{"empty output", "", false},
+		{"subkey only", "sub:-:2048:1:KEY:1:2:::::s:\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasValidGpgPubKey(tc.out); got != tc.want {
+				t.Errorf("hasValidGpgPubKey(%q) = %v, want %v", tc.out, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestKillGpgDaemons_Success(t *testing.T) {
 	tmp := t.TempDir()
 	gpgDir := filepath.Join(tmp, "gpg")

@@ -3,6 +3,7 @@ package seeder
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,8 +232,11 @@ func (s *Seeder) ParseSeederParams(info SeederInfo) (*SeederParams, error) {
 
 // --- GPG key management ---
 
+const gentooRelengEmail = "releng@gentoo.org"
+
 // ImportGentooGpgKeys patches the GPG homedir permissions and imports
-// the Gentoo release engineering GPG keys.
+// the Gentoo release engineering GPG keys. If WKD refresh fails, it
+// reuses a valid cached key from homedir and logs a warning.
 func (s *Seeder) ImportGentooGpgKeys() error {
 	homedir, err := s.GpgKeysDir()
 	if err != nil {
@@ -244,18 +248,67 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 	}
 
 	s.Print("Importing Gentoo GPG keys (--homedir=%s) ...\n", homedir)
-	return s.runner(&runner.Cmd{
+	err = s.runner(&runner.Cmd{
 		Name: "gpg",
 		Args: []string{
 			"--homedir=" + homedir,
 			"--batch", "--yes",
 			"--auto-key-locate=clear,nodefault,wkd",
 			"--locate-key",
-			"releng@gentoo.org",
+			gentooRelengEmail,
 		},
 		Stdout: s.Stdout(),
 		Stderr: s.Stderr(),
 	})
+	if err != nil {
+		if s.hasCachedGentooGpgKey(homedir) {
+			s.PrintWarning(
+				"WKD key refresh for %s failed (%v); reusing cached Gentoo GPG keys in %s\n",
+				gentooRelengEmail, err, homedir,
+			)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Seeder) hasCachedGentooGpgKey(homedir string) bool {
+	var out bytes.Buffer
+	err := s.runner(&runner.Cmd{
+		Name: "gpg",
+		Args: []string{
+			"--homedir=" + homedir,
+			"--batch",
+			"--with-colons",
+			"--list-keys",
+			gentooRelengEmail,
+		},
+		Stdout: &out,
+		Stderr: io.Discard,
+	})
+	return err == nil && hasValidGpgPubKey(out.String())
+}
+
+func hasValidGpgPubKey(colonOutput string) bool {
+	for _, line := range strings.Split(colonOutput, "\n") {
+		if !strings.HasPrefix(line, "pub:") {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[1] {
+		case "e", "r", "i", "d", "n":
+			continue
+		}
+		if len(fields) > 11 && strings.Contains(fields[11], "D") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // KillGpgDaemons kills any gpg-agent, dirmngr, and scdaemon processes
