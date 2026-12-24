@@ -293,13 +293,11 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a dele
 
 #### Recommended: Docker (`dev/docker/`, Debian Trixie slim)
 
-The recommended way to build matrixOS (especially on build servers, fresh machines, or CI) is the portable, non-privileged **Debian Trixie slim** container under [dev/docker/](dev/docker/README.md). It isolates all build dependencies, mounts a single reflink-capable host volume at `/data`, uses `cgroup: private` with a tight custom seccomp profile, passes `/dev/kvm` through for VM smoke tests, and permanently drops privileges to an unprivileged `builder` user before invoking `./dev/build.sh`:
+The recommended way to build matrixOS (especially on build servers, fresh machines, or CI) is the portable, non-privileged **Debian Trixie slim** container under [dev/docker/](dev/docker/README.md). It mounts the repository directly at `/matrixos` (so all settings and paths come straight from `conf/matrixos.conf`), uses `cgroup: private` with a tight custom seccomp profile, passes `/dev/kvm` through for VM smoke tests, and permanently drops privileges to an unprivileged `builder` user before invoking `./dev/build.sh`:
 
 ```shell
 cd dev/docker
-cp .env.example .env
-# Edit .env: set MATRIXOS_DATA_DIR (btrfs, XFS reflink=1, or bcachefs),
-# MATRIXOS_PRIVATE_DIR, BUILD_UID/BUILD_GID, and MATRIXOS_GIT_BRANCH.
+cp .env.example .env   # optional: match BUILD_UID=$(id -u) and BUILD_GID=$(id -g)
 
 docker compose build
 

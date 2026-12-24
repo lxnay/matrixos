@@ -133,7 +133,7 @@ In `vector/commands/seeds.go`, `ErrCgroupUnavailable` logs a warning and degrade
 
 `dev/build.sh` runs `dev/install.sh --check` when invoked as a non-root user (while preserving legacy `sudo ./dev/build.sh` root support) and supports `./dev/build.sh {all,seeds,release,releases,image,images} [args...]`.
 
-For portable, reproducible builds across host distros, [dev/docker/](../../dev/docker/README.md) is the recommended primary build environment (Debian Trixie slim + `cgroup: private` + tight custom `seccomp.json` + unified reflink-capable `/data` volume).
+For portable, reproducible builds across host distros, [dev/docker/](../../dev/docker/README.md) is the recommended primary build environment (Debian Trixie slim + `cgroup: private` + tight custom `seccomp.json` + single repo mount at `/matrixos` configured strictly by `conf/matrixos.conf`).
 
 ---
 

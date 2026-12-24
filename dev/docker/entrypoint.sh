@@ -1,19 +1,19 @@
 #!/bin/bash
-# entrypoint.sh - Initialize private cgroup v2 delegation, /data layout, and
-# /dev/kvm access, drop permanently to the unprivileged builder user, verify
-# reflinks, optionally sync matrixos.git, write 99-docker.conf, and exec CMD.
+# entrypoint.sh - Initialize private cgroup v2 delegation, workspace runtime
+# dirs, and /dev/kvm access, drop permanently to the unprivileged builder user,
+# verify reflinks, optionally run `git pull --ff-only`, and exec CMD.
+#
+# All build configuration lives strictly in conf/matrixos.conf (and
+# conf/matrixos.conf.d/*.conf) inside the mounted repository at /matrixos.
 set -eu
 
 BUILD_USER="${MATRIXOS_BUILD_USER:-builder}"
 BUILD_UID="${MATRIXOS_BUILD_UID:-1000}"
 BUILD_GID="${MATRIXOS_BUILD_GID:-1000}"
-DATA_ROOT="${MATRIXOS_DATA_ROOT:-/data}"
-REPO_DIR="${MATRIXOS_REPO_DIR:-${DATA_ROOT}/repo}"
+WORKSPACE="${MATRIXOS_WORKSPACE:-/matrixos}"
 CGROUP_ROOT="${CGROUP_ROOT:-/sys/fs/cgroup}"
 KVM_DEVICE="${KVM_DEVICE:-/dev/kvm}"
-GIT_SYNC="${MATRIXOS_GIT_SYNC:-true}"
-GIT_REPO="${MATRIXOS_GIT_REPO:-https://github.com/lxnay/matrixos.git}"
-GIT_BRANCH="${MATRIXOS_GIT_BRANCH:-main}"
+GIT_PULL="${MATRIXOS_GIT_PULL:-false}"
 
 _setup_cgroup_delegation() {
     local uid="${1}"
@@ -78,22 +78,24 @@ _setup_cgroup_delegation() {
     fi
 }
 
-_ensure_data_dirs() {
+_ensure_workspace_dirs() {
     local uid="${1}"
     local gid="${2}"
-    local root="${DATA_ROOT}"
+    local root="${WORKSPACE}"
 
     if [ -z "${root}" ] || [ "${root}" = "/" ]; then
-        echo "ERROR: refusing to manage invalid MATRIXOS_DATA_ROOT='${root}'." >&2
+        echo "ERROR: refusing to manage invalid MATRIXOS_WORKSPACE='${root}'." >&2
+        return 1
+    fi
+    if [ ! -e "${root}/.matrixos" ]; then
+        echo "ERROR: ${root} does not contain a .matrixos marker file." >&2
         return 1
     fi
 
-    # Create and chown top-level directories non-recursively ONLY.
-    # NEVER chown -R chroots, distfiles, binpkgs, or mounts because they can
-    # contain mapped subuid-owned files created inside user namespaces.
+    # Create and chown top-level runtime directories non-recursively ONLY.
+    # NEVER touch .git/ or private/, and NEVER chown -R chroots, distfiles,
+    # binpkgs, or mounts because they can contain mapped subuid-owned files.
     local dirs=(
-        "${root}"
-        "${root}/repo"
         "${root}/out"
         "${root}/out/images"
         "${root}/out/mounts"
@@ -146,7 +148,7 @@ _align_kvm_group() {
 }
 
 _check_reflink_support() {
-    local probe_dir="${DATA_ROOT}/out"
+    local probe_dir="${WORKSPACE}/out"
     if [ -z "${probe_dir}" ] || [ "${probe_dir}" = "/" ] || [ ! -d "${probe_dir}" ]; then
         echo "ERROR: reflink probe directory '${probe_dir}' does not exist." >&2
         return 1
@@ -166,95 +168,32 @@ _check_reflink_support() {
         local fs_type="unknown"
         fs_type=$(stat -f -c '%T' -- "${probe_dir}" 2>/dev/null || echo "unknown")
         echo "ERROR: filesystem '${fs_type}' at '${probe_dir}' does not support reflinks (cp --reflink=always failed)." >&2
-        echo "ERROR: mount a reflink-capable filesystem (btrfs, XFS with reflink=1, or bcachefs) at ${DATA_ROOT}." >&2
+        echo "ERROR: keep the repository on a reflink-capable filesystem (btrfs, XFS with reflink=1, or bcachefs)." >&2
         return 1
     fi
     return 0
 }
 
-_sync_git_repo() {
-    if [ "${GIT_SYNC}" != "true" ]; then
+_maybe_git_pull() {
+    if [ "${GIT_PULL}" != "true" ]; then
         return 0
     fi
-    if [ -z "${REPO_DIR}" ] || [ "${REPO_DIR}" = "/" ]; then
-        echo "ERROR: invalid MATRIXOS_REPO_DIR='${REPO_DIR}'." >&2
+    if [ ! -d "${WORKSPACE}/.git" ]; then
+        echo "ERROR: MATRIXOS_GIT_PULL=true but ${WORKSPACE}/.git does not exist." >&2
         return 1
     fi
-    if [ -z "${GIT_REPO}" ] || [ -z "${GIT_BRANCH}" ]; then
-        echo "ERROR: MATRIXOS_GIT_REPO and MATRIXOS_GIT_BRANCH must be non-empty when MATRIXOS_GIT_SYNC=true." >&2
+    if [ -n "$(git -C "${WORKSPACE}" status --porcelain)" ]; then
+        echo "ERROR: ${WORKSPACE} has uncommitted changes; commit/stash them or set MATRIXOS_GIT_PULL=false." >&2
         return 1
     fi
-    if [[ "${GIT_REPO}" == -* ]] || [[ "${GIT_BRANCH}" == -* ]]; then
-        echo "ERROR: MATRIXOS_GIT_REPO and MATRIXOS_GIT_BRANCH must not start with '-'." >&2
-        return 1
-    fi
-
-    if [ ! -d "${REPO_DIR}/.git" ]; then
-        if [ -d "${REPO_DIR}" ] && [ -n "$(ls -A -- "${REPO_DIR}")" ]; then
-            echo "ERROR: ${REPO_DIR} exists and is non-empty without a .git directory; set MATRIXOS_GIT_SYNC=false or clean it." >&2
-            return 1
-        fi
-        echo "Cloning ${GIT_REPO} (branch ${GIT_BRANCH}) into ${REPO_DIR} ..."
-        git clone --branch "${GIT_BRANCH}" -- "${GIT_REPO}" "${REPO_DIR}"
-        return 0
-    fi
-
-    if [ -n "$(git -C "${REPO_DIR}" status --porcelain)" ]; then
-        echo "ERROR: ${REPO_DIR} has uncommitted changes; commit/stash them or set MATRIXOS_GIT_SYNC=false." >&2
-        return 1
-    fi
-    echo "Updating ${REPO_DIR} from origin/${GIT_BRANCH} ..."
-    git -C "${REPO_DIR}" fetch --prune origin
-    git -C "${REPO_DIR}" checkout -- "${GIT_BRANCH}"
-    git -C "${REPO_DIR}" pull --ff-only origin "${GIT_BRANCH}"
-}
-
-_write_docker_conf() {
-    if [ ! -e "${REPO_DIR}/.matrixos" ]; then
-        return 0
-    fi
-    local conf_dir="${REPO_DIR}/conf/matrixos.conf.d"
-    local conf_file="${conf_dir}/99-docker.conf"
-    if [ -L "${conf_file}" ]; then
-        echo "ERROR: refusing to overwrite symlink '${conf_file}'." >&2
-        return 1
-    fi
-    mkdir -p -- "${conf_dir}"
-    local tmp=""
-    tmp=$(mktemp "${conf_dir}/.matrixos-docker.XXXXXX")
-    {
-        cat << EOF
-# Auto-generated by dev/docker/entrypoint.sh (gitignored local override).
-[matrixOS]
-ArtifactsRoot=${DATA_ROOT}/out
-LogsDir=${DATA_ROOT}/logs
-LocksDir=${DATA_ROOT}/locks
-PrivateGitRepoPath=${DATA_ROOT}/private
-
-[Ostree]
-RepoDir=${DATA_ROOT}/ostree/repo
-EOF
-        if [ -n "${MATRIXOS_SEEDER_PARALLELISM:-}" ]; then
-            printf '\n[Seeder]\nParallelism=%s\n' "${MATRIXOS_SEEDER_PARALLELISM}"
-        fi
-        if [ -n "${MATRIXOS_IMAGER_ENCRYPTION:-}" ] || [ -n "${MATRIXOS_IMAGER_TESTS:-}" ]; then
-            printf '\n[Imager]\n'
-            if [ -n "${MATRIXOS_IMAGER_ENCRYPTION:-}" ]; then
-                printf 'Encryption=%s\n' "${MATRIXOS_IMAGER_ENCRYPTION}"
-            fi
-            if [ -n "${MATRIXOS_IMAGER_TESTS:-}" ]; then
-                printf 'ImageTests=%s\n' "${MATRIXOS_IMAGER_TESTS}"
-            fi
-        fi
-    } > "${tmp}"
-    chmod 0644 "${tmp}"
-    mv -f -- "${tmp}" "${conf_file}"
+    echo "Updating ${WORKSPACE} via git pull --ff-only ..."
+    git -C "${WORKSPACE}" pull --ff-only
 }
 
 main() {
     if [ "$(id -u)" = "0" ]; then
         _setup_cgroup_delegation "${BUILD_UID}" "${BUILD_GID}"
-        _ensure_data_dirs "${BUILD_UID}" "${BUILD_GID}"
+        _ensure_workspace_dirs "${BUILD_UID}" "${BUILD_GID}"
         _align_kvm_group "${BUILD_USER}"
         exec setpriv \
             --reuid="${BUILD_UID}" \
@@ -265,10 +204,9 @@ main() {
     fi
 
     _check_reflink_support
-    _sync_git_repo
-    _write_docker_conf
+    _maybe_git_pull
 
-    cd -- "${REPO_DIR}"
+    cd -- "${WORKSPACE}"
     exec "${@}"
 }
 

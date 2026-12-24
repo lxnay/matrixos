@@ -14,8 +14,8 @@ services:
     # Give the container its own private cgroup v2 namespace for delegated worker pools.
     cgroup: private
     # Drop all capabilities and grant only the minimum needed for container entrypoint
-    # init (chown /data, align kvm group, delegate builder.slice) before setpriv drops
-    # all inheritable capabilities and switches permanently to BUILD_UID:BUILD_GID.
+    # init (chown runtime dirs, align kvm group, delegate builder.slice) before setpriv
+    # drops all inheritable capabilities and switches permanently to BUILD_UID:BUILD_GID.
     cap_drop:
       - ALL
     cap_add:
@@ -28,25 +28,18 @@ services:
       - apparmor:unconfined
       - systempaths=unconfined
     # Comment out `devices` on hosts without KVM (e.g. L1 VMs without nested virt)
-    # and set MATRIXOS_IMAGER_TESTS=false.
+    # and set Imager.ImageTests=false in conf/matrixos.conf (or conf/matrixos.conf.d/).
     devices:
       - /dev/kvm:/dev/kvm
     volumes:
-      # Unified btrfs/XFS(reflink=1) host volume (Option A) preserving reflinks
-      # across chroots, ostree/repo, images, binpkgs, and distfiles.
-      - ${MATRIXOS_DATA_DIR:-../../docker-data}:/data
-      # Private GPG/SecureBoot signing keys mounted read-only.
-      - ${MATRIXOS_PRIVATE_DIR:-../../private}:/data/private:ro
+      # Single mount of the repository root (must live on btrfs, XFS reflink=1, or bcachefs).
+      # All build settings and paths come directly from conf/matrixos.conf (and *.conf.d/).
+      - ../..:/matrixos
       # Scoped to the container's private cgroup v2 namespace (`cgroup: private`).
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     environment:
       MATRIXOS_BUILD_USER: ${BUILD_USER:-builder}
       MATRIXOS_BUILD_UID: ${BUILD_UID:-1000}
       MATRIXOS_BUILD_GID: ${BUILD_GID:-1000}
-      MATRIXOS_GIT_SYNC: ${MATRIXOS_GIT_SYNC:-true}
-      MATRIXOS_GIT_REPO: ${MATRIXOS_GIT_REPO:-https://github.com/lxnay/matrixos.git}
-      MATRIXOS_GIT_BRANCH: ${MATRIXOS_GIT_BRANCH:-main}
-      MATRIXOS_SEEDER_PARALLELISM: ${MATRIXOS_SEEDER_PARALLELISM:-}
-      MATRIXOS_IMAGER_ENCRYPTION: ${MATRIXOS_IMAGER_ENCRYPTION:-}
-      MATRIXOS_IMAGER_TESTS: ${MATRIXOS_IMAGER_TESTS:-}
+      MATRIXOS_GIT_PULL: ${MATRIXOS_GIT_PULL:-false}
     command: ["./dev/build.sh", "all"]

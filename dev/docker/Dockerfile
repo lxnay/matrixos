@@ -63,17 +63,17 @@ RUN set -eu; \
     printf '%s:100000:65536\n' "${BUILD_USER}" > /etc/subuid; \
     printf '%s:100000:65536\n' "${BUILD_USER}" > /etc/subgid; \
     chmod 0644 /etc/subuid /etc/subgid; \
-    mkdir -p /data; \
-    chown "${BUILD_UID}:${BUILD_GID}" /data
+    mkdir -p /matrixos; \
+    chown "${BUILD_UID}:${BUILD_GID}" /matrixos
 
 ENV MATRIXOS_BUILD_USER="${BUILD_USER}" \
     MATRIXOS_BUILD_UID="${BUILD_UID}" \
     MATRIXOS_BUILD_GID="${BUILD_GID}" \
-    MATRIXOS_DATA_ROOT="/data"
+    MATRIXOS_WORKSPACE="/matrixos"
 
 COPY dev/docker/entrypoint.sh /usr/local/bin/matrixos-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/matrixos-entrypoint.sh
 
-WORKDIR /data/repo
+WORKDIR /matrixos
 ENTRYPOINT ["/usr/local/bin/matrixos-entrypoint.sh"]
 CMD ["./dev/build.sh", "all"]

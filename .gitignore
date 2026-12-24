@@ -8,4 +8,3 @@
 # user configs
 /conf/*.conf.d/*.conf
 /dev/docker/.env
-/docker-data/
