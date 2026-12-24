@@ -24,9 +24,9 @@ This directory provides a minimal **Debian Trixie slim** container image and Doc
 ```bash
 cd dev/docker
 cp .env.example .env
-# Edit .env:
-#   MATRIXOS_DATA_DIR=/path/on/btrfs-or-xfs/matrixos-data
-#   MATRIXOS_PRIVATE_DIR=/path/to/matrixos-private
+# Edit .env (directory paths are HOST paths, relative to dev/docker/, or absolute):
+#   MATRIXOS_DATA_DIR=../../docker-data   # mounted at /data (must be btrfs/XFS reflink=1/bcachefs)
+#   MATRIXOS_PRIVATE_DIR=../../private      # mounted read-only at /data/private
 #   BUILD_UID=$(id -u)
 #   BUILD_GID=$(id -g)
 #   MATRIXOS_GIT_BRANCH=userspace   # or main once merged
