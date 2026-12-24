@@ -296,20 +296,14 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a dele
 The recommended way to build matrixOS (especially on build servers, fresh machines, or CI) is the portable, non-privileged **Debian Trixie slim** container under [dev/docker/](dev/docker/README.md). It mounts the repository directly at `/matrixos` (so all settings and paths come straight from `conf/matrixos.conf`), uses `cgroup: private` with zero capabilities for `builder`, and passes `/dev/kvm` through for VM smoke tests before invoking `./dev/build.sh`:
 
 ```shell
-cd dev/docker
-docker compose build
+# Run the full pipeline or any stage directly via dev/docker-build.sh:
+./dev/docker-build.sh
+./dev/docker-build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+./dev/docker-build.sh releases --only-seeders=00-bedrock,10-server
+./dev/docker-build.sh image --ref matrixos/amd64/dev/server --local-ostree
 
-# Verify environment inside the container first:
-docker compose run --rm matrixos-builder ./dev/install.sh --check
-docker compose run --rm matrixos-builder ./vector/vector dev check
-
-# Run individual stages via dev/build.sh:
-docker compose run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
-docker compose run --rm matrixos-builder ./dev/build.sh releases --only-seeders=00-bedrock,10-server
-docker compose run --rm matrixos-builder ./dev/build.sh image --ref matrixos/amd64/dev/server --local-ostree
-
-# Or run the full default pipeline (./dev/build.sh all):
-docker compose up
+# Rebuild the container image after changing dev/docker/Dockerfile:
+docker compose -f dev/docker/compose.yml build
 ```
 
 #### Alternative: Native Host Builds (Rootless or Root)

@@ -41,14 +41,13 @@ docker compose run --rm matrixos-builder ./vector/vector dev check
 ## Step 4: Run Builds
 
 ```bash
-docker compose run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
-docker compose run --rm matrixos-builder ./dev/build.sh releases --only-seeders=00-bedrock,10-server
-docker compose run --rm matrixos-builder ./dev/build.sh image --ref matrixos/amd64/dev/server --local-ostree
-# Or full pipeline:
-docker compose up
+./dev/docker-build.sh
+./dev/docker-build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+./dev/docker-build.sh releases --only-seeders=00-bedrock,10-server
+./dev/docker-build.sh image --ref matrixos/amd64/dev/server --local-ostree
 ```
 
-Outputs stay under the standard repo paths (`out/seeder/`, `ostree/repo/`, `out/images/`, `logs/`).
+Rebuild the container image with `docker compose -f dev/docker/compose.yml build` after changing `dev/docker/Dockerfile`. Outputs stay under the standard repo paths (`out/seeder/`, `ostree/repo/`, `out/images/`, `logs/`).
 
 ## Troubleshooting
 

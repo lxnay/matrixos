@@ -10,19 +10,16 @@ Minimal **Debian Trixie slim** container for running the **Seeder -> Releaser ->
 
 ## Usage
 
+From the repository root, use [../docker-build.sh](../docker-build.sh) (it wraps `docker compose -f dev/docker/compose.yml run --rm matrixos-builder ./dev/build.sh`):
+
 ```bash
-cd dev/docker
-docker compose build
+./dev/docker-build.sh
+./dev/docker-build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+./dev/docker-build.sh releases --only-seeders=00-bedrock,10-server
+./dev/docker-build.sh image --ref matrixos/amd64/dev/server --local-ostree
 
-docker compose run --rm matrixos-builder ./dev/install.sh --check
-docker compose run --rm matrixos-builder ./vector/vector dev check
-
-docker compose run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
-docker compose run --rm matrixos-builder ./dev/build.sh releases --only-seeders=00-bedrock,10-server
-docker compose run --rm matrixos-builder ./dev/build.sh image --ref matrixos/amd64/dev/server --local-ostree
-
-# Or full pipeline:
-docker compose up
+# Rebuild the container image after changing Dockerfile:
+docker compose -f dev/docker/compose.yml build
 ```
 
 The workspace must live on a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`), checked automatically by `./dev/install.sh --check`. On hosts without KVM (or L1 VMs without nested virtualization), remove `devices:` in `compose.yml` and set `Imager.ImageTests=false` in `conf/matrixos.conf`.
