@@ -120,7 +120,13 @@ In addition to the seeding directories, `dev/install.sh` manages ownership for:
 - `out/ostree-gpg-private` (when present, recursively; never follows symlinks)
 
 `dev/install.sh --check` fails if existing `ostree/`, `ostree/repo/`, or
-`out/ostree-gpg-private/` directories are not writable by the target user.
+`out/ostree-gpg-private/` directories are not writable by the target user, or
+if the workspace filesystem lacks reflink support (`btrfs`, `XFS reflink=1`,
+or `bcachefs`).
+
+For portable, reproducible builds across host distros,
+[dev/docker/](../../dev/docker/README.md) is the recommended primary build
+environment alongside native host rootless and legacy root `dev/build.sh` runs.
 
 ## Single-Path Unification (Phase 4)
 

@@ -291,24 +291,9 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a dele
 
 ### Build Workflow
 
-#### One-Time Host Setup (Rootless Builds)
+#### Recommended: Docker (`dev/docker/`, Debian Trixie slim)
 
-Seeders (`vector build seeds`, `vector dev enter`, `vector dev janitor`),
-releasers (`vector build release`, `vector build releases`), disk-image
-builders (`vector build image`, `vector build images` without `--install-device`
-or `--*-device-path`), and the full pipeline (`vector build all`) can run
-without root privileges using multi-UID user namespaces. Run the idempotent
-setup script once as root:
-
-```shell
-sudo ./dev/install.sh
-```
-
-Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. `dev/install.sh` requires a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) and checks CPU virtualization / `/dev/kvm` access (warning with nested-virtualization hints for AMD Ryzen / Intel hosts when unavailable). See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md), [docs/designs/rootless-releases.md](docs/designs/rootless-releases.md), and [docs/designs/rootless-imager.md](docs/designs/rootless-imager.md) for architecture details.
-
-#### Running in Docker (Optional)
-
-For a portable **Debian Trixie slim** build container (with `cgroup: private`, tight seccomp profile, `/dev/kvm`, and a unified reflink-capable `/data` volume), see [dev/docker/README.md](dev/docker/README.md):
+The recommended way to build matrixOS (especially on build servers, fresh machines, or CI) is the portable, non-privileged **Debian Trixie slim** container under [dev/docker/](dev/docker/README.md). It isolates all build dependencies, mounts a single reflink-capable host volume at `/data`, uses `cgroup: private` with a tight custom seccomp profile, passes `/dev/kvm` through for VM smoke tests, and permanently drops privileges to an unprivileged `builder` user before invoking `./dev/build.sh`:
 
 ```shell
 cd dev/docker
@@ -331,7 +316,15 @@ docker compose run --rm matrixos-builder ./dev/build.sh image --ref matrixos/amd
 docker compose up
 ```
 
-#### Running Builds
+#### Alternative: Native Host Builds (Rootless or Root)
+
+You can also run builds directly on a Linux host (useful for local development, `vector dev enter`, and graphical `vector dev vm -interactive` testing). For rootless native builds, run the idempotent one-time setup script as root:
+
+```shell
+sudo ./dev/install.sh
+```
+
+Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. `dev/install.sh` requires a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) and checks CPU virtualization / `/dev/kvm` access (warning with nested-virtualization hints for AMD Ryzen / Intel hosts when unavailable). See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md), [docs/designs/rootless-releases.md](docs/designs/rootless-releases.md), and [docs/designs/rootless-imager.md](docs/designs/rootless-imager.md) for architecture details.
 
 - **Rootless seeding**: `./dev/build.sh seeds` (or `./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose`)
 - **Rootless releases**: `./dev/build.sh releases` (or `./dev/build.sh releases --only-seeders=00-bedrock,10-server --verbose`)
@@ -341,6 +334,7 @@ docker compose up
 - **Full rootless pipeline**: `./dev/build.sh` (or `./dev/build.sh all`)
 - **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
 - **Force specific steps**: `--force-release`, `--force-images`, `--only-images`
+- **Legacy root mode**: Running `sudo ./dev/build.sh ...` remains supported on the same unified code path (`dev/build.sh` skips `dev/install.sh --check` when `id -u` is `0`).
 
 ### Vector Build Commands
 

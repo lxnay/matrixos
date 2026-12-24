@@ -109,13 +109,17 @@ tracked sibling temp dir (`packDir/{efi,boot}`) and recreates empty
     splices sparsely, removes `part2.img`.
 - **ROOT (p3, `btrfs`, optional rootless LUKS2)**:
   - Unencrypted: `mkfs.btrfs -q -f -L MR<date> -U <rootFsUUID> --compress zstd:6 --rootdir stageRoot part3.img`.
-  - Encrypted (`Imager.Encryption=true`): rounds `p3.sizeBytes` down to a
-    4 KiB boundary (`alignedLuksContainerSize`, matching `cryptsetup reencrypt`
-    regular-file I/O alignment), builds `part3_plain.img` of size
-    `luksSize - 32 MiB`, copies sparsely into `part3.img` of size `luksSize`,
-    and runs:
+  - Encrypted (`Imager.Encryption=true`): shrinks `part3_plain.img` via
+    `mkfs.btrfs --rootdir ... --shrink`, computes the compact 4 KiB-aligned
+    container size plus 32 MiB (`compactLuksContainerSize`, capped by
+    `alignedLuksContainerSize(p3.sizeBytes)`), copies sparsely into
+    `part3.img`, and runs:
     `cryptsetup reencrypt --encrypt --type luks2 --cipher aes-xts-plain64 --key-size 512 --uuid <luksUUID> --reduce-device-size 32M --disable-locks --batch-mode --key-file=<file|-> part3.img`
-    (zero dm-crypt device mapping required).
+    (zero dm-crypt device mapping required). Because LUKS2 segment 0 uses
+    `length: (whole device)`, the remaining tail of partition 3 stays as sparse
+    zeros on disk (~5.5 GiB vs ~31 GiB for `server`), and
+    `systemd-growfs-root.service` expands btrfs to fill the full partition on
+    first boot.
   - Splices `part3.img` sparsely into `imagePath` at `p3.offsetBytes`, removes
     `part3.img`.
   - Automated non-interactive VM smoke tests (`vector dev vm`) unlock encrypted
@@ -134,8 +138,11 @@ block devices and remains on the existing block-device path.
 - **Checked/configured by `dev/install.sh`:**
   - `unshare`, `newuidmap`, `newgidmap` with setuid or per-binary
     `cap_setuid`/`cap_setgid` capabilities, `/etc/subuid` & `/etc/subgid`
-    ranges (>= 65536, first matching entry), userns sysctls, and systemd
-    cgroup v2 delegation.
+    ranges (>= 65536, first matching entry), userns sysctls, systemd cgroup v2
+    delegation, reflink support (`cp --reflink=always` probe; hard requirement
+    for **btrfs**, **XFS** `reflink=1`, or **bcachefs**), and CPU
+    virtualization (`vmx`/`svm`) + `/dev/kvm` access checks.
+  - For portable builds without installing host packages, use [dev/docker/](../../dev/docker/README.md).
   - Workspace dirs: `locks/imager`, `out/images` (recursive, no symlinks), and
     `out/mounts` (top-level only — never `chown -R` `out/mounts` as it may
     transiently hold subuid staging trees).

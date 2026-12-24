@@ -101,8 +101,9 @@ Using a pristine `tmpfs` at `/sys` prevents leaking host hardware/firmware/sysfs
 
 When `os.Geteuid() != 0` and no explicit `CgroupRoot` override is set, `vector/lib/cgroups.WorkerPool`:
 
-1. Verifies `systemd-run` and `/sys/fs/cgroup/cgroup.controllers` exist.
-2. Launches a transient delegated user scope:
+1. Checks `/sys/fs/cgroup/cgroup.controllers` and reads the caller's unified cgroup path from `/proc/self/cgroup`.
+2. **Direct delegated fast-path (containers without systemd):** `tryDirectDelegatedParentCgroup` checks whether the caller's parent directory (e.g., `/sys/fs/cgroup/builder.slice` prepared by `dev/docker/entrypoint.sh` with the caller placed in `builder.slice/session.scope`) is strictly inside `/sys/fs/cgroup`, has a writable `cgroup.procs`, and exposes `memory` in `cgroup.controllers`. If so, it creates `vector-seeds-<pid>-<seq>` directly underneath that parent with zero `systemd-run` dependency.
+3. **Systemd user scope fallback (native hosts):** Launches a transient delegated user scope:
    ```text
    systemd-run --user --scope --quiet --unit=vector-seeds-<pid>-<seq> -p Delegate=yes -- /bin/sh -c '...'
    ```
@@ -127,8 +128,12 @@ In `vector/commands/seeds.go`, `ErrCgroupUnavailable` logs a warning and degrade
   3. Configures `kernel.unprivileged_userns_clone = 1` and `user.max_user_namespaces = 28633` via `/etc/sysctl.d/99-matrixos-rootless.conf` when host sysctls restrict unprivileged user namespaces, and warns on Ubuntu's `kernel.apparmor_restrict_unprivileged_userns = 1`.
   4. Writes `/etc/systemd/system/user@.service.d/delegate.conf` with `Delegate=cpu cpuset io memory pids` and runs `systemctl daemon-reload` when systemd is active.
   5. Creates/chowns top-level workspace directories (`locks/{seeder,releaser,imager}`, `logs`, `ostree`, `out`, `out/images`, `out/mounts`, `out/seeder/{downloads,distfiles,binpkgs,gpg-keys,chroots}` — plus recursive non-symlink chown of `locks`, `logs`, `ostree`, `out/images`, `out/ostree-gpg-private`, `out/seeder/{downloads,gpg-keys}`) without ever running `chown -R` on `out/mounts` or `out/seeder/{chroots,distfiles,binpkgs}`.
+  6. Hard-checks reflink support via a 4 KiB non-zero `cp --reflink=always` probe in `out/` (or `REFLINK_PROBE_DIR` / workspace root), failing with an actionable message recommending **btrfs**, **XFS** (`reflink=1`), or **bcachefs**.
+  7. Checks CPU virtualization (`vmx`/`svm`) and `/dev/kvm` access on `x86_64`/`amd64` (warning with nested-virtualization guidance for AMD Ryzen / Intel hosts when unavailable, and adding the user to `kvm` in apply mode when lacking r/w access).
 
-`dev/build.sh` runs `dev/install.sh --check` when invoked as a non-root user and supports `./dev/build.sh {all,seeds,release,releases,image,images} [args...]`.
+`dev/build.sh` runs `dev/install.sh --check` when invoked as a non-root user (while preserving legacy `sudo ./dev/build.sh` root support) and supports `./dev/build.sh {all,seeds,release,releases,image,images} [args...]`.
+
+For portable, reproducible builds across host distros, [dev/docker/](../../dev/docker/README.md) is the recommended primary build environment (Debian Trixie slim + `cgroup: private` + tight custom `seccomp.json` + unified reflink-capable `/data` volume).
 
 ---
 

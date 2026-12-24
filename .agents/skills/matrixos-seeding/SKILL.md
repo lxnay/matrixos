@@ -9,7 +9,7 @@ description: >-
 
 # matrixOS Rootless Seeding
 
-Use this workflow to build matrixOS seed chroots without root privileges via multi-UID user namespaces, delegated systemd user cgroups v2, pristine `/sys`, synthetic `/dev`, and btrfs/XFS reflinks.
+Use this workflow to build matrixOS seed chroots directly on a Linux host without root privileges via multi-UID user namespaces, delegated systemd user cgroups v2, pristine `/sys`, synthetic `/dev`, and btrfs/XFS reflinks. For portable containerized builds (the recommended primary workflow), use the [matrixos-docker-build](../matrixos-docker-build/SKILL.md) skill instead.
 
 Design reference: [docs/designs/rootless-seeding.md](../../../docs/designs/rootless-seeding.md).
 
@@ -27,7 +27,8 @@ Run the read-only host check as the regular user (never run with `sudo`):
   sudo ./dev/install.sh
   ```
   Wait for confirmation before proceeding.
-- Note any warnings about `cpuset` delegation (normal until re-login after `dev/install.sh`; `cpu.max` throttling works immediately) or Ubuntu AppArmor userns restrictions.
+- Note any warnings about `cpuset` delegation (normal until re-login after `dev/install.sh`; `cpu.max` throttling works immediately), CPU virtualization (`vmx`/`svm`) / `/dev/kvm`, or Ubuntu AppArmor userns restrictions.
+- `dev/install.sh --check` hard-fails if `out/` (or the repo root) is not on a reflink-capable filesystem (**btrfs**, **XFS** with `reflink=1`, or **bcachefs**).
 
 ## Step 2: Gather Seeding Options Interactively
 

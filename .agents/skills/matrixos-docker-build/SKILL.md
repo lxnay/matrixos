@@ -105,7 +105,7 @@ Verify checksums under `${MATRIXOS_DATA_DIR}/out/images/` and check the newest V
 - **Entrypoint fails with `does not support reflinks`:** `MATRIXOS_DATA_DIR` is not on btrfs, XFS (`reflink=1`), or bcachefs. Move it onto a reflink-capable filesystem.
 - **No `/dev/kvm` or nested virt error:** Enable `kvm_amd.nested=1` (AMD Ryzen) or `kvm_intel.nested=1` (Intel) with `host-passthrough` / `-cpu host` on the L0 hypervisor, or comment out `devices:` in `dev/docker/compose.yml` and set `MATRIXOS_IMAGER_TESTS=false`.
 - **Entrypoint fails with `has uncommitted changes`:** Commit/stash changes inside `${MATRIXOS_DATA_DIR}/repo` or set `MATRIXOS_GIT_SYNC=false`.
-- **Cgroup v2 soft limits fallback:** Inside `debian:trixie-slim`, there is no systemd user manager; parallel seeders currently fall back to `SEEDER_MAX_PROCS` / `SEEDER_MAX_MEM_GIB` soft limits if `vector/lib/cgroups` cannot invoke `systemd-run --user --scope`.
+- **Cgroup v2 soft limits fallback:** `entrypoint.sh` delegates `/sys/fs/cgroup/builder.slice` (placing the container process in `builder.slice/session.scope`), which `vector/lib/cgroups` uses directly via `tryDirectDelegatedParentCgroup` without systemd. Parallel seeders only fall back to `SEEDER_MAX_PROCS` / `SEEDER_MAX_MEM_GIB` soft limits if `/sys/fs/cgroup` is read-only or lacks the `memory` controller.
 - **Permission denied deleting subuid-owned trees on the host:** Use `./vector/vector dev janitor` inside the container, or on the host:
   ```bash
   unshare --user --map-auto --map-root-user --setgroups=allow -- rm -rf -- <path>
