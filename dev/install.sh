@@ -19,6 +19,10 @@ SYSTEMD_DELEGATE_FILE="${SYSTEMD_DELEGATE_FILE:-/etc/systemd/system/user@.servic
 PROC_SYS_DIR="${PROC_SYS_DIR:-/proc/sys}"
 SYSTEMD_RUN_MARKER="${SYSTEMD_RUN_MARKER:-/run/systemd/system}"
 CGROUP_ROOT="${CGROUP_ROOT:-/sys/fs/cgroup}"
+CPUINFO_FILE="${CPUINFO_FILE:-/proc/cpuinfo}"
+KVM_DEVICE="${KVM_DEVICE:-/dev/kvm}"
+TARGET_ARCH="${TARGET_ARCH:-$(uname -m)}"
+REFLINK_PROBE_DIR="${REFLINK_PROBE_DIR:-}"
 MIN_SUBID_COUNT=65536
 MIN_USER_NAMESPACES=1024
 RECOMMENDED_USER_NAMESPACES=28633
@@ -519,6 +523,102 @@ _is_dir_writable_by_user() {
     return 1
 }
 
+_is_path_rw_by_user() {
+    local path="${1}"
+    local target_user="${2}"
+    local target_uid="${3}"
+    if [ "$(id -u)" = "${target_uid}" ]; then
+        [ -r "${path}" ] && [ -w "${path}" ]
+        return $?
+    fi
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "${target_user}" -- sh -c 'test -r "$1" && test -w "$1"' _ "${path}" 2>/dev/null
+        return $?
+    fi
+    if command -v su >/dev/null 2>&1; then
+        su -s /bin/sh "${target_user}" -c 'test -r "$1" && test -w "$1"' _ "${path}" 2>/dev/null
+        return $?
+    fi
+    return 1
+}
+
+_check_reflink_support() {
+    local probe_dir="${REFLINK_PROBE_DIR}"
+    if [ -z "${probe_dir}" ]; then
+        if [ -d "${MATRIXOS_DEV_DIR}/out" ]; then
+            probe_dir="${MATRIXOS_DEV_DIR}/out"
+        else
+            probe_dir="${MATRIXOS_DEV_DIR}"
+        fi
+    fi
+
+    if [ -z "${probe_dir}" ] || [ "${probe_dir}" = "/" ] || [ ! -d "${probe_dir}" ]; then
+        echo "ERROR: invalid reflink probe directory '${probe_dir}'." >&2
+        return 1
+    fi
+
+    local probe_tmp=""
+    if ! probe_tmp=$(mktemp -d "${probe_dir}/.matrixos-reflink-check.XXXXXX"); then
+        echo "ERROR: failed to create temporary reflink probe directory under '${probe_dir}'." >&2
+        return 1
+    fi
+
+    local rc=0
+    if ! dd if=/dev/urandom of="${probe_tmp}/src" bs=4096 count=1 status=none; then
+        rm -rf -- "${probe_tmp}"
+        echo "ERROR: failed to write reflink probe file under '${probe_dir}'." >&2
+        return 1
+    fi
+    cp --reflink=always -- "${probe_tmp}/src" "${probe_tmp}/dst" 2>/dev/null || rc=$?
+    rm -rf -- "${probe_tmp}"
+
+    if [ "${rc}" -ne 0 ]; then
+        local fs_type="unknown"
+        fs_type=$(stat -f -c '%T' -- "${probe_dir}" 2>/dev/null || echo "unknown")
+        echo "ERROR: filesystem '${fs_type}' at '${probe_dir}' does not support reflinks (cp --reflink=always failed)." >&2
+        echo "ERROR: matrixOS rootless builds require a reflink-capable filesystem such as btrfs, XFS (formatted with reflink=1), or bcachefs." >&2
+        echo "ERROR: move your workspace or configure matrixOS.ArtifactsRoot (and Ostree.RepoDir) onto a reflink-capable filesystem." >&2
+        return 1
+    fi
+    return 0
+}
+
+_check_virtualization() {
+    local target_user="${1}"
+    local target_uid="${2}"
+    local check_only="${3}"
+
+    if [ "${TARGET_ARCH}" != "x86_64" ] && [ "${TARGET_ARCH}" != "amd64" ]; then
+        return 0
+    fi
+
+    if [ ! -r "${CPUINFO_FILE}" ] || ! grep -qE '\b(vmx|svm)\b' "${CPUINFO_FILE}"; then
+        echo "WARNING: CPU hardware virtualization (vmx/svm) is not exposed in ${CPUINFO_FILE}." >&2
+        echo "WARNING: VM smoke tests (vector dev vm / Imager.ImageTests=true) will fail without KVM." >&2
+        echo "WARNING: On a VM host (nested virt), enable kvm_amd.nested=1 (AMD Ryzen) or kvm_intel.nested=1 (Intel) and use host-passthrough/-cpu host on the L0 hypervisor." >&2
+        echo "WARNING: Seeder, Releaser, and Imager builds still work with Imager.ImageTests=false." >&2
+        return 0
+    fi
+
+    if [ ! -e "${KVM_DEVICE}" ]; then
+        echo "WARNING: ${KVM_DEVICE} is missing despite CPU virtualization flags." >&2
+        echo "WARNING: load kvm_amd/kvm_intel on the host (and pass --device /dev/kvm in Docker) to enable VM smoke tests." >&2
+        return 0
+    fi
+
+    if ! _is_path_rw_by_user "${KVM_DEVICE}" "${target_user}" "${target_uid}"; then
+        if [ "${check_only}" != "1" ] && command -v getent >/dev/null 2>&1 && getent group kvm >/dev/null 2>&1 && command -v usermod >/dev/null 2>&1; then
+            if usermod -aG kvm -- "${target_user}"; then
+                echo "Added '${target_user}' to group 'kvm' for ${KVM_DEVICE} access (re-login to take effect)."
+                return 0
+            fi
+        fi
+        echo "WARNING: user '${target_user}' lacks read/write access to ${KVM_DEVICE}." >&2
+        echo "WARNING: run 'sudo ${0} --user ${target_user}' (or 'sudo usermod -aG kvm ${target_user}' and re-login) for VM smoke tests." >&2
+    fi
+    return 0
+}
+
 _validate_workspace_root() {
     if [ -z "${MATRIXOS_DEV_DIR}" ] || [ "${MATRIXOS_DEV_DIR}" = "/" ]; then
         echo "ERROR: refusing to operate on invalid MATRIXOS_DEV_DIR='${MATRIXOS_DEV_DIR}'." >&2
@@ -680,6 +780,10 @@ main() {
     if ! _check_or_configure_workspace_dirs "${target_user}" "${target_group}" "${target_uid}" "${check_only}"; then
         ok=1
     fi
+    if ! _check_reflink_support; then
+        ok=1
+    fi
+    _check_virtualization "${target_user}" "${target_uid}" "${check_only}"
 
     if [ "${ok}" -ne 0 ]; then
         if [ "${check_only}" = "1" ]; then

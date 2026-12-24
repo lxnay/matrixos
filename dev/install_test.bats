@@ -15,7 +15,17 @@ setup() {
     export PROC_SYS_DIR="${TEST_TMPDIR}/proc_sys"
     export SYSTEMD_RUN_MARKER="${TEST_TMPDIR}/run_systemd"
     export CGROUP_ROOT="${TEST_TMPDIR}/cgroup"
+    export CPUINFO_FILE="${TEST_TMPDIR}/cpuinfo"
+    export KVM_DEVICE="${TEST_TMPDIR}/kvm"
+    export TARGET_ARCH="x86_64"
+    export REFLINK_PROBE_DIR="${MATRIXOS_DEV_DIR}"
+    export REAL_CP
+    REAL_CP="$(command -v cp)"
+    export STUB_REFLINK_RC="0"
     mkdir -p "${PROC_SYS_DIR}/kernel" "${PROC_SYS_DIR}/user" "${SYSTEMD_RUN_MARKER}" "${CGROUP_ROOT}"
+    printf 'flags\t: fpu svm\n' > "${CPUINFO_FILE}"
+    touch "${KVM_DEVICE}"
+    chmod 0666 "${KVM_DEVICE}"
 
     touch "${SUBUID_FILE}" "${SUBGID_FILE}"
 
@@ -26,6 +36,17 @@ setup() {
     STUB_BIN="${TEST_TMPDIR}/bin"
     mkdir -p "${STUB_BIN}"
     export PATH="${STUB_BIN}:${PATH}"
+
+    cat > "${STUB_BIN}/cp" << 'EOF'
+#!/bin/bash
+for arg in "${@}"; do
+    if [ "${arg}" = "--reflink=always" ]; then
+        exit "${STUB_REFLINK_RC:-0}"
+    fi
+done
+exec "${REAL_CP}" "${@}"
+EOF
+    chmod 0755 "${STUB_BIN}/cp"
 
     for cmd in unshare newuidmap newgidmap; do
         cat > "${STUB_BIN}/${cmd}" << 'EOF'
@@ -260,4 +281,58 @@ EOF
     run main --check --user "${cur_user}"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK: rootless build prerequisites satisfied"* ]]
+}
+
+@test "install: _check_reflink_support passes and cleans up temp dir" {
+    STUB_REFLINK_RC=0 run _check_reflink_support
+    [ "$status" -eq 0 ]
+    local leftover=""
+    leftover=$(find "${MATRIXOS_DEV_DIR}" -maxdepth 1 -name '.matrixos-reflink-check.*')
+    [ -z "${leftover}" ]
+}
+
+@test "install: _check_reflink_support fails with actionable message and cleans up" {
+    STUB_REFLINK_RC=1 run _check_reflink_support
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not support reflinks"* ]]
+    [[ "$output" == *"btrfs"* ]]
+    [[ "$output" == *"XFS"* ]]
+    [[ "$output" == *"bcachefs"* ]]
+    local leftover=""
+    leftover=$(find "${MATRIXOS_DEV_DIR}" -maxdepth 1 -name '.matrixos-reflink-check.*')
+    [ -z "${leftover}" ]
+}
+
+@test "install: main --check fails when reflink support is missing" {
+    local cur_user
+    cur_user=$(id -un)
+    echo "${cur_user}:100000:65536" > "${SUBUID_FILE}"
+    echo "${cur_user}:100000:65536" > "${SUBGID_FILE}"
+    _has_file_privilege() { return 0; }
+
+    STUB_REFLINK_RC=1 run main --check --user "${cur_user}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not support reflinks"* ]]
+}
+
+@test "install: _check_virtualization warns with nested-virt hint when vmx/svm absent" {
+    printf 'flags\t: fpu sse4_2\n' > "${CPUINFO_FILE}"
+    run _check_virtualization "$(id -un)" "$(id -u)" "1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"vmx/svm"* ]]
+    [[ "$output" == *"kvm_amd.nested=1"* ]]
+    [[ "$output" == *"Imager.ImageTests=false"* ]]
+}
+
+@test "install: _check_virtualization warns when /dev/kvm is missing" {
+    rm -f "${KVM_DEVICE}"
+    run _check_virtualization "$(id -un)" "$(id -u)" "1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"${KVM_DEVICE} is missing"* ]]
+}
+
+@test "install: _check_virtualization is quiet when svm and /dev/kvm are usable" {
+    run _check_virtualization "$(id -un)" "$(id -u)" "1"
+    [ "$status" -eq 0 ]
+    [ -z "${output}" ]
 }
