@@ -313,8 +313,21 @@ For a portable **Debian Trixie slim** build container (with `cgroup: private`, t
 ```shell
 cd dev/docker
 cp .env.example .env
-# Edit .env with your host btrfs/XFS data dir and private keys path.
+# Edit .env: set MATRIXOS_DATA_DIR (btrfs, XFS reflink=1, or bcachefs),
+# MATRIXOS_PRIVATE_DIR, BUILD_UID/BUILD_GID, and MATRIXOS_GIT_BRANCH.
+
 docker compose build
+
+# Verify environment inside the container first:
+docker compose run --rm matrixos-builder ./dev/install.sh --check
+docker compose run --rm matrixos-builder ./vector/vector dev check
+
+# Run individual stages via dev/build.sh:
+docker compose run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+docker compose run --rm matrixos-builder ./dev/build.sh releases --only-seeders=00-bedrock,10-server
+docker compose run --rm matrixos-builder ./dev/build.sh image --ref matrixos/amd64/dev/server --local-ostree
+
+# Or run the full default pipeline (./dev/build.sh all):
 docker compose up
 ```
 

@@ -24,14 +24,29 @@ This directory provides a minimal **Debian Trixie slim** container image and Doc
 ```bash
 cd dev/docker
 cp .env.example .env
-# Edit .env: set MATRIXOS_DATA_DIR, MATRIXOS_PRIVATE_DIR, BUILD_UID, BUILD_GID, branch, etc.
+# Edit .env:
+#   MATRIXOS_DATA_DIR=/path/on/btrfs-or-xfs/matrixos-data
+#   MATRIXOS_PRIVATE_DIR=/path/to/matrixos-private
+#   BUILD_UID=$(id -u)
+#   BUILD_GID=$(id -g)
+#   MATRIXOS_GIT_BRANCH=userspace   # or main once merged
 
 docker compose build
-docker compose run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server
-docker compose run --rm matrixos-builder ./dev/build.sh releases
-docker compose run --rm matrixos-builder ./dev/build.sh images --local-ostree
+
+# Verify environment inside the container first:
+docker compose run --rm matrixos-builder ./dev/install.sh --check
+docker compose run --rm matrixos-builder ./vector/vector dev check
+
+# Run individual stages via dev/build.sh:
+docker compose run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+docker compose run --rm matrixos-builder ./dev/build.sh releases --only-seeders=00-bedrock,10-server
+docker compose run --rm matrixos-builder ./dev/build.sh image --ref matrixos/amd64/dev/server --local-ostree
+
+# Or run the full default pipeline (./dev/build.sh all):
 docker compose up
 ```
+
+Note: `entrypoint.sh` drops privileges permanently to unprivileged `BUILD_USER` (`setpriv --inh-caps=-all`) before `exec`ing `./dev/build.sh`, so `./dev/install.sh --check` runs automatically inside the container.
 
 All outputs live on the host under `MATRIXOS_DATA_DIR`:
 - `repo/` — Git checkout of `matrixos.git` (with auto-generated gitignored `conf/matrixos.conf.d/99-docker.conf`)
