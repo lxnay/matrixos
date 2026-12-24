@@ -62,31 +62,31 @@ teardown() {
     rm -rf "${TEST_TMPDIR}"
 }
 
-@test "install: _has_valid_subid_range matches username with >= 65536" {
+@test "install: _subid_entry_status matches username with >= 65536" {
     echo "alice:100000:65536" > "${SUBUID_FILE}"
-    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    run _subid_entry_status "${SUBUID_FILE}" "alice" "1000" 65536
     [ "$status" -eq 0 ]
 }
 
-@test "install: _has_valid_subid_range matches numeric uid" {
+@test "install: _subid_entry_status matches numeric uid" {
     echo "1000:100000:65536" > "${SUBUID_FILE}"
-    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    run _subid_entry_status "${SUBUID_FILE}" "alice" "1000" 65536
     [ "$status" -eq 0 ]
 }
 
-@test "install: _has_valid_subid_range rejects short range" {
+@test "install: _subid_entry_status rejects short range" {
     echo "alice:100000:1000" > "${SUBUID_FILE}"
-    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    run _subid_entry_status "${SUBUID_FILE}" "alice" "1000" 65536
     [ "$status" -ne 0 ]
 }
 
-@test "install: _has_valid_subid_range ignores comments and blank lines" {
+@test "install: _subid_entry_status ignores comments and blank lines" {
     cat > "${SUBUID_FILE}" << 'EOF'
 # alice:100000:65536
 
 bob:200000:65536
 EOF
-    run _has_valid_subid_range "${SUBUID_FILE}" "alice" "1000" 65536
+    run _subid_entry_status "${SUBUID_FILE}" "alice" "1000" 65536
     [ "$status" -ne 0 ]
 }
 

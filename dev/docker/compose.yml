@@ -3,17 +3,9 @@ services:
     build:
       context: ../..
       dockerfile: dev/docker/Dockerfile
-      args:
-        BUILD_USER: ${BUILD_USER:-builder}
     image: matrixos-builder:trixie
-    # Never run privileged: user-namespace isolation stays intact inside the container.
     privileged: false
-    # Give the container its own private cgroup v2 namespace for delegated worker pools.
     cgroup: private
-    # Drop all capabilities and grant only the minimum needed for container entrypoint
-    # init (chown runtime dirs, align kvm group, remount the container's own private
-    # /sys/fs/cgroup rw, delegate builder.slice) and kernel newuidmap support in CapBnd.
-    # setpriv drops effective/permitted/inheritable capabilities to 0 before running builder.
     cap_drop:
       - ALL
     cap_add:
@@ -23,19 +15,12 @@ services:
       - DAC_OVERRIDE
       - SYS_ADMIN
     security_opt:
-      - seccomp:./seccomp.json
+      - seccomp:unconfined
       - apparmor:unconfined
       - systempaths=unconfined
-    # Comment out `devices` on hosts without KVM (e.g. L1 VMs without nested virt)
-    # and set Imager.ImageTests=false in conf/matrixos.conf (or conf/matrixos.conf.d/).
+    # Remove on hosts without KVM and set Imager.ImageTests=false in conf/matrixos.conf.
     devices:
       - /dev/kvm:/dev/kvm
     volumes:
-      # Single mount of the repository root (must live on btrfs, XFS reflink=1, or bcachefs).
-      # All build settings and paths come directly from conf/matrixos.conf (and *.conf.d/).
-      # Do NOT bind-mount host /sys/fs/cgroup here — that shadows `cgroup: private`.
       - ../..:/matrixos
-    environment:
-      MATRIXOS_BUILD_USER: ${BUILD_USER:-builder}
-      MATRIXOS_GIT_PULL: ${MATRIXOS_GIT_PULL:-false}
     command: ["./dev/build.sh", "all"]
