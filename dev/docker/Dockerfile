@@ -1,19 +1,16 @@
 # syntax=docker/dockerfile:1
-# Rootless matrixOS build container (Debian Trixie slim + Go 1.27 toolchain).
+# Rootless matrixOS build container (Debian Trixie slim + Go 1.27 via trixie-backports).
 # Build context: repository root (see dev/docker/compose.yml).
-
-ARG GO_IMAGE=golang:1.27-trixie
-FROM ${GO_IMAGE} AS go-toolchain
 
 FROM debian:trixie-slim
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG BUILD_USER=builder
 
-COPY --from=go-toolchain /usr/local/go /usr/local/go
-ENV PATH="/usr/local/go/bin:${PATH}"
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' \
+        > /etc/apt/sources.list.d/trixie-backports.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
         coreutils \
@@ -48,6 +45,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ostree \
         qemu-utils \
         qemu-system-x86 \
+    && apt-get install -y --no-install-recommends -t trixie-backports \
+        golang-go \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \

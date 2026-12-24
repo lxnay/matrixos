@@ -15,6 +15,7 @@ setup() {
     export PROC_SYS_DIR="${TEST_TMPDIR}/proc_sys"
     export SYSTEMD_RUN_MARKER="${TEST_TMPDIR}/run_systemd"
     export CGROUP_ROOT="${TEST_TMPDIR}/cgroup"
+    export SELF_CGROUP_FILE="${TEST_TMPDIR}/self_cgroup"
     export CPUINFO_FILE="${TEST_TMPDIR}/cpuinfo"
     export KVM_DEVICE="${TEST_TMPDIR}/kvm"
     export TARGET_ARCH="x86_64"
@@ -335,4 +336,38 @@ EOF
     run _check_virtualization "$(id -un)" "$(id -u)" "1"
     [ "$status" -eq 0 ]
     [ -z "${output}" ]
+}
+
+@test "install: _check_or_configure_systemd_delegation accepts direct delegated cgroup v2 without systemd" {
+    rm -rf "${SYSTEMD_RUN_MARKER}"
+    mkdir -p "${CGROUP_ROOT}/builder.slice/session.scope"
+    : > "${CGROUP_ROOT}/builder.slice/cgroup.procs"
+    printf 'cpuset cpu io memory pids\n' > "${CGROUP_ROOT}/builder.slice/cgroup.controllers"
+    printf '0::/builder.slice/session.scope\n' > "${SELF_CGROUP_FILE}"
+
+    run _check_or_configure_systemd_delegation "builder" "$(id -u)" "1"
+    [ "$status" -eq 0 ]
+    [ -z "${output}" ]
+}
+
+@test "install: _check_or_configure_systemd_delegation warns only on missing cpuset in direct cgroup v2" {
+    rm -rf "${SYSTEMD_RUN_MARKER}"
+    mkdir -p "${CGROUP_ROOT}/builder.slice/session.scope"
+    : > "${CGROUP_ROOT}/builder.slice/cgroup.procs"
+    printf 'cpu io memory pids\n' > "${CGROUP_ROOT}/builder.slice/cgroup.controllers"
+    printf '0::/builder.slice/session.scope\n' > "${SELF_CGROUP_FILE}"
+
+    run _check_or_configure_systemd_delegation "builder" "$(id -u)" "1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"cpuset controller not delegated"* ]]
+    [[ "$output" != *"systemd not detected"* ]]
+}
+
+@test "install: _check_or_configure_systemd_delegation warns when neither direct delegation nor systemd exists" {
+    rm -rf "${SYSTEMD_RUN_MARKER}"
+    printf '0::/\n' > "${SELF_CGROUP_FILE}"
+
+    run _check_or_configure_systemd_delegation "builder" "$(id -u)" "1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"systemd not detected"* ]]
 }

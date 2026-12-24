@@ -118,15 +118,33 @@ teardown() {
     [[ "$output" == *"refusing to chown symlink"* ]]
 }
 
-@test "docker entrypoint: _resolve_builder_ids auto-detects workspace uid/gid" {
+@test "docker entrypoint: _resolve_builder_ids auto-detects workspace marker uid/gid" {
     local want_uid want_gid
-    want_uid=$(stat -c '%u' -- "${MATRIXOS_WORKSPACE}")
-    want_gid=$(stat -c '%g' -- "${MATRIXOS_WORKSPACE}")
+    want_uid=$(stat -c '%u' -- "${MATRIXOS_WORKSPACE}/.matrixos")
+    want_gid=$(stat -c '%g' -- "${MATRIXOS_WORKSPACE}/.matrixos")
     BUILD_UID=""
     BUILD_GID=""
     _resolve_builder_ids
     [ "${BUILD_UID}" = "${want_uid}" ]
     [ "${BUILD_GID}" = "${want_gid}" ]
+}
+
+@test "docker entrypoint: _resolve_builder_ids prefers .matrixos over workspace dir" {
+    mkdir -p "${MATRIXOS_WORKSPACE}/.git"
+    touch "${MATRIXOS_WORKSPACE}/.git/HEAD"
+    BUILD_UID=""
+    BUILD_GID=""
+    stat() {
+        case "${*: -1}" in
+            */.matrixos)
+                if [ "${2}" = "%u" ]; then echo "2222"; else echo "3333"; fi ;;
+            *)
+                if [ "${2}" = "%u" ]; then echo "9999"; else echo "8888"; fi ;;
+        esac
+    }
+    _resolve_builder_ids
+    [ "${BUILD_UID}" = "2222" ]
+    [ "${BUILD_GID}" = "3333" ]
 }
 
 @test "docker entrypoint: _resolve_builder_ids honors explicit overrides" {

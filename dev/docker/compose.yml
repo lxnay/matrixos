@@ -4,7 +4,6 @@ services:
       context: ../..
       dockerfile: dev/docker/Dockerfile
       args:
-        GO_IMAGE: ${GO_IMAGE:-golang:1.27-trixie}
         BUILD_USER: ${BUILD_USER:-builder}
     image: matrixos-builder:trixie
     # Never run privileged: user-namespace isolation stays intact inside the container.

@@ -248,3 +248,17 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
 }
+
+# --- _ensure_sbin_in_path ---
+
+@test "_ensure_sbin_in_path appends /usr/sbin and /sbin when missing" {
+    PATH="/usr/local/bin:/usr/bin:/bin"
+    _ensure_sbin_in_path
+    [ "${PATH}" = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" ]
+}
+
+@test "_ensure_sbin_in_path does not duplicate /usr/sbin or /sbin" {
+    PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    _ensure_sbin_in_path
+    [ "${PATH}" = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ]
+}

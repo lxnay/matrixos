@@ -12,6 +12,20 @@ fi
 
 set -eu
 
+_ensure_sbin_in_path() {
+    local dir=""
+    for dir in /usr/sbin /sbin; do
+        case ":${PATH:-}:" in
+            *":${dir}:"*) ;;
+            *) PATH="${PATH:+${PATH}:}${dir}" ;;
+        esac
+    done
+    export PATH
+}
+# Debian/Ubuntu's /etc/profile drops /usr/sbin and /sbin for non-root users,
+# hiding chroot, sgdisk, sfdisk, mkfs.*, and cryptsetup.
+_ensure_sbin_in_path
+
 if [ -z "${MATRIXOS_DEV_DIR:-}" ]; then
     MATRIXOS_DEV_DIR="$(realpath "$(dirname "${0}")/../")"
 fi

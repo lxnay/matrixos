@@ -19,6 +19,7 @@ SYSTEMD_DELEGATE_FILE="${SYSTEMD_DELEGATE_FILE:-/etc/systemd/system/user@.servic
 PROC_SYS_DIR="${PROC_SYS_DIR:-/proc/sys}"
 SYSTEMD_RUN_MARKER="${SYSTEMD_RUN_MARKER:-/run/systemd/system}"
 CGROUP_ROOT="${CGROUP_ROOT:-/sys/fs/cgroup}"
+SELF_CGROUP_FILE="${SELF_CGROUP_FILE:-/proc/self/cgroup}"
 CPUINFO_FILE="${CPUINFO_FILE:-/proc/cpuinfo}"
 KVM_DEVICE="${KVM_DEVICE:-/dev/kvm}"
 TARGET_ARCH="${TARGET_ARCH:-$(uname -m)}"
@@ -445,10 +446,47 @@ _check_or_configure_sysctls() {
     return "${ok}"
 }
 
+_check_direct_cgroup_delegation() {
+    if [ ! -r "${SELF_CGROUP_FILE}" ]; then
+        return 1
+    fi
+    local rel=""
+    rel=$(awk -F:: '/^0::/ { sub(/^0::/, ""); print; exit }' "${SELF_CGROUP_FILE}")
+    if [ -z "${rel}" ] || [ "${rel}" = "/" ]; then
+        return 1
+    fi
+    local clean_root="${CGROUP_ROOT%/}"
+    local caller_dir="${clean_root}${rel}"
+    local delegated_base=""
+    delegated_base=$(dirname -- "${caller_dir}")
+    if [ -z "${delegated_base}" ] || [ "${delegated_base}" = "/" ] || [ "${delegated_base}" = "${clean_root}" ]; then
+        return 1
+    fi
+    case "${delegated_base}" in
+        "${clean_root}/"*) ;;
+        *) return 1 ;;
+    esac
+    if [ ! -w "${delegated_base}/cgroup.procs" ] || [ ! -r "${delegated_base}/cgroup.controllers" ]; then
+        return 1
+    fi
+    local ctrls=""
+    ctrls=$(cat "${delegated_base}/cgroup.controllers")
+    if [[ " ${ctrls} " != *" memory "* ]]; then
+        echo "WARNING: memory controller not delegated to ${delegated_base} (soft limits fallback will apply)." >&2
+    elif [[ " ${ctrls} " != *" cpuset "* ]]; then
+        echo "WARNING: cpuset controller not delegated to ${delegated_base} (cpu.max throttling will be used)." >&2
+    fi
+    return 0
+}
+
 _check_or_configure_systemd_delegation() {
     local target_user="${1}"
     local target_uid="${2}"
     local check_only="${3}"
+
+    if [ "${check_only}" = "1" ] && _check_direct_cgroup_delegation; then
+        return 0
+    fi
 
     if [ ! -d "${SYSTEMD_RUN_MARKER}" ]; then
         if [ "${check_only}" = "1" ]; then

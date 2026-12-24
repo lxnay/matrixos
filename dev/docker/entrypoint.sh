@@ -21,23 +21,35 @@ _resolve_builder_ids() {
     fallback_uid=$(id -u -- "${BUILD_USER}" 2>/dev/null || echo "1000")
     fallback_gid=$(id -g -- "${BUILD_USER}" 2>/dev/null || echo "1000")
 
-    if [ -z "${BUILD_UID}" ] && [ -e "${WORKSPACE}" ]; then
+    # Prefer .matrixos or .git/HEAD over the top-level directory itself so a
+    # stale group ID on the repo root directory does not mask the real user group
+    # (e.g. host user 1000:100 matching out/seeder/binpkgs and chroots).
+    local probe_path="${WORKSPACE}"
+    local cand=""
+    for cand in "${WORKSPACE}/.matrixos" "${WORKSPACE}/.git/HEAD" "${WORKSPACE}"; do
+        if [ -e "${cand}" ]; then
+            probe_path="${cand}"
+            break
+        fi
+    done
+
+    if [ -z "${BUILD_UID}" ] && [ -e "${probe_path}" ]; then
         local ws_uid=""
-        ws_uid=$(stat -c '%u' -- "${WORKSPACE}" 2>/dev/null || true)
+        ws_uid=$(stat -c '%u' -- "${probe_path}" 2>/dev/null || true)
         if [[ "${ws_uid}" =~ ^[0-9]+$ ]] && [ "${ws_uid}" -gt 0 ]; then
             BUILD_UID="${ws_uid}"
         else
-            echo "NOTE: ${WORKSPACE} is owned by uid ${ws_uid:-unknown}; defaulting ${BUILD_USER} uid to ${fallback_uid}."
+            echo "NOTE: ${probe_path} is owned by uid ${ws_uid:-unknown}; defaulting ${BUILD_USER} uid to ${fallback_uid}."
             BUILD_UID="${fallback_uid}"
         fi
     fi
-    if [ -z "${BUILD_GID}" ] && [ -e "${WORKSPACE}" ]; then
+    if [ -z "${BUILD_GID}" ] && [ -e "${probe_path}" ]; then
         local ws_gid=""
-        ws_gid=$(stat -c '%g' -- "${WORKSPACE}" 2>/dev/null || true)
+        ws_gid=$(stat -c '%g' -- "${probe_path}" 2>/dev/null || true)
         if [[ "${ws_gid}" =~ ^[0-9]+$ ]] && [ "${ws_gid}" -gt 0 ]; then
             BUILD_GID="${ws_gid}"
         else
-            echo "NOTE: ${WORKSPACE} is owned by gid ${ws_gid:-unknown}; defaulting ${BUILD_USER} gid to ${fallback_gid}."
+            echo "NOTE: ${probe_path} is owned by gid ${ws_gid:-unknown}; defaulting ${BUILD_USER} gid to ${fallback_gid}."
             BUILD_GID="${fallback_gid}"
         fi
     fi
