@@ -40,6 +40,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
   - **Cgroup v2 worker pools**: `cgroups.WorkerPool` enforces memory + CPU (`cpuset` or `cpu.max`) isolation for parallel seeders via `clone3(CLONE_INTO_CGROUP)` (`AcquireSysProcAttr`). Parent cgroup directories must be unique per pool instance within a process, and `Close()` must synchronize cleanly against concurrent `BoostWorker`/`UnboostWorker`/`AcquireSysProcAttr`.
 
 ### Safety, Testing & Dependency Injection Conventions
+- **Lean, contained design — no overengineering**: Keep code, scripts, configs, and architecture minimal, direct, and easy to read. Do not introduce speculative knobs/env vars, redundant config or abstraction layers, duplicated checks across scripts, or brittle custom policy/allowlist files where standard OS or distro mechanisms suffice.
 - **Small, focused functions**: Keep functions short, single-purpose, and easy to scan (target ~15–40 lines). Break multi-step logic into small helpers and share common setup/lookup tables instead of writing long, monolithic functions or duplicating boilerplate.
 - **Rootfs safety**: Always guard destructive operations (`rm -rf`, mounts, chroot staging) with `filesystems.CheckDirIsRoot` or path validation so an empty/misconfigured path can never target `/`.
 - **Command execution**: Inject `runner.Func` / `runner.ChrootRunFunc` (defaulting to `runner.Run` / `runner.ChrootRun`) instead of hardcoding `exec.Command` directly in library packages, so unit tests can mock subprocesses without root or external binaries.
@@ -62,10 +63,10 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 
 Do not treat the user as a second-pass reviewer for correctness, deadlocks, or missing edge cases. Perform a full adversarial self-audit of your own diff **before** reporting completion.
 
-Every code change / commit **must** be verified using an **antagonistic, security-aware, debloat, and soundness review** cycle:
-1. Review the diff and all new files adversarially for security flaws, privilege/path/shell hazards, concurrency/lifecycle bugs, unnecessary bloat/duplication, and soundness gaps.
+Every code change / commit **must** be verified using an **antagonistic, security-aware, anti-overengineering, debloat, and soundness review** cycle:
+1. Review the diff and all new files adversarially for security flaws, privilege/path/shell hazards, concurrency/lifecycle bugs, overengineering (speculative knobs, extra indirection/config layers, duplicated checks, brittle custom allowlists, unnecessary code or abstraction), unnecessary bloat/duplication, and soundness gaps.
 2. Classify findings by severity (`P0`, `P1`, `P2`, ...).
-3. Fix all flagged `P0` and `P1` issues, re-run verification checks, and repeat the review cycle until **zero `P0` and `P1` issues remain**.
+3. Fix all flagged `P0` and `P1` issues (including cutting overengineering and unnecessary bloat flagged as `P1`), re-run verification checks, and repeat the review cycle until **zero `P0` and `P1` issues remain**.
 
 If an audit or task identifies multiple issues in scope, fix all of them (or explicitly confirm scope before stopping) rather than silently omitting harder fixes.
 
@@ -94,6 +95,9 @@ Before declaring any change done or committing it, review your own diff line by 
    - Check that no newly added or modified function grew unnecessarily long or monolithic; decompose multi-phase blocks into small, single-purpose helpers.
    - Run `gofmt -l vector/` (must be empty on all modified files; keep formatting clean).
    - Run `go vet ./vector/...` (must report zero warnings, including `copylocks`).
+5. **Anti-overengineering & leanness check**:
+   - Delete speculative options, indirection variables, duplicated checks, and boilerplate that do not earn their keep.
+   - Verify every new file, helper, and config key is strictly required by the task.
 
 ## 8. Required Verification Commands & Known Test Caveats
 
