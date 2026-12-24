@@ -512,6 +512,99 @@ func TestCreateRootlessParentCgroup_UnavailableWhenNoSystemdRun(t *testing.T) {
 	}
 }
 
+func TestCreateRootlessParentCgroup_DirectDelegatedFastPath(t *testing.T) {
+	origRun := systemdRunBin
+	origSelf := selfCgroupFile
+	systemdRunBin = "nonexistent-systemd-run-binary-xyz"
+	defer func() {
+		systemdRunBin = origRun
+		selfCgroupFile = origSelf
+	}()
+
+	root := t.TempDir()
+	delegated := filepath.Join(root, "builder.slice")
+	caller := filepath.Join(delegated, "session.scope")
+	if err := os.MkdirAll(caller, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		filepath.Join(root, "cgroup.controllers"):          "cpu cpuset io memory pids\n",
+		filepath.Join(delegated, "cgroup.controllers"):     "cpu cpuset io memory pids\n",
+		filepath.Join(delegated, "cgroup.procs"):           "",
+		filepath.Join(delegated, "cgroup.subtree_control"): "",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	procFile := filepath.Join(t.TempDir(), "proc_cgroup")
+	if err := os.WriteFile(procFile, []byte("0::/builder.slice/session.scope\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	selfCgroupFile = procFile
+
+	parentDir, sh, err := createRootlessParentCgroup(root)
+	if err != nil {
+		t.Fatalf("expected direct delegated fast-path to succeed without systemd-run, got: %v", err)
+	}
+	if sh != nil {
+		t.Errorf("expected nil scopeHolder on direct delegated path, got %+v", sh)
+	}
+	if filepath.Dir(parentDir) != delegated {
+		t.Errorf("expected parentDir under %s, got %s", delegated, parentDir)
+	}
+	if _, err := os.Stat(parentDir); err != nil {
+		t.Errorf("expected parentDir %s to exist: %v", parentDir, err)
+	}
+}
+
+func TestTryDirectDelegatedParentCgroup_RejectsInvalidLayouts(t *testing.T) {
+	t.Run("DelegatedBaseIsRoot", func(t *testing.T) {
+		root := t.TempDir()
+		caller := filepath.Join(root, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller); ok {
+			t.Error("expected false when delegatedBase == root")
+		}
+	})
+
+	t.Run("MissingCgroupProcs", func(t *testing.T) {
+		root := t.TempDir()
+		delegated := filepath.Join(root, "builder.slice")
+		caller := filepath.Join(delegated, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.controllers"), []byte("memory\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller); ok {
+			t.Error("expected false when cgroup.procs is missing")
+		}
+	})
+
+	t.Run("MissingMemoryController", func(t *testing.T) {
+		root := t.TempDir()
+		delegated := filepath.Join(root, "builder.slice")
+		caller := filepath.Join(delegated, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.procs"), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.controllers"), []byte("cpu pids\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller); ok {
+			t.Error("expected false when memory controller is missing")
+		}
+	})
+}
+
 func TestScopeHolder_StopIsIdempotent(t *testing.T) {
 	var nilHolder *scopeHolder
 	nilHolder.stop()

@@ -367,15 +367,59 @@ func startScopeHolder(runPath, root, procFile string) (*scopeHolder, string, err
 	return sh, scopeDir, nil
 }
 
-// createRootlessParentCgroup spawns a transient delegated systemd user scope,
-// moves the holder shell into <scope>/init to satisfy the no-internal-processes
-// rule, and validates that clone3(CLONE_INTO_CGROUP) can migrate from the
-// caller's cgroup into child worker cgroups.
-func createRootlessParentCgroup(root string) (string, *scopeHolder, error) {
-	runPath, err := exec.LookPath(systemdRunBin)
+// hasCgroupController reports whether the space-separated controller list at
+// path contains want.
+func hasCgroupController(path, want string) bool {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %s not found: %v", ErrCgroupUnavailable, systemdRunBin, err)
+		return false
 	}
+	for field := range strings.FieldsSeq(string(data)) {
+		if field == want {
+			return true
+		}
+	}
+	return false
+}
+
+// tryDirectDelegatedParentCgroup supports container environments (such as
+// dev/docker/) where the entrypoint already delegated a cgroup v2 parent
+// (e.g. /sys/fs/cgroup/builder.slice) and placed the caller in a child leaf
+// scope (e.g. builder.slice/session.scope) without systemd-run.
+func tryDirectDelegatedParentCgroup(root, callerDir string) (string, bool) {
+	if !isStrictSubdir(root, callerDir) {
+		return "", false
+	}
+	delegatedBase := filepath.Dir(callerDir)
+	if !isStrictSubdir(root, delegatedBase) {
+		return "", false
+	}
+	if !isWritableFile(filepath.Join(delegatedBase, "cgroup.procs")) {
+		return "", false
+	}
+	if !hasCgroupController(filepath.Join(delegatedBase, "cgroup.controllers"), "memory") {
+		return "", false
+	}
+	enableRootControllers(filepath.Join(delegatedBase, "cgroup.subtree_control"))
+
+	parentDir := filepath.Join(delegatedBase, fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1)))
+	if err := os.Mkdir(parentDir, 0755); err != nil {
+		return "", false
+	}
+	// On real kernel cgroupfs, mkdir populates parentDir/cgroup.controllers.
+	// If present and missing "memory", clean up and fall back to systemd-run.
+	parentCtls := filepath.Join(parentDir, "cgroup.controllers")
+	if _, err := os.Stat(parentCtls); err == nil && !hasCgroupController(parentCtls, "memory") {
+		_ = removeCgroupDir(parentDir, false)
+		return "", false
+	}
+	return parentDir, true
+}
+
+// createRootlessParentCgroup first tries a directly delegated parent cgroup
+// (e.g. inside containers without systemd), then falls back to spawning a
+// transient delegated systemd user scope whose holder moves into <scope>/init.
+func createRootlessParentCgroup(root string) (string, *scopeHolder, error) {
 	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
 		return "", nil, fmt.Errorf("%w: cgroup.controllers missing: %v", ErrCgroupUnavailable, err)
 	}
@@ -384,6 +428,14 @@ func createRootlessParentCgroup(root string) (string, *scopeHolder, error) {
 		return "", nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
 	}
 	callerDir := filepath.Join(root, filepath.FromSlash(callerRel))
+	if parentDir, ok := tryDirectDelegatedParentCgroup(root, callerDir); ok {
+		return parentDir, nil, nil
+	}
+
+	runPath, err := exec.LookPath(systemdRunBin)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %s not found: %v", ErrCgroupUnavailable, systemdRunBin, err)
+	}
 
 	sh, scopeDir, err := startScopeHolder(runPath, root, selfCgroupFile)
 	if err != nil {

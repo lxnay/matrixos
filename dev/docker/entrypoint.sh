@@ -29,7 +29,7 @@ _setup_cgroup_delegation() {
         return 0
     fi
 
-    mkdir -p -- "${cg_root}/init.scope" "${cg_root}/builder.slice" || return 0
+    mkdir -p -- "${cg_root}/init.scope" "${cg_root}/builder.slice" "${cg_root}/builder.slice/session.scope" || return 0
     # Move current PID out of root cgroup before enabling subtree_control
     # (cgroup v2 internal-process constraint).
     if ! printf '%s\n' "$$" > "${cg_root}/init.scope/cgroup.procs" 2>/dev/null; then
@@ -46,11 +46,23 @@ _setup_cgroup_delegation() {
         fi
     done
 
+    # Enable controllers on builder.slice too so builder can create sibling
+    # vector-seeds-<pid>-<seq>/worker-<N> sub-cgroups directly while living in
+    # builder.slice/session.scope (no systemd-run required inside container).
+    for ctrl in cpu cpuset io memory pids; do
+        if [[ " ${avail} " == *" ${ctrl} "* ]]; then
+            printf '+%s\n' "${ctrl}" > "${cg_root}/builder.slice/cgroup.subtree_control" 2>/dev/null || true
+        fi
+    done
+
     local delegate_files=(
         "${cg_root}/builder.slice"
         "${cg_root}/builder.slice/cgroup.procs"
         "${cg_root}/builder.slice/cgroup.subtree_control"
         "${cg_root}/builder.slice/cgroup.threads"
+        "${cg_root}/builder.slice/session.scope"
+        "${cg_root}/builder.slice/session.scope/cgroup.procs"
+        "${cg_root}/builder.slice/session.scope/cgroup.threads"
     )
     local f=""
     for f in "${delegate_files[@]}"; do
@@ -59,10 +71,10 @@ _setup_cgroup_delegation() {
         fi
     done
 
-    if printf '%s\n' "$$" > "${cg_root}/builder.slice/cgroup.procs" 2>/dev/null; then
+    if printf '%s\n' "$$" > "${cg_root}/builder.slice/session.scope/cgroup.procs" 2>/dev/null; then
         echo "Delegated cgroup v2 subtree ${cg_root}/builder.slice to ${uid}:${gid}."
     else
-        echo "NOTE: unable to enter ${cg_root}/builder.slice; soft resource limits will apply."
+        echo "NOTE: unable to enter ${cg_root}/builder.slice/session.scope; soft resource limits will apply."
     fi
 }
 

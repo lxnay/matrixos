@@ -107,6 +107,22 @@ teardown() {
     [[ "$output" == *"cgroup v2 not detected"* ]]
 }
 
+@test "docker entrypoint: _setup_cgroup_delegation creates builder.slice/session.scope and enables controllers" {
+    printf 'cpu cpuset io memory pids\n' > "${CGROUP_ROOT}/cgroup.controllers"
+    : > "${CGROUP_ROOT}/cgroup.subtree_control"
+
+    run _setup_cgroup_delegation "${BUILD_UID}" "${BUILD_GID}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Delegated cgroup v2 subtree ${CGROUP_ROOT}/builder.slice"* ]]
+    [ -d "${CGROUP_ROOT}/init.scope" ]
+    [ -d "${CGROUP_ROOT}/builder.slice/session.scope" ]
+    # On regular tmpfs files each '>' write replaces the previous line, so the
+    # final controller (+pids) confirms both subtree_control files were written.
+    grep -q "+pids" "${CGROUP_ROOT}/cgroup.subtree_control"
+    grep -q "+pids" "${CGROUP_ROOT}/builder.slice/cgroup.subtree_control"
+    [ -s "${CGROUP_ROOT}/builder.slice/session.scope/cgroup.procs" ]
+}
+
 @test "docker entrypoint: _ensure_data_dirs rejects root path" {
     DATA_ROOT="/" run _ensure_data_dirs "${BUILD_UID}" "${BUILD_GID}"
     [ "$status" -eq 1 ]
