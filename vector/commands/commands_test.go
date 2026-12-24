@@ -14,7 +14,7 @@ func TestSignalGuardPushCleanupLIFO(t *testing.T) {
 	sg.PushCleanup(func() { order = append(order, 2) })
 	sg.PushCleanup(func() { order = append(order, 3) })
 
-	sg.RunCleanups()
+	sg.runCleanups()
 
 	if len(order) != 3 {
 		t.Fatalf("expected 3 cleanups, got %d", len(order))
@@ -33,8 +33,8 @@ func TestSignalGuardRunCleanupsIdempotent(t *testing.T) {
 	var count int
 	sg.PushCleanup(func() { count++ })
 
-	sg.RunCleanups()
-	sg.RunCleanups() // second call should be a no-op
+	sg.runCleanups()
+	sg.runCleanups() // second call should be a no-op
 
 	if count != 1 {
 		t.Errorf("cleanup ran %d times, want 1", count)
@@ -48,7 +48,7 @@ func TestSignalGuardPanicInCleanupDoesNotAbort(t *testing.T) {
 	sg.PushCleanup(func() { ran = true }) // pushed first → runs last in LIFO
 	sg.PushCleanup(func() { panic("boom") })
 
-	sg.RunCleanups()
+	sg.runCleanups()
 
 	if !ran {
 		t.Error("cleanup after panicking cleanup did not run")
@@ -89,7 +89,7 @@ func TestSignalGuardDisarmClearsStack(t *testing.T) {
 	sg.PushCleanup(func() { count++ })
 	sg.Disarm()
 
-	sg.RunCleanups()
+	sg.runCleanups()
 	if count != 0 {
 		t.Error("cleanups ran after Disarm() cleared stack")
 	}

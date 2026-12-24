@@ -148,11 +148,11 @@ func TestNewReleaser_HappyPath(t *testing.T) {
 	if r == nil {
 		t.Fatal("expected non-nil Releaser")
 	}
-	if r.ChrootDir() != "/some/chroot" {
-		t.Errorf("ChrootDir() = %q, want %q", r.ChrootDir(), "/some/chroot")
+	if r.chrootDir != "/some/chroot" {
+		t.Errorf("chrootDir = %q, want %q", r.chrootDir, "/some/chroot")
 	}
-	if r.ImageDir() != imageDir {
-		t.Errorf("ImageDir() = %q, want %q", r.ImageDir(), imageDir)
+	if r.imageDir != imageDir {
+		t.Errorf("imageDir = %q, want %q", r.imageDir, imageDir)
 	}
 	if r.Ref() != "origin/matrixos" {
 		t.Errorf("Ref() = %q, want %q", r.Ref(), "origin/matrixos")

@@ -114,17 +114,19 @@ func TestNewWorkerPool_CloseNilsWorkers(t *testing.T) {
 	if pool.workers != nil {
 		t.Error("workers should be nil after Close")
 	}
-	// SysProcAttr on a closed pool must return nil.
-	if got := pool.SysProcAttr(0); got != nil {
-		t.Error("SysProcAttr should return nil after Close")
+	// AcquireSysProcAttr on a closed pool must return nil.
+	if got, release := pool.AcquireSysProcAttr(0); got != nil {
+		release()
+		t.Error("AcquireSysProcAttr should return nil after Close")
 	}
 }
 
-// --- SysProcAttr ---
+// --- AcquireSysProcAttr ---
 
 func TestSysProcAttr_NilPool(t *testing.T) {
 	var p *WorkerPool
-	if got := p.SysProcAttr(0); got != nil {
+	if got, release := p.AcquireSysProcAttr(0); got != nil {
+		release()
 		t.Error("expected nil for nil pool")
 	}
 }
@@ -139,7 +141,8 @@ func TestSysProcAttr_OutOfBounds(t *testing.T) {
 	}
 	defer pool.Close()
 
-	if got := pool.SysProcAttr(5); got != nil {
+	if got, release := pool.AcquireSysProcAttr(5); got != nil {
+		release()
 		t.Error("expected nil for out-of-bounds index")
 	}
 }
@@ -154,10 +157,11 @@ func TestSysProcAttr_Valid(t *testing.T) {
 	}
 	defer pool.Close()
 
-	attr := pool.SysProcAttr(0)
+	attr, release := pool.AcquireSysProcAttr(0)
 	if attr == nil {
 		t.Fatal("expected non-nil SysProcAttr")
 	}
+	defer release()
 	if !attr.UseCgroupFD {
 		t.Error("UseCgroupFD should be true")
 	}

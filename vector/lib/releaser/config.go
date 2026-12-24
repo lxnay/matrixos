@@ -63,10 +63,6 @@ func (c *ReleaserConfig) SecureBootKekPath() (string, error) {
 	return c.configItem("Seeder.SecureBootKekPublicKey")
 }
 
-func (c *ReleaserConfig) PrivateGitRepoPath() (string, error) {
-	return c.configItem("matrixOS.PrivateGitRepoPath")
-}
-
 func (c *ReleaserConfig) DefaultPrivateGitRepoPath() (string, error) {
 	return c.configItem("matrixOS.DefaultPrivateGitRepoPath")
 }

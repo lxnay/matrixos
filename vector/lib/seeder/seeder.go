@@ -66,16 +66,10 @@ type ISeeder interface {
 	SetStdout(w io.Writer)
 	// SetStderr replaces the writer used for warnings and errors.
 	SetStderr(w io.Writer)
-	// Stdout returns the current informational output writer.
-	Stdout() io.Writer
-	// Stderr returns the current warning/error output writer.
-	Stderr() io.Writer
 	// Print writes a formatted informational message to stdout.
 	Print(format string, args ...any)
 	// PrintWarning writes a formatted warning message to stderr.
 	PrintWarning(format string, args ...any)
-	// PrintError writes a formatted error/diagnostic message to stderr.
-	PrintError(format string, args ...any)
 
 	// --- Params ---
 

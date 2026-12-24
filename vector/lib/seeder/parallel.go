@@ -29,13 +29,10 @@ type ParallelSeedOptions struct {
 	Stage3File string
 
 	// AcquireSysProcAttr returns an owned SysProcAttr (with a duplicated
-	// CgroupFD) and a release function for a given worker index. Preferred
-	// over SysProcAttr so concurrent cgroup pool shutdown cannot close or
-	// reuse the FD while a child process is being spawned.
+	// CgroupFD) and a release function for a given worker index so concurrent
+	// cgroup pool shutdown cannot close or reuse the FD while a child process
+	// is being spawned.
 	AcquireSysProcAttr func(workerIndex int) (*syscall.SysProcAttr, func())
-	// SysProcAttr returns the SysProcAttr for a given worker index,
-	// used for cgroup isolation when AcquireSysProcAttr is nil.
-	SysProcAttr func(workerIndex int) *syscall.SysProcAttr
 	// NewSeeder creates an isolated ISeeder instance for a worker goroutine.
 	NewSeeder func(opts *NewSeederOptions) (ISeeder, error)
 	// NewStdoutWriter creates a labeled stdout writer for a worker.
@@ -579,15 +576,13 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		if release != nil {
 			defer release()
 		}
-	} else if opts.SysProcAttr != nil {
-		sysProcAttr = opts.SysProcAttr(sw.workerIdx)
 	}
 	// Re-check cancellation after acquiring the cgroup FD and refuse to
 	// spawn unconfined if a configured cgroup callback returned nil.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if (opts.AcquireSysProcAttr != nil || opts.SysProcAttr != nil) && sysProcAttr == nil {
+	if opts.AcquireSysProcAttr != nil && sysProcAttr == nil {
 		return fmt.Errorf("[%s] worker cgroup unavailable for worker %d", info.Name, sw.workerIdx)
 	}
 	sd.Print(

@@ -167,43 +167,6 @@ func NewIniConfig(configName string) (*IniConfig, error) {
 	}, nil
 }
 
-// configFromPathParams holds parameters for creating a config from a specific path.
-type configFromPathParams struct {
-	ConfigPath    string
-	DefaultRoot   string
-	ConfRoot      string
-	ArtifactsRoot string
-}
-
-// newIniConfigFromPath creates a new IniConfig instance with the specified file path.
-func newIniConfigFromPath(params *configFromPathParams) (*IniConfig, error) {
-	if params == nil {
-		return nil, fmt.Errorf("params is nil")
-	}
-	if params.ConfigPath == "" {
-		return nil, fmt.Errorf("config path is empty")
-	}
-	if params.DefaultRoot == "" {
-		return nil, fmt.Errorf("default root is empty")
-	}
-	if params.ConfRoot == "" {
-		return nil, fmt.Errorf("conf root is empty")
-	}
-	if params.ArtifactsRoot == "" {
-		return nil, fmt.Errorf("artifacts root is empty")
-	}
-	sp := searchPath{
-		fileName:      filepath.Base(params.ConfigPath),
-		dirPath:       filepath.Dir(params.ConfigPath),
-		defaultRoot:   params.DefaultRoot,
-		confRoot:      params.ConfRoot,
-		artifactsRoot: params.ArtifactsRoot,
-	}
-	return &IniConfig{
-		sp: &sp,
-	}, nil
-}
-
 // Clone creates a deep copy of the IniConfig instance.
 // This is useful for forking off configs with overlays,
 // without mutating the original config.
@@ -532,21 +495,6 @@ func (c *IniConfig) GetBool(key string) (bool, error) {
 		return false, err
 	}
 	return val == "true", nil
-}
-
-func (c *IniConfig) GetItems(key string) ([]string, error) {
-	var vals []string
-	if c == nil {
-		return vals, fmt.Errorf("config is nil")
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	lst, ok := c.cfg[key]
-	if !ok {
-		return vals, fmt.Errorf("invalid key %s", key)
-	}
-	return slices.Clone(lst), nil
 }
 
 func (c *IniConfig) getVal(key string) (string, bool) {

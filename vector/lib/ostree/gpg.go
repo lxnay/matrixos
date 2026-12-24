@@ -140,12 +140,6 @@ func (o *Ostree) gpgHomeDirLocked() (string, error) {
 	return devGpgHomeDir, nil
 }
 
-func (o *Ostree) GpgHomeDir() (string, error) {
-	gpgMu.Lock()
-	defer gpgMu.Unlock()
-	return o.gpgHomeDirLocked()
-}
-
 func (o *Ostree) gpgKeyIDLocked(homeDir string) (string, error) {
 	pubkeyPath, err := o.GpgBestPubKeyPath()
 	if err != nil {
@@ -193,16 +187,6 @@ func (o *Ostree) gpgKeyIDLocked(homeDir string) (string, error) {
 		return keyID, errors.New("cannot find gpg ostree key id.")
 	}
 	return keyID, nil
-}
-
-func (o *Ostree) GpgKeyID() (string, error) {
-	gpgMu.Lock()
-	defer gpgMu.Unlock()
-	homeDir, err := o.gpgHomeDirLocked()
-	if err != nil {
-		return "", err
-	}
-	return o.gpgKeyIDLocked(homeDir)
 }
 
 func (o *Ostree) ImportGpgKey(keyPath string) error {

@@ -43,13 +43,13 @@ func TestSignalGuard_ConcurrentRunCleanupsWaits(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		sg.RunCleanups()
+		sg.runCleanups()
 	}()
 
 	<-started
 	// Second concurrent caller (e.g. signal handler) must not return before
 	// in-flight cleanups have finished executing.
-	sg.RunCleanups()
+	sg.runCleanups()
 	if !finished.Load() {
 		t.Error("second RunCleanups returned while first cleanup was still running")
 	}
@@ -323,7 +323,7 @@ func TestSignalGuard_PushCleanupDuringRunCleanupsExecutes(t *testing.T) {
 		})
 	})
 
-	sg.RunCleanups()
+	sg.runCleanups()
 
 	if !lateRan.Load() {
 		t.Fatal("cleanup pushed while RunCleanups was draining did not execute")
@@ -400,7 +400,7 @@ func TestAllCommand_SignalCleanupFlushesAndClosesLog(t *testing.T) {
 	cmd.cmdRunner = func(c *runner.Cmd) error {
 		_, _ = io.WriteString(c.Stdout, "partial-before-signal")
 		// Simulate SignalGuard firing while AllCommand is in the middle of run().
-		cmd.RunCleanups()
+		cmd.runCleanups()
 		data, err := os.ReadFile(cmd.logFile)
 		if err != nil {
 			t.Errorf("ReadFile(logFile) after signal cleanup: %v", err)
@@ -426,7 +426,7 @@ func TestSignalGuard_PreCleanupRunsBeforeLaterCleanups(t *testing.T) {
 	// Worker cleanup pushed AFTER cancel must still run AFTER cancel.
 	sg.PushCleanup(func() { order = append(order, "worker-cleanup") })
 
-	sg.RunCleanups()
+	sg.runCleanups()
 
 	want := []string{"cancel", "worker-cleanup", "flush"}
 	if len(order) != len(want) {
@@ -543,7 +543,7 @@ func TestSignalGuard_DisarmInsideCleanupDoesNotDeadlock(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		sg.RunCleanups()
+		sg.runCleanups()
 		close(done)
 	}()
 
@@ -565,7 +565,7 @@ func TestSignalGuard_PreCleanupDrainedBeforeRegularCleanups(t *testing.T) {
 		sg.PushCleanup(func() { order = append(order, "worker-from-pre") })
 	})
 
-	sg.RunCleanups()
+	sg.runCleanups()
 
 	want := []string{"pre1", "pre2", "worker-from-pre", "regular"}
 	if len(order) != len(want) {
@@ -731,7 +731,7 @@ func TestVMCommand_RunTestsRegistersSignalCleanupForQemu(t *testing.T) {
 	}
 
 	// Trigger SignalGuard cleanups while runTests is blocked waiting for boot.
-	c.RunCleanups()
+	c.runCleanups()
 
 	select {
 	case <-runDone:
@@ -782,7 +782,7 @@ func TestVMCommand_RunInteractiveRegistersSignalCleanupForQemu(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	c.RunCleanups()
+	c.runCleanups()
 
 	select {
 	case <-runDone:
@@ -986,7 +986,7 @@ func TestSignalGuard_DisarmInsideNonSignalRunCleanupsDuringConcurrentSignalDoesN
 
 	runDone := make(chan struct{})
 	go func() {
-		sg.RunCleanups()
+		sg.runCleanups()
 		close(runDone)
 	}()
 

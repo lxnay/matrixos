@@ -345,19 +345,13 @@ func NewImager(cfg config.IConfig, ot ostree.IOstree, fsenc filesystems.IFsenc, 
 
 func (im *Imager) SetEfiDevice(device string) { im.efiDevice = device }
 
-func (im *Imager) EfiDevice() string { return im.efiDevice }
-
 func (im *Imager) SetBootDevice(device string) { im.bootDevice = device }
-
-func (im *Imager) BootDevice() string { return im.bootDevice }
 
 func (im *Imager) SetRootDevice(device string) { im.rootDevice = device }
 
 func (im *Imager) RootDevice() string { return im.rootDevice }
 
 func (im *Imager) SetDevicePath(devicePath string) { im.devicePath = devicePath }
-
-func (im *Imager) DevicePath() string { return im.devicePath }
 
 func (im *Imager) SetRootfs(rootfs string) { im.rootfs = rootfs }
 
@@ -385,14 +379,6 @@ func (im *Imager) SetImageMode(mode ImageMode) error {
 
 func (im *Imager) ImageMode() ImageMode { return im.mode }
 
-func (im *Imager) Rootfs() string { return im.rootfs }
-
 func (im *Imager) Ref() string { return im.ref }
 
 func (im *Imager) SetRef(ref string) { im.ref = ref }
-
-func (im *Imager) EfifsMount() string { return im.efifsMount }
-
-func (im *Imager) BootfsMount() string { return im.bootfsMount }
-
-func (im *Imager) RootfsMount() string { return im.rootfsMount }

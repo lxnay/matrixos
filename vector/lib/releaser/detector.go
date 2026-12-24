@@ -9,17 +9,6 @@ import (
 	"matrixos/vector/lib/ostree"
 )
 
-// Compile-time interface check.
-var _ IReleaseDetector = (*ReleaseDetector)(nil)
-
-// IReleaseDetector defines the interface for detecting available releases.
-type IReleaseDetector interface {
-	// DetectLocalReleases lists local ostree refs, filtered by skip and only functions.
-	DetectLocalReleases(skip, only RefFilterFunc) ([]string, error)
-	// DetectRemoteReleases lists remote ostree refs, filtered by skip and only functions.
-	DetectRemoteReleases(skip, only RefFilterFunc) ([]string, error)
-}
-
 // ReleaseDetector discovers available ostree refs (releases) from local
 // or remote repositories and applies caller-provided filters.
 type ReleaseDetector struct {
@@ -40,9 +29,6 @@ func NewReleaseDetector(ot ostree.IOstree) (*ReleaseDetector, error) {
 
 // SetStderr replaces the writer used for filter-skip messages.
 func (d *ReleaseDetector) SetStderr(w io.Writer) { d.stderr = w }
-
-// Stderr returns the current warning/error output writer.
-func (d *ReleaseDetector) Stderr() io.Writer { return d.stderr }
 
 // DetectLocalReleases lists local ostree refs, filtered by skip and only functions.
 func (d *ReleaseDetector) DetectLocalReleases(skip, only RefFilterFunc) ([]string, error) {

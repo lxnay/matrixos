@@ -604,24 +604,6 @@ func (p *WorkerPool) UnboostWorker(workerIndex int) error {
 	return p.setWorkerResources(workerIndex, false)
 }
 
-// SysProcAttr returns a SysProcAttr configured to spawn a child process
-// directly into the given worker's cgroup via clone3(CLONE_INTO_CGROUP),
-// or nil if the pool is inactive.
-func (p *WorkerPool) SysProcAttr(workerIndex int) *syscall.SysProcAttr {
-	if p == nil {
-		return nil
-	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if workerIndex < 0 || workerIndex >= len(p.workers) || p.workers[workerIndex].fd < 0 {
-		return nil
-	}
-	return &syscall.SysProcAttr{
-		UseCgroupFD: true,
-		CgroupFD:    p.workers[workerIndex].fd,
-	}
-}
-
 // AcquireSysProcAttr duplicates the worker's cgroup directory file descriptor
 // with FD_CLOEXEC and returns a SysProcAttr together with a release callback
 // that closes the duplicate. Holding an owned duplicate prevents a concurrent

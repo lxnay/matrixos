@@ -65,8 +65,8 @@ func TestOstree_GpgConcurrentSerialization(t *testing.T) {
 				return
 			}
 			o.runner = mockRunner
-			if _, err := o.GpgKeyID(); err != nil {
-				t.Errorf("GpgKeyID: %v", err)
+			if err := o.ImportGpgKey(payload); err != nil {
+				t.Errorf("ImportGpgKey: %v", err)
 			}
 			if err := o.GpgSignFile(payload); err != nil {
 				t.Errorf("GpgSignFile: %v", err)
@@ -223,7 +223,11 @@ func TestOstree_CommitAndUpdateSummarySerializeWithGpgMu(t *testing.T) {
 	gpgHome := filepath.Join(tmp, "gnupg")
 	pubKey := filepath.Join(tmp, "pub.asc")
 	imageDir := filepath.Join(tmp, "img")
+	payload := filepath.Join(tmp, "payload.bin")
 	if err := os.WriteFile(pubKey, []byte("pub"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(payload, []byte("data"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(imageDir, 0755); err != nil {
@@ -280,7 +284,7 @@ func TestOstree_CommitAndUpdateSummarySerializeWithGpgMu(t *testing.T) {
 		defer wg.Done()
 		o, _ := NewOstree(NewOstreeOptions{Config: cfg, Ref: "matrixos/amd64/dev/c"})
 		o.runner = mockRunner
-		_, _ = o.GpgKeyID()
+		_ = o.GpgSignFile(payload)
 	}()
 	wg.Wait()
 

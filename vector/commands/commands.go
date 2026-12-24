@@ -225,15 +225,6 @@ func (sg *SignalGuard) PushCleanup(fn func()) {
 	sg.cleanups = append(sg.cleanups, fn)
 }
 
-// RunCleanups executes all registered cleanup functions in LIFO order
-// and clears the stack.  It can be called explicitly (e.g. from defer)
-// in addition to being invoked automatically by the signal handler.
-// Each cleanup runs in its own recovery block so a panicking cleanup
-// does not prevent the remaining ones from executing.
-func (sg *SignalGuard) RunCleanups() {
-	sg.runCleanups()
-}
-
 // runCleanups drains and executes all registered cleanups in LIFO order,
 // executing preCleanups before regular cleanups on each pass.
 // cleanupMu serializes concurrent callers (e.g. a signal handler arriving
@@ -312,11 +303,6 @@ type UI struct {
 	// Per-command styled printers initialised by SetupPrinters.
 	printer    *styledWriter
 	errPrinter *styledWriter
-}
-
-// IsTTY returns whether stdout was detected as a terminal.
-func (ui *UI) IsTTY() bool {
-	return ui.isTTY
 }
 
 // NewStdoutWriter creates a styled writer for os.Stdout using the UI

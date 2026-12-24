@@ -167,12 +167,16 @@ func TestGpgKeyID(t *testing.T) {
 		return nil
 	}
 
-	keyID, err := o.GpgKeyID()
+	homeDir, err := o.gpgHomeDirLocked()
 	if err != nil {
-		t.Fatalf("GpgKeyID failed: %v", err)
+		t.Fatalf("gpgHomeDirLocked failed: %v", err)
+	}
+	keyID, err := o.gpgKeyIDLocked(homeDir)
+	if err != nil {
+		t.Fatalf("gpgKeyIDLocked failed: %v", err)
 	}
 	if keyID != "3260D9CC6D9275DD" {
-		t.Errorf("GpgKeyID = %q, want 3260D9CC6D9275DD", keyID)
+		t.Errorf("gpgKeyIDLocked = %q, want 3260D9CC6D9275DD", keyID)
 	}
 }
 
@@ -733,15 +737,19 @@ func TestGpgIntegration(t *testing.T) {
 		}
 	})
 
-	// 2. GpgKeyID — must return a non-empty key ID.
+	// 2. gpgKeyIDLocked — must return a non-empty key ID.
 	var keyID string
 	t.Run("GpgKeyID", func(t *testing.T) {
-		keyID, err = o.GpgKeyID()
+		homeDir, err := o.gpgHomeDirLocked()
 		if err != nil {
-			t.Fatalf("GpgKeyID failed: %v", err)
+			t.Fatalf("gpgHomeDirLocked failed: %v", err)
+		}
+		keyID, err = o.gpgKeyIDLocked(homeDir)
+		if err != nil {
+			t.Fatalf("gpgKeyIDLocked failed: %v", err)
 		}
 		if keyID == "" {
-			t.Fatal("GpgKeyID returned empty key ID")
+			t.Fatal("gpgKeyIDLocked returned empty key ID")
 		}
 		t.Logf("GpgKeyID = %s", keyID)
 	})
