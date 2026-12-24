@@ -6,8 +6,6 @@ services:
       args:
         GO_IMAGE: ${GO_IMAGE:-golang:1.27-trixie}
         BUILD_USER: ${BUILD_USER:-builder}
-        BUILD_UID: ${BUILD_UID:-1000}
-        BUILD_GID: ${BUILD_GID:-1000}
     image: matrixos-builder:trixie
     # Never run privileged: user-namespace isolation stays intact inside the container.
     privileged: false
@@ -40,7 +38,5 @@ services:
       - ../..:/matrixos
     environment:
       MATRIXOS_BUILD_USER: ${BUILD_USER:-builder}
-      MATRIXOS_BUILD_UID: ${BUILD_UID:-1000}
-      MATRIXOS_BUILD_GID: ${BUILD_GID:-1000}
       MATRIXOS_GIT_PULL: ${MATRIXOS_GIT_PULL:-false}
     command: ["./dev/build.sh", "all"]

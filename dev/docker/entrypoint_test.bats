@@ -117,3 +117,30 @@ teardown() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"refusing to chown symlink"* ]]
 }
+
+@test "docker entrypoint: _resolve_builder_ids auto-detects workspace uid/gid" {
+    local want_uid want_gid
+    want_uid=$(stat -c '%u' -- "${MATRIXOS_WORKSPACE}")
+    want_gid=$(stat -c '%g' -- "${MATRIXOS_WORKSPACE}")
+    BUILD_UID=""
+    BUILD_GID=""
+    _resolve_builder_ids
+    [ "${BUILD_UID}" = "${want_uid}" ]
+    [ "${BUILD_GID}" = "${want_gid}" ]
+}
+
+@test "docker entrypoint: _resolve_builder_ids honors explicit overrides" {
+    BUILD_UID="1234"
+    BUILD_GID="5678"
+    _resolve_builder_ids
+    [ "${BUILD_UID}" = "1234" ]
+    [ "${BUILD_GID}" = "5678" ]
+}
+
+@test "docker entrypoint: _resolve_builder_ids rejects root uid 0" {
+    BUILD_UID="0"
+    BUILD_GID="100"
+    run _resolve_builder_ids
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"invalid non-root"* ]]
+}

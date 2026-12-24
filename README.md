@@ -297,8 +297,6 @@ The recommended way to build matrixOS (especially on build servers, fresh machin
 
 ```shell
 cd dev/docker
-cp .env.example .env   # optional: match BUILD_UID=$(id -u) and BUILD_GID=$(id -g)
-
 docker compose build
 
 # Verify environment inside the container first:

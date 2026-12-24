@@ -53,25 +53,21 @@ If the user did not already specify them, ask concisely using `ask_question`:
    - `Seeds only` (e.g. `00-bedrock,10-server`)
    - `Releases only`
    - `Images only` or single `--ref matrixos/amd64/dev/<flavor>`
-2. **Optional `dev/docker/.env` settings:** `BUILD_UID`/`BUILD_GID` (to match host user) and `MATRIXOS_GIT_PULL` (`false` for local dev, `true` for auto-pull on a clean build server).
+2. **Optional env var:** `MATRIXOS_GIT_PULL` (`false` for local dev, `true` for auto-pull on a clean build server). Container UID/GID are auto-detected from the mounted `/matrixos` workspace owner.
 
-## Step 3: Optional `.env`, Build Image, and Run Container Checks
+## Step 3: Build Image and Run Container Checks
 
-1. Optionally create `dev/docker/.env` (gitignored) to match host UID/GID:
+1. Build the container image:
    ```bash
    cd dev/docker
-   cp .env.example .env
-   ```
-2. Build the container image:
-   ```bash
    docker compose build
    ```
-3. Run pre-flight checks inside the container:
+2. Run pre-flight checks inside the container:
    ```bash
    docker compose run --rm matrixos-builder ./dev/install.sh --check
    docker compose run --rm matrixos-builder ./vector/vector dev check
    ```
-   Note: `entrypoint.sh` delegates `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops privileges permanently to unprivileged `builder` via `setpriv --inh-caps=-all` before `exec`ing `./dev/build.sh` or `vector`, so `./dev/install.sh --check` runs automatically as `builder`.
+   Note: `entrypoint.sh` auto-detects the host UID/GID from `/matrixos`, aligns `builder`, delegates `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops privileges permanently to unprivileged `builder` via `setpriv --inh-caps=-all` before `exec`ing `./dev/build.sh` or `vector`, so `./dev/install.sh --check` runs automatically as `builder`.
 
 ## Step 4: Run Builds via `dev/build.sh`
 

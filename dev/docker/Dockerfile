@@ -9,8 +9,6 @@ FROM debian:trixie-slim
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG BUILD_USER=builder
-ARG BUILD_UID=1000
-ARG BUILD_GID=1000
 
 COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}"
@@ -53,22 +51,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
-    if ! getent group "${BUILD_GID}" >/dev/null 2>&1; then \
-        groupadd -g "${BUILD_GID}" "${BUILD_USER}"; \
-    fi; \
-    BUILD_GROUP="$(getent group "${BUILD_GID}" | cut -d: -f1)"; \
     if ! id -- "${BUILD_USER}" >/dev/null 2>&1; then \
-        useradd -m -s /bin/bash -u "${BUILD_UID}" -g "${BUILD_GROUP}" "${BUILD_USER}"; \
+        useradd -m -s /bin/bash -U "${BUILD_USER}"; \
     fi; \
     printf '%s:100000:65536\n' "${BUILD_USER}" > /etc/subuid; \
     printf '%s:100000:65536\n' "${BUILD_USER}" > /etc/subgid; \
     chmod 0644 /etc/subuid /etc/subgid; \
     mkdir -p /matrixos; \
-    chown "${BUILD_UID}:${BUILD_GID}" /matrixos
+    chown "${BUILD_USER}:${BUILD_USER}" /matrixos
 
 ENV MATRIXOS_BUILD_USER="${BUILD_USER}" \
-    MATRIXOS_BUILD_UID="${BUILD_UID}" \
-    MATRIXOS_BUILD_GID="${BUILD_GID}" \
     MATRIXOS_WORKSPACE="/matrixos"
 
 COPY dev/docker/entrypoint.sh /usr/local/bin/matrixos-entrypoint.sh

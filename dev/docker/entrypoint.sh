@@ -8,12 +8,84 @@
 set -eu
 
 BUILD_USER="${MATRIXOS_BUILD_USER:-builder}"
-BUILD_UID="${MATRIXOS_BUILD_UID:-1000}"
-BUILD_GID="${MATRIXOS_BUILD_GID:-1000}"
+BUILD_UID="${MATRIXOS_BUILD_UID:-}"
+BUILD_GID="${MATRIXOS_BUILD_GID:-}"
 WORKSPACE="${MATRIXOS_WORKSPACE:-/matrixos}"
 CGROUP_ROOT="${CGROUP_ROOT:-/sys/fs/cgroup}"
 KVM_DEVICE="${KVM_DEVICE:-/dev/kvm}"
 GIT_PULL="${MATRIXOS_GIT_PULL:-false}"
+
+_resolve_builder_ids() {
+    local fallback_uid=""
+    local fallback_gid=""
+    fallback_uid=$(id -u -- "${BUILD_USER}" 2>/dev/null || echo "1000")
+    fallback_gid=$(id -g -- "${BUILD_USER}" 2>/dev/null || echo "1000")
+
+    if [ -z "${BUILD_UID}" ] && [ -e "${WORKSPACE}" ]; then
+        local ws_uid=""
+        ws_uid=$(stat -c '%u' -- "${WORKSPACE}" 2>/dev/null || true)
+        if [[ "${ws_uid}" =~ ^[0-9]+$ ]] && [ "${ws_uid}" -gt 0 ]; then
+            BUILD_UID="${ws_uid}"
+        else
+            echo "NOTE: ${WORKSPACE} is owned by uid ${ws_uid:-unknown}; defaulting ${BUILD_USER} uid to ${fallback_uid}."
+            BUILD_UID="${fallback_uid}"
+        fi
+    fi
+    if [ -z "${BUILD_GID}" ] && [ -e "${WORKSPACE}" ]; then
+        local ws_gid=""
+        ws_gid=$(stat -c '%g' -- "${WORKSPACE}" 2>/dev/null || true)
+        if [[ "${ws_gid}" =~ ^[0-9]+$ ]] && [ "${ws_gid}" -gt 0 ]; then
+            BUILD_GID="${ws_gid}"
+        else
+            echo "NOTE: ${WORKSPACE} is owned by gid ${ws_gid:-unknown}; defaulting ${BUILD_USER} gid to ${fallback_gid}."
+            BUILD_GID="${fallback_gid}"
+        fi
+    fi
+
+    BUILD_UID="${BUILD_UID:-${fallback_uid}}"
+    BUILD_GID="${BUILD_GID:-${fallback_gid}}"
+
+    if ! [[ "${BUILD_UID}" =~ ^[0-9]+$ ]] || [ "${BUILD_UID}" -eq 0 ] || \
+       ! [[ "${BUILD_GID}" =~ ^[0-9]+$ ]] || [ "${BUILD_GID}" -eq 0 ]; then
+        echo "ERROR: invalid non-root BUILD_UID='${BUILD_UID}' or BUILD_GID='${BUILD_GID}'." >&2
+        return 1
+    fi
+}
+
+_align_builder_user() {
+    local target_user="${1}"
+    local target_uid="${2}"
+    local target_gid="${3}"
+
+    local cur_gid=""
+    cur_gid=$(id -g -- "${target_user}")
+    if [ "${cur_gid}" != "${target_gid}" ]; then
+        if getent group "${target_gid}" >/dev/null 2>&1; then
+            usermod -g "${target_gid}" -- "${target_user}"
+        elif getent group "${target_user}" >/dev/null 2>&1; then
+            groupmod -g "${target_gid}" -- "${target_user}"
+        else
+            groupadd -g "${target_gid}" -- "${target_user}"
+            usermod -g "${target_gid}" -- "${target_user}"
+        fi
+    fi
+
+    local cur_uid=""
+    cur_uid=$(id -u -- "${target_user}")
+    if [ "${cur_uid}" != "${target_uid}" ]; then
+        if getent passwd "${target_uid}" >/dev/null 2>&1; then
+            usermod -o -u "${target_uid}" -- "${target_user}"
+        else
+            usermod -u "${target_uid}" -- "${target_user}"
+        fi
+    fi
+
+    local build_home=""
+    build_home=$(getent passwd "${target_user}" | cut -d: -f6 || true)
+    if [ -n "${build_home}" ] && [ "${build_home}" != "/" ] && [ -d "${build_home}" ]; then
+        chown -h -R -P -- "${target_uid}:${target_gid}" "${build_home}"
+    fi
+}
 
 _setup_cgroup_delegation() {
     local uid="${1}"
@@ -197,6 +269,8 @@ _maybe_git_pull() {
 
 main() {
     if [ "$(id -u)" = "0" ]; then
+        _resolve_builder_ids
+        _align_builder_user "${BUILD_USER}" "${BUILD_UID}" "${BUILD_GID}"
         _setup_cgroup_delegation "${BUILD_UID}" "${BUILD_GID}"
         _ensure_workspace_dirs "${BUILD_UID}" "${BUILD_GID}"
         _align_kvm_group "${BUILD_USER}"
