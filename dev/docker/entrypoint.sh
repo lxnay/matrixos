@@ -24,6 +24,11 @@ _setup_cgroup_delegation() {
         echo "NOTE: cgroup v2 not detected at ${cg_root}; soft resource limits will apply."
         return 0
     fi
+    if [ ! -w "${cg_root}/cgroup.subtree_control" ] && command -v mount >/dev/null 2>&1; then
+        # Docker mounts private cgroupns read-only by default; remount rw inside
+        # this container's private namespace (never touches host cgroups).
+        mount -o remount,rw -- "${cg_root}" 2>/dev/null || true
+    fi
     if [ ! -w "${cg_root}/cgroup.subtree_control" ]; then
         echo "NOTE: ${cg_root} is read-only; soft resource limits will apply."
         return 0
@@ -195,7 +200,13 @@ main() {
         _setup_cgroup_delegation "${BUILD_UID}" "${BUILD_GID}"
         _ensure_workspace_dirs "${BUILD_UID}" "${BUILD_GID}"
         _align_kvm_group "${BUILD_USER}"
-        exec setpriv \
+        local build_home=""
+        build_home=$(getent passwd "${BUILD_USER}" | cut -d: -f6 || true)
+        if [ -z "${build_home}" ]; then
+            build_home="/home/${BUILD_USER}"
+        fi
+        exec env HOME="${build_home}" USER="${BUILD_USER}" LOGNAME="${BUILD_USER}" \
+            setpriv \
             --reuid="${BUILD_UID}" \
             --regid="${BUILD_GID}" \
             --init-groups \

@@ -14,8 +14,9 @@ services:
     # Give the container its own private cgroup v2 namespace for delegated worker pools.
     cgroup: private
     # Drop all capabilities and grant only the minimum needed for container entrypoint
-    # init (chown runtime dirs, align kvm group, delegate builder.slice) before setpriv
-    # drops all inheritable capabilities and switches permanently to BUILD_UID:BUILD_GID.
+    # init (chown runtime dirs, align kvm group, remount the container's own private
+    # /sys/fs/cgroup rw, delegate builder.slice) and kernel newuidmap support in CapBnd.
+    # setpriv drops effective/permitted/inheritable capabilities to 0 before running builder.
     cap_drop:
       - ALL
     cap_add:
@@ -23,6 +24,7 @@ services:
       - SETGID
       - CHOWN
       - DAC_OVERRIDE
+      - SYS_ADMIN
     security_opt:
       - seccomp:./seccomp.json
       - apparmor:unconfined
@@ -34,9 +36,8 @@ services:
     volumes:
       # Single mount of the repository root (must live on btrfs, XFS reflink=1, or bcachefs).
       # All build settings and paths come directly from conf/matrixos.conf (and *.conf.d/).
+      # Do NOT bind-mount host /sys/fs/cgroup here — that shadows `cgroup: private`.
       - ../..:/matrixos
-      # Scoped to the container's private cgroup v2 namespace (`cgroup: private`).
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
     environment:
       MATRIXOS_BUILD_USER: ${BUILD_USER:-builder}
       MATRIXOS_BUILD_UID: ${BUILD_UID:-1000}
