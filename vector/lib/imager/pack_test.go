@@ -401,6 +401,7 @@ func TestPackImagePartitionsEncryptedUnalignedRoot(t *testing.T) {
 	}
 
 	mockRun := runner.NewMockRunner()
+	var sawShrink bool
 	var plainImgSize int64
 	var cryptContainerSize int64
 	var sawCrypt bool
@@ -420,7 +421,17 @@ func TestPackImagePartitionsEncryptedUnalignedRoot(t *testing.T) {
 			return err
 		}
 		if cmd.Name == "mkfs.btrfs" && len(cmd.Args) > 0 {
-			info, err := os.Stat(cmd.Args[len(cmd.Args)-1])
+			for _, arg := range cmd.Args {
+				if arg == "--shrink" {
+					sawShrink = true
+				}
+			}
+			plainPath := cmd.Args[len(cmd.Args)-1]
+			// Simulate mkfs.btrfs --shrink reducing the plain image to 16 MiB.
+			if err := os.Truncate(plainPath, 16*1024*1024); err != nil {
+				return err
+			}
+			info, err := os.Stat(plainPath)
 			if err != nil {
 				return err
 			}
@@ -434,6 +445,16 @@ func TestPackImagePartitionsEncryptedUnalignedRoot(t *testing.T) {
 				return err
 			}
 			cryptContainerSize = info.Size()
+			// Simulate cryptsetup reencrypt writing a header byte at offset 0.
+			f, err := os.OpenFile(luksPath, os.O_RDWR, 0)
+			if err != nil {
+				return err
+			}
+			_, werr := f.WriteAt([]byte("LUKS"), 0)
+			_ = f.Close()
+			if werr != nil {
+				return werr
+			}
 			// Simulate cryptsetup reencrypt rounding regular file sizes up to 4 KiB.
 			if rem := cryptContainerSize % 4096; rem != 0 {
 				if err := os.Truncate(luksPath, cryptContainerSize+(4096-rem)); err != nil {
@@ -462,18 +483,90 @@ func TestPackImagePartitionsEncryptedUnalignedRoot(t *testing.T) {
 	if err := im.packImagePartitions(); err != nil {
 		t.Fatalf("packImagePartitions: %v", err)
 	}
+	if !sawShrink {
+		t.Fatal("expected mkfs.btrfs --shrink for encrypted root")
+	}
 	if !sawCrypt {
 		t.Fatal("expected cryptsetup reencrypt invocation")
 	}
-	wantLuksSize := int64(64*1024*1024 - 4096)
+	wantLuksSize := int64(16*1024*1024) + luksReduceBytes
 	if cryptContainerSize != wantLuksSize {
-		t.Errorf("expected aligned LUKS container size %d, got %d", wantLuksSize, cryptContainerSize)
+		t.Errorf("expected compact LUKS container size %d, got %d", wantLuksSize, cryptContainerSize)
 	}
-	if plainImgSize != wantLuksSize-luksReduceBytes {
-		t.Errorf("expected plain btrfs image size %d, got %d", wantLuksSize-luksReduceBytes, plainImgSize)
+	if plainImgSize != 16*1024*1024 {
+		t.Errorf("expected shrunk plain btrfs image size %d, got %d", 16*1024*1024, plainImgSize)
 	}
-	if cryptContainerSize > rootPartSize {
-		t.Errorf("LUKS container size %d exceeds partition size %d", cryptContainerSize, rootPartSize)
+	if cryptContainerSize >= rootPartSize {
+		t.Errorf("expected compact LUKS container %d to be smaller than partition %d", cryptContainerSize, rootPartSize)
+	}
+	// Verify encrypted prefix landed at offset 0 of p3 and tail stayed zero.
+	f, err := os.Open(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	head := make([]byte, 4)
+	if _, err := f.ReadAt(head, im.imageLayout.root.offsetBytes); err != nil {
+		t.Fatal(err)
+	}
+	if string(head) != "LUKS" {
+		t.Errorf("expected LUKS header bytes at p3 start, got %q", head)
+	}
+	tail := make([]byte, 16)
+	if _, err := f.ReadAt(tail, im.imageLayout.root.offsetBytes+wantLuksSize); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range tail {
+		if b != 0 {
+			t.Fatalf("expected sparse zero tail byte at %d, got 0x%02x", i, b)
+		}
+	}
+}
+
+func TestCompactLuksContainerSize(t *testing.T) {
+	tmp := t.TempDir()
+	maxLuks := int64(64*1024*1024 - 4096)
+
+	makeFile := func(name string, size int64) string {
+		p := filepath.Join(tmp, name)
+		if err := createSparseFile(p, size); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	cases := []struct {
+		name    string
+		plain   string
+		max     int64
+		want    int64
+		wantErr bool
+	}{
+		{name: "exact_4k", plain: makeFile("exact", 16*1024*1024), max: maxLuks, want: 16*1024*1024 + luksReduceBytes},
+		{name: "rounds_up_4k", plain: makeFile("unaligned", 16*1024*1024+1), max: maxLuks, want: 16*1024*1024 + luksAlignBytes + luksReduceBytes},
+		{name: "empty", plain: makeFile("empty", 0), max: maxLuks, wantErr: true},
+		{name: "exact_fit", plain: makeFile("fit", maxLuks-luksReduceBytes), max: maxLuks, want: maxLuks},
+		{name: "exceeds_max", plain: makeFile("big", maxLuks-luksReduceBytes+1), max: maxLuks, wantErr: true},
+		{name: "invalid_max_unaligned", plain: makeFile("ok", 4096), max: maxLuks + 512, wantErr: true},
+		{name: "invalid_max_too_small", plain: makeFile("ok2", 4096), max: luksReduceBytes, wantErr: true},
+		{name: "missing_file", plain: filepath.Join(tmp, "does-not-exist"), max: maxLuks, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := compactLuksContainerSize(tc.plain, tc.max)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %d", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("compactLuksContainerSize = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -571,7 +664,7 @@ func TestPackBtrfsPartition_ChmodsRootDirTo0755(t *testing.T) {
 	mockRun := runner.NewMockRunner()
 	im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, mockRun)
 	partImg := filepath.Join(tmp, "root.img")
-	if err := im.packBtrfsPartition(partImg, srcDir, "MRTEST", "11111111-1111-4111-8111-111111111111", 4*1024*1024, ""); err != nil {
+	if err := im.packBtrfsPartition(partImg, srcDir, "MRTEST", "11111111-1111-4111-8111-111111111111", 4*1024*1024, "", false); err != nil {
 		t.Fatalf("packBtrfsPartition: %v", err)
 	}
 	fi, err := os.Stat(srcDir)

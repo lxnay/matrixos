@@ -44,6 +44,35 @@ func alignedLuksContainerSize(partSize int64) (int64, error) {
 	return aligned, nil
 }
 
+// compactLuksContainerSize sizes a LUKS2 container to fit the shrunk btrfs
+// image at plainPath plus luksReduceBytes, rounded up to luksAlignBytes, and
+// verifies it fits within maxLuksSize so the remaining partition tail stays sparse.
+func compactLuksContainerSize(plainPath string, maxLuksSize int64) (int64, error) {
+	if maxLuksSize <= luksReduceBytes || maxLuksSize%luksAlignBytes != 0 {
+		return 0, fmt.Errorf("invalid max LUKS2 container size (%d bytes)", maxLuksSize)
+	}
+	info, err := os.Stat(plainPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to stat shrunk root btrfs image %s: %w", plainPath, err)
+	}
+	plainSize := info.Size()
+	if plainSize <= 0 {
+		return 0, fmt.Errorf("shrunk root btrfs image %s is empty (%d bytes)", plainPath, plainSize)
+	}
+	if plainSize > math.MaxInt64-(luksAlignBytes-1) {
+		return 0, fmt.Errorf("shrunk root btrfs image too large (%d bytes)", plainSize)
+	}
+	alignedPlain := ((plainSize + luksAlignBytes - 1) / luksAlignBytes) * luksAlignBytes
+	if alignedPlain > math.MaxInt64-luksReduceBytes {
+		return 0, fmt.Errorf("LUKS2 container size overflows int64 for plain image (%d bytes)", plainSize)
+	}
+	luksSize := alignedPlain + luksReduceBytes
+	if luksSize > maxLuksSize {
+		return 0, fmt.Errorf("shrunk root btrfs image (%d bytes, LUKS2 container %d bytes) exceeds partition capacity (%d bytes)", plainSize, luksSize, maxLuksSize)
+	}
+	return luksSize, nil
+}
+
 const sparseCopyBufSize = 1 << 20 // 1 MiB
 
 // partitionExtent describes the byte offset and size of a GPT partition inside
@@ -667,7 +696,7 @@ func (im *Imager) packVfatPartition(partImg, srcDir, label, volID string, ext pa
 	return writeSparsePartition(im.imagePath, ext.offsetBytes, partImg, ext.sizeBytes)
 }
 
-func (im *Imager) packBtrfsPartition(partImg, srcDir, label, fsUUID string, sizeBytes int64, compress string) error {
+func (im *Imager) packBtrfsPartition(partImg, srcDir, label, fsUUID string, sizeBytes int64, compress string, shrink bool) error {
 	// Ensure root btrfs inode inherits 0755 instead of os.MkdirTemp's 0700.
 	if err := os.Chmod(srcDir, 0o755); err != nil {
 		return fmt.Errorf("failed to chmod %s to 0755: %w", srcDir, err)
@@ -679,7 +708,11 @@ func (im *Imager) packBtrfsPartition(partImg, srcDir, label, fsUUID string, size
 	if compress != "" {
 		args = append(args, "--compress", compress)
 	}
-	args = append(args, "--rootdir", srcDir, partImg)
+	args = append(args, "--rootdir", srcDir)
+	if shrink {
+		args = append(args, "--shrink")
+	}
+	args = append(args, partImg)
 	if err := im.runCmd("mkfs.btrfs", args...); err != nil {
 		return fmt.Errorf("mkfs.btrfs --rootdir failed for %s: %w", partImg, err)
 	}
@@ -764,7 +797,7 @@ func (im *Imager) packImagePartitionsLocked() error {
 			return err
 		}
 	case "btrfs":
-		if err := im.packBtrfsPartition(bootImg, bootSrc, "MB"+dateLabel, l.bootFsUUID, l.boot.sizeBytes, ""); err != nil {
+		if err := im.packBtrfsPartition(bootImg, bootSrc, "MB"+dateLabel, l.bootFsUUID, l.boot.sizeBytes, "", false); err != nil {
 			return err
 		}
 		if err := writeSparsePartition(im.imagePath, l.boot.offsetBytes, bootImg, l.boot.sizeBytes); err != nil {
@@ -781,21 +814,26 @@ func (im *Imager) packImagePartitionsLocked() error {
 	// p3: ROOT (btrfs, optional rootless LUKS2)
 	rootImg := filepath.Join(packDir, "part3.img")
 	if im.encrypted {
-		luksSize, err := alignedLuksContainerSize(l.root.sizeBytes)
+		maxLuksSize, err := alignedLuksContainerSize(l.root.sizeBytes)
 		if err != nil {
 			return err
 		}
 		plainImg := filepath.Join(packDir, "part3_plain.img")
-		im.Print("Packing encrypted ROOT partition (p3, btrfs+LUKS2, %d bytes) ...\n", luksSize)
-		if err := im.packBtrfsPartition(plainImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, luksSize-luksReduceBytes, "zstd:6"); err != nil {
+		im.Print("Packing compact encrypted ROOT partition (p3, btrfs+LUKS2, capacity %d bytes) ...\n", maxLuksSize)
+		if err := im.packBtrfsPartition(plainImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, maxLuksSize-luksReduceBytes, "zstd:6", true); err != nil {
 			return err
 		}
+		luksSize, err := compactLuksContainerSize(plainImg, maxLuksSize)
+		if err != nil {
+			return err
+		}
+		im.Print("Sizing LUKS2 container to %d bytes (sparse tail: %d bytes of %d bytes)\n", luksSize, l.root.sizeBytes-luksSize, l.root.sizeBytes)
 		if err := im.encryptPartitionRootless(plainImg, rootImg, luksSize, l.luksUUID); err != nil {
 			return err
 		}
 	} else {
 		im.Print("Packing ROOT partition (p3, btrfs, %d bytes) ...\n", l.root.sizeBytes)
-		if err := im.packBtrfsPartition(rootImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, l.root.sizeBytes, "zstd:6"); err != nil {
+		if err := im.packBtrfsPartition(rootImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, l.root.sizeBytes, "zstd:6", false); err != nil {
 			return err
 		}
 	}

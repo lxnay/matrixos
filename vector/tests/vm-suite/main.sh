@@ -326,6 +326,34 @@ test.fs_preservation() {
         echo "cp --reflink=always failed on /var/tmp"
         return 1
     fi
+
+    # Verify systemd-growfs-root.service expanded /sysroot to fill its block device.
+    local root_src=""
+    root_src=$(findmnt -n -o SOURCE /sysroot 2>/dev/null || findmnt -n -o SOURCE / 2>/dev/null || true)
+    root_src="${root_src%%\[*}"
+    if [[ ! -b "${root_src}" ]]; then
+        echo "Expected block device backing /sysroot, got '${root_src}'"
+        return 1
+    fi
+    local dev_bytes=""
+    local fs_bytes=""
+    if ! dev_bytes=$(blockdev --getsize64 "${root_src}"); then
+        echo "Failed to determine block device size for ${root_src}"
+        return 1
+    fi
+    if ! fs_bytes=$(df -B1 --output=size /sysroot | tail -n 1 | tr -d '[:space:]'); then
+        echo "Failed to determine filesystem size for /sysroot"
+        return 1
+    fi
+    if ! [[ "${dev_bytes}" =~ ^[0-9]+$ ]] || ! [[ "${fs_bytes}" =~ ^[0-9]+$ ]] || [[ "${dev_bytes}" -le 0 ]]; then
+        echo "Invalid growfs size values: dev_bytes='${dev_bytes}' fs_bytes='${fs_bytes}'"
+        return 1
+    fi
+    local min_bytes=$(( dev_bytes * 90 / 100 ))
+    if [[ "${fs_bytes}" -lt "${min_bytes}" ]]; then
+        echo "Root filesystem did not grow to fill ${root_src}: fs_bytes=${fs_bytes} < 90% of dev_bytes=${dev_bytes} (${min_bytes})"
+        return 1
+    fi
 }
 
 test.flatpak() {
