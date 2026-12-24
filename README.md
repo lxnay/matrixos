@@ -304,7 +304,19 @@ setup script once as root:
 sudo ./dev/install.sh
 ```
 
-Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md), [docs/designs/rootless-releases.md](docs/designs/rootless-releases.md), and [docs/designs/rootless-imager.md](docs/designs/rootless-imager.md) for architecture details.
+Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. `dev/install.sh` requires a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) and checks CPU virtualization / `/dev/kvm` access (warning with nested-virtualization hints for AMD Ryzen / Intel hosts when unavailable). See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md), [docs/designs/rootless-releases.md](docs/designs/rootless-releases.md), and [docs/designs/rootless-imager.md](docs/designs/rootless-imager.md) for architecture details.
+
+#### Running in Docker (Optional)
+
+For a portable **Debian Trixie slim** build container (with `cgroup: private`, tight seccomp profile, `/dev/kvm`, and a unified reflink-capable `/data` volume), see [dev/docker/README.md](dev/docker/README.md):
+
+```shell
+cd dev/docker
+cp .env.example .env
+# Edit .env with your host btrfs/XFS data dir and private keys path.
+docker compose build
+docker compose up
+```
 
 #### Running Builds
 

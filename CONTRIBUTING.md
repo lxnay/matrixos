@@ -11,7 +11,7 @@ The following areas do not require OSTree, the rootless build host setup, or sig
 - Documentation (`README.md`, `SECURITY.md`, etc.)
 - CI/CD workflows (`.github/workflows/`)
 
-Changes to the build layers (`build/seeders/`), release hooks (`release/`), or image creation (`image/`) require a Linux build host configured for rootless builds (one-time `sudo ./dev/install.sh`, tools verified by `./vector/vector dev check`), OSTree, and significant disk and RAM. Please discuss these in an issue before starting work.
+Changes to the build layers (`build/seeders/`), release hooks (`release/`), or image creation (`image/`) require a Linux build host configured for rootless builds (one-time `sudo ./dev/install.sh` on a reflink-capable filesystem such as btrfs/XFS/bcachefs, tools verified by `./vector/vector dev check`, or the portable container under `dev/docker/`), OSTree, and significant disk and RAM. Please discuss these in an issue before starting work.
 
 ## Getting started
 
