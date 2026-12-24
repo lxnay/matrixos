@@ -296,11 +296,11 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1 (using a dele
 The recommended way to build matrixOS (especially on build servers, fresh machines, or CI) is the portable, non-privileged **Debian Trixie slim** container under [dev/docker/](dev/docker/README.md). It mounts the repository directly at `/matrixos` (so all settings and paths come straight from `conf/matrixos.conf`), uses `cgroup: private` with zero capabilities for `builder`, and passes `/dev/kvm` through for VM smoke tests before invoking `./dev/build.sh`:
 
 ```shell
-# Run the full pipeline or any stage directly via dev/docker-build.sh:
-./dev/docker-build.sh
-./dev/docker-build.sh seeds --only-seeders=00-bedrock,10-server --verbose
-./dev/docker-build.sh releases --only-seeders=00-bedrock,10-server
-./dev/docker-build.sh image --ref matrixos/amd64/dev/server --local-ostree
+# Run the full pipeline or any stage directly via dev/docker/build.sh:
+./dev/docker/build.sh
+./dev/docker/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+./dev/docker/build.sh releases --only-seeders=00-bedrock,10-server
+./dev/docker/build.sh image --ref matrixos/amd64/dev/server --local-ostree
 
 # Rebuild the container image after changing dev/docker/Dockerfile:
 docker compose -f dev/docker/compose.yml build

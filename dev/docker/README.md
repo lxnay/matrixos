@@ -7,16 +7,17 @@ Minimal **Debian Trixie slim** container for running the **Seeder -> Releaser ->
 - [Dockerfile](Dockerfile) — Single-stage `debian:trixie-slim` image with `golang-go` from `trixie-backports` and the packages required for seeding, releasing, imaging, and QEMU/KVM smoke tests.
 - [compose.yml](compose.yml) — Non-privileged Compose setup with `cgroup: private`, minimal capabilities dropped to zero via `setpriv --inh-caps=-all` before running `builder`, `/dev/kvm`, and a single `../..:/matrixos` bind mount.
 - [entrypoint.sh](entrypoint.sh) — Matches `builder` UID/GID to the mounted `/matrixos` checkout, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` before `exec`ing the command.
+- [build.sh](build.sh) — Thin wrapper around `docker compose run --rm matrixos-builder ./dev/build.sh`.
 
 ## Usage
 
-From the repository root, use [../docker-build.sh](../docker-build.sh) (it wraps `docker compose -f dev/docker/compose.yml run --rm matrixos-builder ./dev/build.sh`):
+From the repository root, use [build.sh](build.sh):
 
 ```bash
-./dev/docker-build.sh
-./dev/docker-build.sh seeds --only-seeders=00-bedrock,10-server --verbose
-./dev/docker-build.sh releases --only-seeders=00-bedrock,10-server
-./dev/docker-build.sh image --ref matrixos/amd64/dev/server --local-ostree
+./dev/docker/build.sh
+./dev/docker/build.sh seeds --only-seeders=00-bedrock,10-server --verbose
+./dev/docker/build.sh releases --only-seeders=00-bedrock,10-server
+./dev/docker/build.sh image --ref matrixos/amd64/dev/server --local-ostree
 
 # Rebuild the container image after changing Dockerfile:
 docker compose -f dev/docker/compose.yml build
