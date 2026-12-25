@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/runner"
@@ -31,17 +32,82 @@ func TestRetryableCmd_SuccessOnFirstAttempt(t *testing.T) {
 	}
 }
 
+func disableRetryDelay(t *testing.T) {
+	t.Helper()
+	orig := retryInitialDelay
+	retryInitialDelay = 0
+	t.Cleanup(func() { retryInitialDelay = orig })
+}
+
+func TestRetryBackoff(t *testing.T) {
+	tests := []struct {
+		attempt int
+		want    time.Duration
+	}{
+		{0, 2 * time.Second},
+		{1, 2 * time.Second},
+		{2, 4 * time.Second},
+		{3, 8 * time.Second},
+		{4, 16 * time.Second},
+		{5, 32 * time.Second},
+		{6, 60 * time.Second},
+		{7, 60 * time.Second},
+		{100, 60 * time.Second},
+	}
+	for _, tc := range tests {
+		if got := retryBackoff(tc.attempt); got != tc.want {
+			t.Errorf("retryBackoff(%d) = %s, want %s", tc.attempt, got, tc.want)
+		}
+	}
+
+	t.Run("zero initial delay", func(t *testing.T) {
+		disableRetryDelay(t)
+		if got := retryBackoff(3); got != 0 {
+			t.Errorf("retryBackoff(3) with 0 initial delay = %s, want 0", got)
+		}
+	})
+
+	t.Run("initial delay exceeding max is clamped", func(t *testing.T) {
+		origInit, origMax := retryInitialDelay, retryMaxDelay
+		retryInitialDelay = 90 * time.Second
+		retryMaxDelay = 60 * time.Second
+		t.Cleanup(func() {
+			retryInitialDelay = origInit
+			retryMaxDelay = origMax
+		})
+		if got := retryBackoff(1); got != 60*time.Second {
+			t.Errorf("retryBackoff(1) = %s, want 60s", got)
+		}
+	})
+}
+
 func TestRetryableCmd_AllAttemptsFail(t *testing.T) {
+	disableRetryDelay(t)
+
 	wantErr := errors.New("broken")
 	mr := &runner.MockRunner{FailOn: -1, Err: wantErr}
 	s := newTestSeeder()
 	s.runner = mr.Run
 
-	// We override sleep indirectly: since the mock fails immediately,
-	// we just verify the error message and number of attempts.
-	// NOTE: This test will sleep 5s per retry in real code. To avoid
-	// that, we use tries=1.
-	err := s.RetryableCmd(1, "fail-cmd")
+	err := s.RetryableCmd(3, "fail-cmd")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !errors.Is(err, wantErr) {
+		t.Errorf("got error %v, want %v", err, wantErr)
+	}
+	if len(mr.Calls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(mr.Calls))
+	}
+}
+
+func TestRetryableCmd_ZeroTriesRunsOnce(t *testing.T) {
+	wantErr := errors.New("broken")
+	mr := &runner.MockRunner{FailOn: -1, Err: wantErr}
+	s := newTestSeeder()
+	s.runner = mr.Run
+
+	err := s.RetryableCmd(0, "fail-cmd")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -54,16 +120,14 @@ func TestRetryableCmd_AllAttemptsFail(t *testing.T) {
 }
 
 func TestRetryableCmd_SucceedsAfterRetry(t *testing.T) {
+	disableRetryDelay(t)
+
 	// Fail on first call (index 0), succeed on second.
 	wantErr := errors.New("transient")
 	mr := runner.NewMockRunnerFailOnCall(0, wantErr)
 	s := newTestSeeder()
 	s.runner = mr.Run
 
-	// NOTE: tries=2 means one retry after one failure, but real code
-	// sleeps 5s between retries. Using tries=2 to test the retry path
-	// while accepting the cost. For fast tests, tries=1 was tested above.
-	// We accept the 5s sleep in CI.
 	err := s.RetryableCmd(2, "retry-cmd")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
