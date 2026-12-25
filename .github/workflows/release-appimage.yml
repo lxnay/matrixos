@@ -1,0 +1,90 @@
+name: Build and Release AppImage
+
+on:
+  push:
+    tags:
+      - 'appimage-*'
+      - '!appimage-latest'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-appimage
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build, Verify, and Publish AppImage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            dev/appimage/gui/go.sum
+
+      - name: Install Host Test Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bats \
+            pkg-config \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev
+
+      - name: Build AppImage
+        run: ./dev/appimage/build.sh
+
+      - name: Verify AppImage and Run Tests
+        run: ./dev/appimage/test.sh --verify-appimage
+
+      - name: Upload Workflow Artifact (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: matrixOS-Builder-x86_64.AppImage
+          path: |
+            out/appimage/matrixOS-Builder-x86_64.AppImage
+            out/appimage/matrixOS-Builder-x86_64.AppImage.sha256
+          retention-days: 7
+
+      - name: Publish Versioned GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/appimage-') && github.ref_name != 'appimage-latest'
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          make_latest: 'false'
+          files: |
+            out/appimage/matrixOS-Builder-x86_64.AppImage
+            out/appimage/matrixOS-Builder-x86_64.AppImage.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update Rolling appimage-latest Tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/appimage-') && github.ref_name != 'appimage-latest'
+        run: |
+          git tag -f appimage-latest "${GITHUB_SHA}"
+          git push -f origin refs/tags/appimage-latest
+
+      - name: Update Rolling appimage-latest Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/appimage-') && github.ref_name != 'appimage-latest'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: appimage-latest
+          name: matrixOS Builder AppImage (latest)
+          body: "Rolling mirror of the latest tagged AppImage release (`${{ github.ref_name }}`)."
+          make_latest: 'false'
+          files: |
+            out/appimage/matrixOS-Builder-x86_64.AppImage
+            out/appimage/matrixOS-Builder-x86_64.AppImage.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

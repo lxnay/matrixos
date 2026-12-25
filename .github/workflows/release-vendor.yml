@@ -10,6 +10,7 @@ permissions:
 jobs:
   build-and-upload:
     name: Vendor and Upload
+    if: "!startsWith(github.event.release.tag_name, 'appimage-')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -21,19 +22,21 @@ jobs:
           go-version: '1.27.0'
 
       - name: Vendor Dependencies
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
           echo "::group::Go Mod Vendor"
           go mod tidy
           go mod vendor
           echo "::endgroup::"
 
-          ASSET_NAME="matrixos-${{ github.ref_name }}-vendor.tar.gz"
+          ASSET_NAME="matrixos-${REF_NAME}-vendor.tar.gz"
 
-          echo "Creating archive: $ASSET_NAME"
-          tar --exclude='.git' --exclude='.github' -czf "/tmp/$ASSET_NAME" .
+          echo "Creating archive: ${ASSET_NAME}"
+          tar --exclude='.git' --exclude='.github' -czf "/tmp/${ASSET_NAME}" .
 
-          mv "/tmp/$ASSET_NAME" .
-          echo "ASSET_NAME=$ASSET_NAME" >> $GITHUB_ENV
+          mv -- "/tmp/${ASSET_NAME}" .
+          echo "ASSET_NAME=${ASSET_NAME}" >> "${GITHUB_ENV}"
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v1
