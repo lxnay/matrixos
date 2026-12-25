@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>matrixOS Builder</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">M</div>
+      <div>
+        <h1>matrixOS Builder</h1>
+        <p class="subtitle">Stage 0 MicroVM · Boot &amp; Test · Flash USB</p>
+      </div>
+    </div>
+    <div id="preflight-badges" class="badges"></div>
+    <div class="topbar-actions">
+      <button id="btn-load" class="btn btn-secondary">Load Config</button>
+      <button id="btn-save" class="btn btn-secondary">Save Config</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel config-panel">
+      <div class="card">
+        <h2>Pipeline</h2>
+        <label class="field">
+          <span>Stage</span>
+          <select id="subcommand">
+            <option value="all">Full Pipeline (seeds → releases → images)</option>
+            <option value="seeds">Seeds only</option>
+            <option value="releases">Releases only</option>
+            <option value="images">Images only</option>
+          </select>
+        </label>
+        <div class="field">
+          <span>Flavors</span>
+          <div class="chips" id="flavors">
+            <label class="chip"><input type="checkbox" value="00-bedrock" checked> 00-bedrock</label>
+            <label class="chip"><input type="checkbox" value="10-server" checked> 10-server</label>
+            <label class="chip"><input type="checkbox" value="20-gnome" checked> 20-gnome</label>
+            <label class="chip"><input type="checkbox" value="21-cosmic" checked> 21-cosmic</label>
+          </div>
+        </div>
+        <div class="checks-grid">
+          <label><input type="checkbox" id="resume"> Resume seeders</label>
+          <label><input type="checkbox" id="forceRelease"> Force release</label>
+          <label><input type="checkbox" id="forceImages"> Force images</label>
+          <label><input type="checkbox" id="skipImages"> Skip images</label>
+          <label><input type="checkbox" id="verbose"> Verbose logs</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Repository &amp; Keys</h2>
+        <label class="field">
+          <span>Git Repo URL</span>
+          <input type="text" id="gitRepo" placeholder="https://github.com/lxnay/matrixos.git">
+        </label>
+        <label class="field">
+          <span>Git Branch (optional)</span>
+          <input type="text" id="gitBranch" placeholder="default branch">
+        </label>
+        <label class="field">
+          <span>Local Repo Path (optional, overrides URL)</span>
+          <div class="input-row">
+            <input type="text" id="localRepoPath" placeholder="Use remote Git URL">
+            <button type="button" class="btn btn-small" data-browse="localRepoPath">Browse</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Private Keys Dir (optional)</span>
+          <div class="input-row">
+            <input type="text" id="privateKeysDir" placeholder="Unsigned build">
+            <button type="button" class="btn btn-small" data-browse="privateKeysDir">Browse</button>
+          </div>
+        </label>
+        <label class="inline-check"><input type="checkbox" id="enableGpg"> Enable OSTree GPG signing</label>
+      </div>
+
+      <div class="card">
+        <h2>Image &amp; Encryption</h2>
+        <div class="two-col">
+          <label class="field">
+            <span>Bootloader</span>
+            <select id="bootloader">
+              <option value="systemd-boot">systemd-boot</option>
+              <option value="grub">grub</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Boot FS</span>
+            <select id="bootFilesystemType">
+              <option value="vfat">vfat</option>
+              <option value="btrfs">btrfs</option>
+            </select>
+          </label>
+        </div>
+        <div class="two-col">
+          <label class="field">
+            <span>Image Size</span>
+            <input type="text" id="imageSize" value="32G">
+          </label>
+          <div class="checks-stack">
+            <label><input type="checkbox" id="createQcow2" checked> Create QCOW2</label>
+            <label><input type="checkbox" id="imageTests"> VM Smoke Tests</label>
+          </div>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="encryption"> Enable LUKS2 Root Encryption</label>
+        <label class="field" id="encKeyField" hidden>
+          <span>Encryption Key (passphrase or guest path)</span>
+          <input type="password" id="encryptionKey" placeholder="Passphrase">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Stage 0 VM &amp; Storage</h2>
+        <div class="three-col">
+          <label class="field">
+            <span>RAM (GiB)</span>
+            <input type="number" id="vmMemoryGiB" min="2" max="256" value="8">
+          </label>
+          <label class="field">
+            <span>vCPUs</span>
+            <input type="number" id="vmCPUs" min="1" max="128" value="4">
+          </label>
+          <label class="field">
+            <span>Disk (GiB)</span>
+            <input type="number" id="diskSizeGiB" min="20" max="2048" value="120">
+          </label>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM hardware acceleration</label>
+        <label class="field">
+          <span>Cache Dir (sparse btrfs workspace.img)</span>
+          <div class="input-row">
+            <input type="text" id="cacheDir">
+            <button type="button" class="btn btn-small" data-browse="cacheDir">Browse</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Output Dir (exported images)</span>
+          <div class="input-row">
+            <input type="text" id="outputDir">
+            <button type="button" class="btn btn-small" data-browse="outputDir">Browse</button>
+          </div>
+        </label>
+        <div class="maintenance-row">
+          <button type="button" id="btn-clean-chroots" class="btn btn-small">Clean Chroots</button>
+          <button type="button" id="btn-wipe-cache" class="btn btn-small btn-danger-outline">Wipe Cache Disk</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel runtime-panel">
+      <nav class="tabs" role="tablist">
+        <button type="button" role="tab" aria-selected="true" class="tab active" data-tab="build">Build</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" data-tab="boot">Boot &amp; Test</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" data-tab="flash">Flash USB</button>
+      </nav>
+
+      <!-- TAB 1: BUILD -->
+      <div id="tab-build" class="tab-pane active">
+        <div class="run-bar">
+          <button id="btn-build" class="btn btn-primary">Start Build</button>
+          <button id="btn-check" class="btn btn-secondary">Check Environment</button>
+          <button id="btn-stop" class="btn btn-danger" disabled>Stop</button>
+          <span id="run-state" class="run-state">Idle</span>
+        </div>
+
+        <div id="warnings-box" class="warnings" hidden></div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>Stage 0 Console</span>
+            <div class="terminal-tools">
+              <label class="autoscroll"><input type="checkbox" id="autoscroll" checked> Auto-scroll</label>
+              <button id="btn-copy" class="btn btn-small">Copy</button>
+              <button id="btn-clear" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <pre id="terminal" class="terminal"></pre>
+        </div>
+
+        <div id="summary-card" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="summary-title">Completed</h2>
+            <span id="summary-meta" class="summary-meta"></span>
+          </div>
+          <div id="summary-body" class="summary-body"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: BOOT & TEST -->
+      <div id="tab-boot" class="tab-pane">
+        <div class="card">
+          <h2>Boot Image or USB/EFI Drive</h2>
+          <p class="hint">Boots via bundled OVMF UEFI firmware. With RAM snapshot checked (default), writes stay in memory and the original image or drive hash is never modified. Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack transparently to a temporary sparse file cleaned up on exit.</p>
+          <label class="field">
+            <span>Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</span>
+            <div class="input-row">
+              <select id="bootImageSelect"><option value="">No bootable images or drives found</option></select>
+              <button type="button" id="btn-boot-refresh" class="btn btn-small">Refresh</button>
+              <button type="button" id="btn-boot-browse" class="btn btn-small">Browse</button>
+            </div>
+          </label>
+          <div id="boot-disk-warn" class="warnings" hidden></div>
+          <div class="three-col">
+            <label class="field">
+              <span>Display Mode</span>
+              <select id="bootDisplayMode">
+                <option value="serial">Serial Console (embedded)</option>
+                <option value="graphical">Graphical Window (QEMU)</option>
+                <option value="vnc">VNC (127.0.0.1:5900)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>RAM (GiB)</span>
+              <input type="number" id="bootMemoryGiB" min="2" max="128" value="4">
+            </label>
+            <label class="field">
+              <span>vCPUs</span>
+              <input type="number" id="bootCPUs" min="1" max="64" value="4">
+            </label>
+          </div>
+          <div class="two-col">
+            <label class="field">
+              <span>SSH Port Forward (0 = off, 1024–65535)</span>
+              <input type="number" id="bootSSHPort" min="0" max="65535" value="2222">
+            </label>
+            <label class="inline-check align-end"><input type="checkbox" id="bootUseKVM" checked> Use KVM acceleration</label>
+          </div>
+          <label class="inline-check">
+            <input type="checkbox" id="bootSnapshot" checked>
+            Discard writes on exit (RAM snapshot, preserves image hash)
+          </label>
+        </div>
+
+        <div class="run-bar">
+          <button id="btn-boot-start" class="btn btn-primary">Boot Image</button>
+          <button id="btn-boot-stop" class="btn btn-danger" disabled>Stop VM</button>
+          <span id="boot-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>Test VM Serial Console</span>
+            <button id="btn-boot-clear" class="btn btn-small">Clear</button>
+          </div>
+          <pre id="boot-terminal" class="terminal"></pre>
+        </div>
+
+        <div id="boot-summary" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="boot-summary-title">VM Stopped</h2>
+            <span id="boot-summary-meta" class="summary-meta"></span>
+          </div>
+          <div id="boot-summary-body" class="summary-body"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: FLASH USB -->
+      <div id="tab-flash" class="tab-pane">
+        <div class="card">
+          <h2>Flash Image to Removable USB Stick</h2>
+          <p class="hint">Only removable USB whole disks that are not backing <code>/</code>, <code>/boot</code>, <code>/home</code>, or <code>/efi</code> are listed. Mounted drives/partitions on the target stick are unmounted before flashing. Decompression runs unprivileged; <code>pkexec</code> is requested only if needed to unmount or write the block device.</p>
+          <label class="field">
+            <span>Image File (<code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</span>
+            <div class="input-row">
+              <select id="flashImageSelect"><option value="">No flashable images found in Output Dir</option></select>
+              <button type="button" id="btn-flash-img-refresh" class="btn btn-small">Refresh</button>
+              <button type="button" id="btn-flash-browse" class="btn btn-small">Browse</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Target USB Drive</span>
+            <div class="input-row">
+              <select id="flashDeviceSelect"><option value="">Click Refresh to scan USB drives</option></select>
+              <button type="button" id="btn-flash-dev-refresh" class="btn btn-small">Refresh</button>
+            </div>
+          </label>
+          <div id="flash-mounted-warn" class="warnings" hidden></div>
+          <label class="inline-check danger-check">
+            <input type="checkbox" id="flashConfirm">
+            I understand ALL data on the selected USB drive will be permanently erased.
+          </label>
+        </div>
+
+        <div class="run-bar">
+          <button id="btn-flash-start" class="btn btn-danger" disabled>Flash to USB</button>
+          <button id="btn-flash-stop" class="btn btn-secondary" disabled>Stop</button>
+          <span id="flash-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>USB Flash Log</span>
+            <button id="btn-flash-clear" class="btn btn-small">Clear</button>
+          </div>
+          <pre id="flash-terminal" class="terminal"></pre>
+        </div>
+
+        <div id="flash-summary" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="flash-summary-title">Flash Complete</h2>
+            <span id="flash-summary-meta" class="summary-meta"></span>
+          </div>
+          <div id="flash-summary-body" class="summary-body"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+.git/
+private/
+out/
+ostree/
+locks/
+logs/
+screenshots/
+dev/appimage/screenshots/
+conf/*.conf.d/

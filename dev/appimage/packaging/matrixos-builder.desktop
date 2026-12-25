@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=matrixOS Builder
+Comment=Build matrixOS images in an isolated Stage 0 MicroVM
+Exec=matrixos-builder-gui
+Icon=matrixos-builder
+Terminal=false
+Categories=Development;System;

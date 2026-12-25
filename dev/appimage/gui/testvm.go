@@ -1,0 +1,713 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"matrixos/vector/lib/config"
+	"matrixos/vector/lib/filesystems"
+)
+
+const (
+	efiPartitionTypeGUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+	maxSerialLineBytes   = 64 * 1024
+)
+
+// BootableDisk describes a non-OS USB or EFI whole disk eligible for read-only snapshot boot.
+type BootableDisk struct {
+	Path      string   `json:"path"`
+	Name      string   `json:"name"`
+	Vendor    string   `json:"vendor"`
+	Model     string   `json:"model"`
+	SizeBytes int64    `json:"sizeBytes"`
+	SizeHuman string   `json:"sizeHuman"`
+	IsUSB     bool     `json:"isUSB"`
+	HasEFI    bool     `json:"hasEFI"`
+	Readable  bool     `json:"readable"`
+	Mounted   []string `json:"mounted"`
+}
+
+// TestVMOptions configures a QEMU/OVMF test boot of a built image or non-OS USB/EFI drive.
+type TestVMOptions struct {
+	ImagePath     string `json:"imagePath"`
+	MemoryGiB     int    `json:"memoryGiB"`
+	CPUs          int    `json:"cpus"`
+	DisplayMode   string `json:"displayMode"` // serial, graphical, vnc
+	UseKVM        bool   `json:"useKVM"`
+	SSHPort       int    `json:"sshPort"`                 // 0 disables forwarding
+	CacheDir      string `json:"cacheDir,omitempty"`      // disk-backed temp dir for compressed unpacking
+	PersistWrites bool   `json:"persistWrites,omitempty"` // false = RAM -snapshot (preserves hash)
+}
+
+// TestVMResult reports the outcome of a test VM session.
+type TestVMResult struct {
+	Success       bool   `json:"success"`
+	ImagePath     string `json:"imagePath"`
+	Duration      string `json:"duration"`
+	PersistWrites bool   `json:"persistWrites"`
+	Error         string `json:"error,omitempty"`
+}
+
+func parseUeventKV(path string) map[string]string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func hasEFIPartition(devDir, diskName, udevDataDir string) bool {
+	entries, err := os.ReadDir(devDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !isDiskOrPartition("/dev/"+e.Name(), diskName) {
+			continue
+		}
+		kv := parseUeventKV(filepath.Join(devDir, e.Name(), "uevent"))
+		if kv == nil {
+			continue
+		}
+		if udevDataDir != "" && kv["MAJOR"] != "" && kv["MINOR"] != "" {
+			udevPath := filepath.Join(udevDataDir, "b"+kv["MAJOR"]+":"+kv["MINOR"])
+			if data, err := os.ReadFile(udevPath); err == nil {
+				lower := strings.ToLower(string(data))
+				if strings.Contains(lower, "e:id_part_entry_type="+efiPartitionTypeGUID) {
+					return true
+				}
+			}
+		}
+		partName := strings.ToLower(kv["PARTNAME"])
+		if strings.Contains(partName, "efi") || strings.Contains(partName, "esp") {
+			return true
+		}
+	}
+	return false
+}
+
+// listBootableDisksFrom returns non-OS whole disks that are USB or contain an EFI partition.
+func listBootableDisksFrom(sysBlockDir, mountsPath, udevDataDir string) ([]BootableDisk, error) {
+	entries, err := os.ReadDir(sysBlockDir)
+	if err != nil {
+		return nil, err
+	}
+	var disks []BootableDisk
+	for _, e := range entries {
+		name := e.Name()
+		if isIgnoredBlockName(name) {
+			continue
+		}
+		devDir := filepath.Join(sysBlockDir, name)
+		sectors, err := strconv.ParseInt(readTrimmedFile(filepath.Join(devDir, "size")), 10, 64)
+		if err != nil || sectors <= 0 {
+			continue
+		}
+		if hasBlockHolders(devDir, name) {
+			continue
+		}
+		mounted, protected, err := parseMountsForDisk(mountsPath, name)
+		if err != nil {
+			return nil, err
+		}
+		if protected {
+			continue
+		}
+		resolved, _ := filepath.EvalSymlinks(devDir)
+		isUSB := strings.Contains(resolved, "/usb")
+		hasEFI := hasEFIPartition(devDir, name, udevDataDir)
+		if !isUSB && !hasEFI {
+			continue
+		}
+		devPath := "/dev/" + name
+		readable := false
+		if f, err := os.OpenFile(devPath, os.O_RDONLY, 0); err == nil {
+			_ = f.Close()
+			readable = true
+		}
+		sizeBytes := sectors * 512
+		disks = append(disks, BootableDisk{
+			Path:      devPath,
+			Name:      name,
+			Vendor:    readTrimmedFile(filepath.Join(devDir, "device", "vendor")),
+			Model:     readTrimmedFile(filepath.Join(devDir, "device", "model")),
+			SizeBytes: sizeBytes,
+			SizeHuman: formatBytesHuman(sizeBytes),
+			IsUSB:     isUSB,
+			HasEFI:    hasEFI,
+			Readable:  readable,
+			Mounted:   mounted,
+		})
+	}
+	sort.Slice(disks, func(i, j int) bool { return disks[i].Path < disks[j].Path })
+	return disks, nil
+}
+
+// ListBootableDisks lists non-OS USB and EFI whole disks eligible for snapshot booting.
+func ListBootableDisks() ([]BootableDisk, error) {
+	return listBootableDisksFrom("/sys/block", "/proc/mounts", "/run/udev/data")
+}
+
+// ListBootableImages lists .qcow2, .img, .img.xz, .img.gz, and .img.bz2 images in dir, newest first.
+func ListBootableImages(dir string) []ArtifactInfo {
+	return listImagesByExt(dir, bootableImageExts)
+}
+
+func validateBootableDisk(opts TestVMOptions, sysBlockDir, mountsPath, udevDataDir string) (string, error) {
+	if opts.PersistWrites {
+		return "", errors.New("physical drives can only be booted in read-only RAM snapshot mode")
+	}
+	disks, err := listBootableDisksFrom(sysBlockDir, mountsPath, udevDataDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to enumerate bootable disks: %w", err)
+	}
+	found := false
+	for _, d := range disks {
+		if d.Path == opts.ImagePath {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("target %s is not a non-OS USB or EFI whole disk", opts.ImagePath)
+	}
+	st, err := os.Stat(opts.ImagePath)
+	if err != nil || st.Mode()&os.ModeDevice == 0 || st.Mode()&os.ModeCharDevice != 0 {
+		return "", fmt.Errorf("block device not found: %s", opts.ImagePath)
+	}
+	f, err := os.OpenFile(opts.ImagePath, os.O_RDONLY, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			user := os.Getenv("USER")
+			if user == "" {
+				user = "$USER"
+			}
+			return "", fmt.Errorf("cannot read %s (permission denied). Grant read access with: sudo setfacl -m u:%s:r %s", opts.ImagePath, user, opts.ImagePath)
+		}
+		return "", fmt.Errorf("failed to open %s: %w", opts.ImagePath, err)
+	}
+	_ = f.Close()
+	return "raw", nil
+}
+
+// ValidateTestVMOptions checks image/drive target and VM options before booting.
+func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
+	if opts.ImagePath == "" {
+		return "", errors.New("missing image path")
+	}
+	var format string
+	if wholeDiskRe.MatchString(opts.ImagePath) {
+		var err error
+		format, err = validateBootableDisk(opts, "/sys/block", "/proc/mounts", "/run/udev/data")
+		if err != nil {
+			return "", err
+		}
+	} else {
+		switch {
+		case strings.HasSuffix(opts.ImagePath, ".qcow2"):
+			format = "qcow2"
+		case isRawOrCompressedImage(opts.ImagePath):
+			format = "raw"
+		default:
+			return "", fmt.Errorf("unsupported image format %q (expected .qcow2, .img, .img.xz, .img.gz, .img.bz2, or a non-OS USB/EFI /dev/<disk>)", filepath.Base(opts.ImagePath))
+		}
+		st, err := os.Stat(opts.ImagePath)
+		if err != nil || !st.Mode().IsRegular() {
+			return "", fmt.Errorf("image file not found or not a regular file: %s", opts.ImagePath)
+		}
+		if opts.PersistWrites && isCompressedRawImage(opts.ImagePath) {
+			return "", errors.New("compressed images cannot persist writes; enable snapshot mode or decompress first")
+		}
+	}
+	switch opts.DisplayMode {
+	case "serial", "graphical", "vnc":
+	default:
+		return "", fmt.Errorf("invalid display mode %q (want serial|graphical|vnc)", opts.DisplayMode)
+	}
+	if opts.MemoryGiB < 2 {
+		return "", fmt.Errorf("memoryGiB must be >= 2 (got %d)", opts.MemoryGiB)
+	}
+	if opts.CPUs < 1 {
+		return "", fmt.Errorf("CPUs must be >= 1 (got %d)", opts.CPUs)
+	}
+	if opts.SSHPort != 0 && (opts.SSHPort < 1024 || opts.SSHPort > 65535) {
+		return "", fmt.Errorf("sshPort must be 0 or between 1024 and 65535 (got %d)", opts.SSHPort)
+	}
+	return format, nil
+}
+
+// BuildTestVMQemuArgs constructs non-destructive (-snapshot) UEFI QEMU arguments.
+func BuildTestVMQemuArgs(opts TestVMOptions, format, ovmfCode, ovmfVarsCopy string) ([]string, error) {
+	for _, req := range [][2]string{
+		{"imagePath", opts.ImagePath},
+		{"format", format},
+		{"ovmfCode", ovmfCode},
+		{"ovmfVarsCopy", ovmfVarsCopy},
+	} {
+		if req[1] == "" {
+			return nil, fmt.Errorf("missing required test VM option %s", req[0])
+		}
+	}
+
+	netdev := "user,id=net0"
+	if opts.SSHPort > 0 {
+		netdev += fmt.Sprintf(",hostfwd=tcp:127.0.0.1:%d-:22", opts.SSHPort)
+	}
+	absImage := opts.ImagePath
+	if abs, err := filepath.Abs(opts.ImagePath); err == nil {
+		absImage = abs
+	}
+	args := []string{
+		"-machine", "q35",
+		"-m", fmt.Sprintf("%dG", opts.MemoryGiB),
+		"-smp", strconv.Itoa(opts.CPUs),
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + escapeQemuOpt(ovmfCode),
+		"-drive", "if=pflash,format=raw,file=" + escapeQemuOpt(ovmfVarsCopy),
+		"-drive", fmt.Sprintf("file=%s,format=%s,if=virtio", escapeQemuOpt(absImage), format),
+		"-netdev", netdev,
+		"-device", "virtio-net-pci,netdev=net0",
+	}
+	if !opts.PersistWrites {
+		args = append(args, "-snapshot")
+	}
+	if opts.UseKVM {
+		args = append([]string{"-accel", "kvm", "-cpu", "host"}, args...)
+	} else {
+		args = append([]string{"-accel", "tcg", "-cpu", "max"}, args...)
+	}
+	switch opts.DisplayMode {
+	case "serial":
+		args = append(args, "-nographic")
+	case "graphical":
+		args = append(args, "-device", "virtio-vga", "-display", "default", "-serial", "stdio")
+	case "vnc":
+		args = append(args, "-device", "virtio-vga", "-display", "vnc=127.0.0.1:0", "-serial", "stdio")
+	default:
+		return nil, fmt.Errorf("unsupported display mode %q", opts.DisplayMode)
+	}
+	return args, nil
+}
+
+var sparseZeroBuf [64 * 1024]byte
+
+// writeSparseStream writes r to dstPath, punching holes for all-zero 64 KiB
+// chunks and preserving trailing zeros via Truncate so backup GPT stays valid.
+func writeSparseStream(ctx context.Context, r io.Reader, dstPath string, onProgress func(total, onDisk int64)) (totalBytes, onDiskBytes int64, err error) {
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, 0, err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
+
+	buf := make([]byte, len(sparseZeroBuf))
+	var pendingHole int64
+	lastReport := time.Now()
+	for {
+		if err := ctx.Err(); err != nil {
+			return totalBytes, onDiskBytes, err
+		}
+		n, rerr := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if bytes.Equal(chunk, sparseZeroBuf[:n]) {
+				pendingHole += int64(n)
+			} else {
+				if pendingHole > 0 {
+					if _, err := f.Seek(pendingHole, io.SeekCurrent); err != nil {
+						return totalBytes, onDiskBytes, err
+					}
+					pendingHole = 0
+				}
+				if _, err := f.Write(chunk); err != nil {
+					return totalBytes, onDiskBytes, err
+				}
+				onDiskBytes += int64(n)
+			}
+			totalBytes += int64(n)
+			if onProgress != nil && time.Since(lastReport) >= time.Second {
+				onProgress(totalBytes, onDiskBytes)
+				lastReport = time.Now()
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return totalBytes, onDiskBytes, rerr
+		}
+	}
+	if pendingHole > 0 {
+		if err := f.Truncate(totalBytes); err != nil {
+			return totalBytes, onDiskBytes, err
+		}
+	}
+	closed = true
+	if err := f.Close(); err != nil {
+		return totalBytes, onDiskBytes, err
+	}
+	return totalBytes, onDiskBytes, nil
+}
+
+func decompressImageToSparseFile(ctx context.Context, srcPath, dstPath string, emit func(string)) error {
+	start := time.Now()
+	base := filepath.Base(srcPath)
+	decCtx, decCancel := context.WithCancel(ctx)
+	defer decCancel()
+
+	stream, waitSrc, err := openImageStream(decCtx, srcPath)
+	if err != nil {
+		return err
+	}
+	emit(fmt.Sprintf("[testvm] Decompressing %s -> %s (sparse) ...", base, dstPath))
+	total, onDisk, copyErr := writeSparseStream(decCtx, stream, dstPath, func(total, onDisk int64) {
+		emit(fmt.Sprintf("[testvm] Decompressing %s: %s unpacked (%s on disk) ...", base, formatBytesHuman(total), formatBytesHuman(onDisk)))
+	})
+	if copyErr != nil {
+		decCancel()
+		_ = stream.Close()
+		_ = waitSrc()
+		return copyErr
+	}
+	srcErr := waitSrc()
+	_ = stream.Close()
+	if srcErr != nil {
+		return fmt.Errorf("image decompression failed: %w", srcErr)
+	}
+	if total == 0 {
+		return errors.New("decompressed image is empty")
+	}
+	emit(fmt.Sprintf("[testvm] Decompressed %s: %s logical (%s on disk) in %s", base, formatBytesHuman(total), formatBytesHuman(onDisk), time.Since(start).Round(time.Second)))
+	return nil
+}
+
+func prepareBootImage(ctx context.Context, imagePath, tmpDir string, emit func(string)) (string, error) {
+	if !isCompressedRawImage(imagePath) {
+		return imagePath, nil
+	}
+	dst := filepath.Join(tmpDir, "image.img")
+	if err := decompressImageToSparseFile(ctx, imagePath, dst, emit); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func createTestVMTempDir(cacheDir string) (string, error) {
+	if cacheDir != "" {
+		tmpBase := filepath.Join(cacheDir, "testvm-tmp")
+		if err := os.MkdirAll(tmpBase, 0o755); err != nil {
+			return "", fmt.Errorf("failed to create test VM temp dir: %w", err)
+		}
+		return os.MkdirTemp(tmpBase, "matrixos-testvm-*")
+	}
+	return os.MkdirTemp("", "matrixos-testvm-*")
+}
+
+// streamSerialOutput drains r continuously, emitting complete lines on \n
+// and flushing partial prompt lines (such as "matrixos login: ") after idleFlush.
+func streamSerialOutput(r io.Reader, idleFlush time.Duration, emit func(string)) {
+	type readChunk struct {
+		data []byte
+		err  error
+	}
+	chunks := make(chan readChunk)
+	go func() {
+		defer close(chunks)
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				cp := make([]byte, n)
+				copy(cp, buf[:n])
+				chunks <- readChunk{data: cp}
+			}
+			if err != nil {
+				chunks <- readChunk{err: err}
+				return
+			}
+		}
+	}()
+
+	var lineBuf strings.Builder
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timerCh = nil
+		}
+	}
+	flushPartial := func() {
+		if lineBuf.Len() > 0 {
+			emit(strings.TrimSuffix(lineBuf.String(), "\r"))
+			lineBuf.Reset()
+		}
+	}
+
+	defer stopTimer()
+	for {
+		select {
+		case ch, ok := <-chunks:
+			if !ok {
+				flushPartial()
+				return
+			}
+			if len(ch.data) > 0 {
+				for _, b := range ch.data {
+					if b == '\n' {
+						flushPartial()
+						continue
+					}
+					lineBuf.WriteByte(b)
+					if lineBuf.Len() >= maxSerialLineBytes {
+						flushPartial()
+					}
+				}
+				if lineBuf.Len() > 0 {
+					stopTimer()
+					if timer == nil {
+						timer = time.NewTimer(idleFlush)
+					} else {
+						timer.Reset(idleFlush)
+					}
+					timerCh = timer.C
+				} else {
+					stopTimer()
+				}
+			}
+			if ch.err != nil {
+				flushPartial()
+				return
+			}
+		case <-timerCh:
+			timerCh = nil
+			flushPartial()
+		}
+	}
+}
+
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o600)
+}
+
+func selectTestQemuBinary(assets AssetPaths, displayMode string) string {
+	if displayMode == "graphical" {
+		if hostQemu, err := exec.LookPath("qemu-system-x86_64"); err == nil {
+			return hostQemu
+		}
+	}
+	return assets.QemuBin
+}
+
+// TestVMRunner manages a single non-destructive QEMU/OVMF test boot.
+type TestVMRunner struct {
+	mu      sync.Mutex
+	running bool
+	cancel  context.CancelFunc
+	assets  AssetPaths
+}
+
+// NewTestVMRunner constructs a TestVMRunner using resolved AppImage assets.
+func NewTestVMRunner(assets AssetPaths) *TestVMRunner {
+	return &TestVMRunner{assets: assets}
+}
+
+func (t *TestVMRunner) tryStart(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.running {
+		return nil, nil, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	t.running, t.cancel = true, cancel
+	return runCtx, cancel, true
+}
+
+func (t *TestVMRunner) finish(cancel context.CancelFunc) {
+	cancel()
+	t.mu.Lock()
+	t.running, t.cancel = false, nil
+	t.mu.Unlock()
+}
+
+// Stop terminates the running test VM, if any.
+func (t *TestVMRunner) Stop() {
+	t.mu.Lock()
+	cancel := t.cancel
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, emit func(string)) TestVMResult {
+	start := time.Now()
+	res := TestVMResult{ImagePath: opts.ImagePath, PersistWrites: opts.PersistWrites}
+	log := func(line string) {
+		if emit != nil {
+			emit(line)
+		}
+	}
+
+	format, err := ValidateTestVMOptions(opts)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	if !filesystems.FileExists(t.assets.OVMFCode) || !filesystems.FileExists(t.assets.OVMFVars) {
+		res.Error = "bundled OVMF firmware missing in " + filepath.Dir(t.assets.OVMFCode)
+		return res
+	}
+	qemuBin := selectTestQemuBinary(t.assets, opts.DisplayMode)
+	if qemuBin == "" {
+		res.Error = "no usable QEMU binary found"
+		return res
+	}
+	pf := PreflightCheck(t.assets)
+	useKVM := opts.UseKVM && pf.KVMAvailable
+
+	tmpDir, err := createTestVMTempDir(opts.CacheDir)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer os.RemoveAll(tmpDir)
+	varsCopy := filepath.Join(tmpDir, "OVMF_VARS.fd")
+	if err := copyFile(t.assets.OVMFVars, varsCopy); err != nil {
+		res.Error = fmt.Sprintf("failed to copy OVMF_VARS.fd: %v", err)
+		return res
+	}
+
+	bootPath, err := prepareBootImage(runCtx, opts.ImagePath, tmpDir, log)
+	if err != nil {
+		res.Duration = time.Since(start).Round(time.Second).String()
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			res.Error = "test VM timed out during decompression"
+		} else if runCtx.Err() != nil {
+			res.Success = true
+			log("[testvm] Boot cancelled during decompression.")
+		} else {
+			res.Error = fmt.Sprintf("failed to prepare image: %v", err)
+		}
+		return res
+	}
+
+	bootOpts := opts
+	bootOpts.ImagePath = bootPath
+	bootOpts.UseKVM = useKVM
+	args, err := BuildTestVMQemuArgs(bootOpts, format, t.assets.OVMFCode, varsCopy)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	cmd := exec.CommandContext(runCtx, qemuBin, args...)
+	snapshotDesc := "off(persistent)"
+	if !opts.PersistWrites {
+		ramDir := filesystems.RamTmpDir(1 << 30)
+		if ramDir == "/tmp" {
+			// QEMU rewrites literal TMPDIR=/tmp to disk-backed /var/tmp.
+			if snapDir, err := os.MkdirTemp("/tmp", "matrixos-snap-*"); err == nil {
+				defer os.RemoveAll(snapDir)
+				ramDir = snapDir
+			} else {
+				ramDir = ""
+			}
+		}
+		if ramDir != "" {
+			cmd.Env = append(config.FilterEnvKey(os.Environ(), "TMPDIR"), "TMPDIR="+ramDir)
+			snapshotDesc = fmt.Sprintf("ram(%s)", ramDir)
+		} else {
+			snapshotDesc = "default"
+		}
+	}
+	log(fmt.Sprintf("[testvm] Booting %s (format=%s, display=%s, kvm=%t, snapshot=%s)", filepath.Base(opts.ImagePath), format, opts.DisplayMode, useKVM, snapshotDesc))
+	if opts.DisplayMode == "vnc" {
+		log("[testvm] VNC listening on 127.0.0.1:5900 (display :0)")
+	}
+	if opts.SSHPort > 0 {
+		log(fmt.Sprintf("[testvm] SSH forwarded: ssh -p %d root@127.0.0.1", opts.SSHPort))
+	}
+
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		res.Error = fmt.Sprintf("failed to launch QEMU: %v", err)
+		return res
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer pr.Close()
+		streamSerialOutput(pr, 200*time.Millisecond, log)
+	}()
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	<-done
+	res.Duration = time.Since(start).Round(time.Second).String()
+
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		res.Error = "test VM timed out"
+		return res
+	}
+	if runCtx.Err() != nil {
+		log("[testvm] VM stopped.")
+		res.Success = true
+		return res
+	}
+	if waitErr != nil {
+		res.Error = fmt.Sprintf("QEMU exited with error: %v", waitErr)
+		return res
+	}
+	res.Success = true
+	return res
+}
+
+// Run launches QEMU in RAM -snapshot (default) or persistent mode and streams output via emit.
+func (t *TestVMRunner) Run(ctx context.Context, opts TestVMOptions, emit func(string)) TestVMResult {
+	runCtx, cancel, ok := t.tryStart(ctx)
+	if !ok {
+		return TestVMResult{ImagePath: opts.ImagePath, PersistWrites: opts.PersistWrites, Error: "a test VM is already running"}
+	}
+	defer t.finish(cancel)
+	return t.runWithCtx(runCtx, opts, emit)
+}
