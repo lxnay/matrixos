@@ -2,6 +2,7 @@ package seeder
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -10,24 +11,62 @@ import (
 	"matrixos/vector/lib/runner"
 )
 
-func (s *Seeder) RetryableCmd(tries int, name string, args ...string) error {
+var (
+	retryInitialDelay = 2 * time.Second
+	retryMaxDelay     = 60 * time.Second
+)
+
+func retryBackoff(attempt int) time.Duration {
+	if retryInitialDelay <= 0 {
+		return 0
+	}
+	delay := retryInitialDelay
+	if retryMaxDelay > 0 && delay > retryMaxDelay {
+		return retryMaxDelay
+	}
+	for i := 1; i < attempt; i++ {
+		if retryMaxDelay > 0 && delay >= retryMaxDelay-delay {
+			return retryMaxDelay
+		}
+		if delay > math.MaxInt64/2 {
+			return time.Duration(math.MaxInt64)
+		}
+		delay *= 2
+	}
+	return delay
+}
+
+func (s *Seeder) retry(tries int, fn func() error, onRetry func()) error {
+	if tries < 1 {
+		tries = 1
+	}
 	var lastErr error
 	for attempt := 1; attempt <= tries; attempt++ {
-		lastErr = s.runner(&runner.Cmd{
+		lastErr = fn()
+		if lastErr == nil {
+			return nil
+		}
+		if attempt < tries {
+			delay := retryBackoff(attempt)
+			s.PrintError("Attempt %d/%d failed! Retrying in %s...\n", attempt, tries, delay)
+			if onRetry != nil {
+				onRetry()
+			}
+			time.Sleep(delay)
+		}
+	}
+	return fmt.Errorf("command failed after %d attempts: %w", tries, lastErr)
+}
+
+func (s *Seeder) RetryableCmd(tries int, name string, args ...string) error {
+	return s.retry(tries, func() error {
+		return s.runner(&runner.Cmd{
 			Name:   name,
 			Args:   args,
 			Stdout: s.Stdout(),
 			Stderr: s.Stderr(),
 		})
-		if lastErr == nil {
-			return nil
-		}
-		if attempt < tries {
-			s.PrintError("Attempt %d/%d failed! Retrying in 5 seconds...\n", attempt, tries)
-			time.Sleep(5 * time.Second)
-		}
-	}
-	return fmt.Errorf("command failed after %d attempts: %w", tries, lastErr)
+	}, nil)
 }
 
 func (s *Seeder) MaybeInitializePrivateRepo() error {
