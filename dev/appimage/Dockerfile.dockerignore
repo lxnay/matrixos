@@ -1,9 +1,14 @@
-.git/
+# Keep in sync with all repo .gitignore files (enforced by dev/appimage/build_test.bats).
+.git
+.vscode
 private/
 out/
 ostree/
 locks/
 logs/
+conf/*.conf.d/
+dev/docker/.env
+vector/bin/
+build/seeders/*/portage/savedconfig/
 screenshots/
 dev/appimage/screenshots/
-conf/*.conf.d/

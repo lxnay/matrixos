@@ -44,6 +44,14 @@ if ! command -v docker >/dev/null 2>&1; then
     exit 1
 fi
 
+DOCKERIGNORE="${SCRIPT_DIR}/Dockerfile.dockerignore"
+if [[ ! -f "${DOCKERIGNORE}" ]] || [[ -L "${DOCKERIGNORE}" ]] || [[ ! -s "${DOCKERIGNORE}" ]] \
+    || ! grep -Eq '^[[:space:]]*/?private/?[[:space:]]*$' "${DOCKERIGNORE}" \
+    || grep -Eq '^[[:space:]]*!' "${DOCKERIGNORE}"; then
+    echo "ERROR: ${DOCKERIGNORE} is missing, a symlink, contains negations, or does not exclude private/." >&2
+    exit 1
+fi
+
 mkdir -p -- "${OUT_DIR}"
 DOCKER_BUILDKIT=1 docker build \
     --target export \

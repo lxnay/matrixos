@@ -91,8 +91,9 @@ RUN go build -tags "desktop,production,webkit2_41" -ldflags="-s -w" -o /matrixos
 
 FROM debian:trixie-slim AS packager
 ARG DEBIAN_FRONTEND=noninteractive
-ARG APPIMAGE_RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
-ARG APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
+ARG APPIMAGE_RUNTIME_VERSION=20251108
+ARG APPIMAGE_RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64
+ARG APPIMAGE_RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl squashfs-tools \
     && rm -rf /var/lib/apt/lists/*
@@ -110,13 +111,22 @@ COPY dev/appimage/packaging/matrixos-builder.svg /pkg/AppDir/matrixos-builder.sv
 COPY --from=gui-builder /matrixos-builder-gui /pkg/AppDir/usr/bin/matrixos-builder-gui
 COPY --from=qemu-bundle /bundle/usr /pkg/AppDir/usr
 COPY vector/tests/data/OVMF_CODE.fd vector/tests/data/OVMF_VARS.fd /pkg/AppDir/usr/share/matrixos-builder/ovmf/
-COPY .matrixos /pkg/AppDir/usr/share/matrixos-builder/repo/.matrixos
-COPY conf/matrixos.conf /pkg/AppDir/usr/share/matrixos-builder/repo/conf/matrixos.conf
-COPY build/seeders /pkg/AppDir/usr/share/matrixos-builder/repo/build/seeders
+COPY . /pkg/AppDir/usr/share/matrixos-builder/repo/
 
 RUN mkdir -p /pkg/AppDir/usr/share/icons/hicolor/scalable/apps \
     && cp /pkg/AppDir/matrixos-builder.svg /pkg/AppDir/usr/share/icons/hicolor/scalable/apps/matrixos-builder.svg \
     && ln -sf matrixos-builder.svg /pkg/AppDir/.DirIcon \
+    && for forbidden in private .git .vscode out ostree locks logs dev/docker/.env vector/bin dev/appimage/screenshots; do \
+        if [ -e "/pkg/AppDir/usr/share/matrixos-builder/repo/${forbidden}" ] || [ -L "/pkg/AppDir/usr/share/matrixos-builder/repo/${forbidden}" ]; then \
+            echo "ERROR: forbidden path leaked into AppDir: ${forbidden}" >&2; exit 1; \
+        fi; \
+    done \
+    && if find /pkg/AppDir/usr/share/matrixos-builder/repo/conf -mindepth 1 -maxdepth 1 -name '*.conf.d' 2>/dev/null | grep -q .; then \
+        echo "ERROR: local conf/*.conf.d leaked into AppDir" >&2; exit 1; \
+    fi \
+    && if find /pkg/AppDir/usr/share/matrixos-builder/repo/build/seeders -mindepth 3 -maxdepth 3 -path '*/portage/savedconfig' 2>/dev/null | grep -q .; then \
+        echo "ERROR: build/seeders/*/portage/savedconfig leaked into AppDir" >&2; exit 1; \
+    fi \
     && curl -fsSL "${APPIMAGE_RUNTIME_URL}" -o /pkg/runtime-x86_64 \
     && printf '%s  %s\n' "${APPIMAGE_RUNTIME_SHA256}" /pkg/runtime-x86_64 | sha256sum -c - \
     && mksquashfs /pkg/AppDir /pkg/appdir.squashfs -comp zstd -noappend -all-root \
