@@ -239,8 +239,7 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 // ChrootCmd describes a command to execute inside a chroot via unshare.
 // It embeds Cmd (where Name is the executable to run inside the chroot)
 // and adds the chroot-specific ChrootDir field. The unshare argument
-// list is built automatically by the default ChrootRun / ChrootOutput
-// implementations.
+// list is built automatically by the default ChrootRun implementation.
 type ChrootCmd struct {
 	Cmd
 	// ChrootExec is the executable to run to effectively "chroot".
@@ -266,10 +265,6 @@ type ChrootCmd struct {
 // via unshare, wiring stdin/stdout/stderr to the supplied writers.
 type ChrootRunFunc func(cmd *ChrootCmd) error
 
-// ChrootOutputFunc is a function type that executes a command inside a chroot
-// via unshare and returns its standard output.
-type ChrootOutputFunc func(cmd *ChrootCmd) ([]byte, error)
-
 // ChrootRun is the default ChrootRunFunc implementation.
 var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 	uArgs, err := chrootArgs(c)
@@ -283,21 +278,6 @@ var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 		Stdin:       c.Stdin,
 		Stdout:      c.Stdout,
 		Stderr:      c.Stderr,
-		SysProcAttr: c.SysProcAttr,
-	})
-}
-
-// ChrootOutput is the default ChrootOutputFunc implementation.
-var ChrootOutput ChrootOutputFunc = func(c *ChrootCmd) ([]byte, error) {
-	uArgs, err := chrootArgs(c)
-	if err != nil {
-		return nil, err
-	}
-	return Output(&Cmd{
-		Name:        "unshare",
-		Args:        uArgs,
-		Env:         c.Env,
-		Stdin:       c.Stdin,
 		SysProcAttr: c.SysProcAttr,
 	})
 }

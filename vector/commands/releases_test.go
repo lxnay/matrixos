@@ -94,8 +94,8 @@ func setupReleasesTestDir(t *testing.T) (string, string) {
 func requireReleasesTools(t *testing.T) {
 	t.Helper()
 	tools := []string{
-		"chroot", "find", "findmnt", "gpg",
-		"openssl", "ostree", "unshare",
+		"chroot", "find", "findmnt", "glib-compile-schemas", "gpg",
+		"modinfo", "openssl", "ostree", "systemctl", "unshare",
 	}
 	for _, tool := range tools {
 		if _, err := exec.LookPath(tool); err != nil {

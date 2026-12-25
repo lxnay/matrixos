@@ -162,11 +162,11 @@ func TestParseServicesFile_WhitespaceVariations(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// buildServicesScript
+// buildSystemctlCommands
 // ---------------------------------------------------------------------------
 
-func TestBuildServicesScript_FullScript(t *testing.T) {
-	script, err := buildServicesScript(buildServicesScriptOptions{
+func TestBuildSystemctlCommands_Full(t *testing.T) {
+	cmds, err := buildSystemctlCommands("/mnt/img", buildSystemctlCommandsOptions{
 		enable:        []string{"sshd.service", "NetworkManager.service"},
 		disable:       []string{"bluetooth.service"},
 		mask:          []string{"cups.service"},
@@ -179,38 +179,36 @@ func TestBuildServicesScript_FullScript(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Must start with shebang and set -e.
-	if !strings.HasPrefix(script, "#!/bin/bash\nset -e\n") {
-		t.Error("script missing shebang or set -e")
+	want := []string{
+		"--root=/mnt/img enable -- sshd.service NetworkManager.service",
+		"--root=/mnt/img disable -- bluetooth.service",
+		"--root=/mnt/img mask -- cups.service",
+		"--root=/mnt/img --global enable -- pipewire.socket",
+		"--root=/mnt/img --global disable -- tracker.service",
+		"--root=/mnt/img --global mask -- avahi.service",
+		"--root=/mnt/img set-default -- graphical.target",
 	}
-
-	expectations := []string{
-		"systemctl enable sshd.service NetworkManager.service",
-		"systemctl disable bluetooth.service",
-		"systemctl mask cups.service",
-		"systemctl --global enable pipewire.socket",
-		"systemctl --global disable tracker.service",
-		"systemctl --global mask avahi.service",
-		"systemctl set-default graphical.target",
+	if len(cmds) != len(want) {
+		t.Fatalf("got %d commands (%v), want %d", len(cmds), cmds, len(want))
 	}
-	for _, want := range expectations {
-		if !strings.Contains(script, want) {
-			t.Errorf("script missing %q", want)
+	for i, w := range want {
+		if got := strings.Join(cmds[i], " "); got != w {
+			t.Errorf("cmds[%d] = %q, want %q", i, got, w)
 		}
 	}
 }
 
-func TestBuildServicesScript_Empty(t *testing.T) {
-	script, err := buildServicesScript(buildServicesScriptOptions{})
+func TestBuildSystemctlCommands_Empty(t *testing.T) {
+	cmds, err := buildSystemctlCommands("/mnt/img", buildSystemctlCommandsOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if script != "" {
-		t.Errorf("expected empty script, got %q", script)
+	if len(cmds) != 0 {
+		t.Errorf("expected no commands, got %v", cmds)
 	}
 }
 
-func TestBuildServicesScript_InvalidServiceName(t *testing.T) {
+func TestBuildSystemctlCommands_InvalidServiceName(t *testing.T) {
 	tests := []struct {
 		name string
 		svc  string
@@ -225,7 +223,7 @@ func TestBuildServicesScript_InvalidServiceName(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := buildServicesScript(buildServicesScriptOptions{
+			_, err := buildSystemctlCommands("/mnt/img", buildSystemctlCommandsOptions{
 				enable: []string{tt.svc},
 			})
 			if err == nil {
@@ -238,29 +236,22 @@ func TestBuildServicesScript_InvalidServiceName(t *testing.T) {
 	}
 }
 
-func TestBuildServicesScript_ValidSpecialNames(t *testing.T) {
-	// Systemd allows @, dots, dashes, underscores, backslashes.
+func TestBuildSystemctlCommands_ValidSpecialNames(t *testing.T) {
 	valid := []string{
 		"getty@tty1.service",
 		"my_service.service",
 		"my-service.timer",
 		`dbus-org.freedesktop.NetworkManager.service`,
 	}
-	opts := buildServicesScriptOptions{
-		enable: valid,
-	}
-	_, err := buildServicesScript(opts)
-	if err != nil {
+	if _, err := buildSystemctlCommands("/mnt/img", buildSystemctlCommandsOptions{enable: valid}); err != nil {
 		t.Fatalf("unexpected error for valid names: %v", err)
 	}
 }
 
-func TestBuildServicesScript_InvalidDefaultTarget(t *testing.T) {
-	opts := buildServicesScriptOptions{
+func TestBuildSystemctlCommands_InvalidDefaultTarget(t *testing.T) {
+	if _, err := buildSystemctlCommands("/mnt/img", buildSystemctlCommandsOptions{
 		defaultTarget: "graphical.target; echo pwned",
-	}
-	_, err := buildServicesScript(opts)
-	if err == nil {
+	}); err == nil {
 		t.Fatal("expected error for invalid default target, got nil")
 	}
 }
@@ -417,8 +408,6 @@ func TestSetupServices_HooksDirError(t *testing.T) {
 
 func TestSetupServices_HappyPath(t *testing.T) {
 	imageDir := t.TempDir()
-	os.MkdirAll(filepath.Join(imageDir, "tmp"), 0o755)
-
 	hooksDir := t.TempDir()
 	svcFile := filepath.Join(hooksDir, "myref.conf")
 	content := `enable sshd.service NetworkManager.service
@@ -429,25 +418,26 @@ set-default graphical.target
 `
 	os.WriteFile(svcFile, []byte(content), 0o644)
 
-	devDir := t.TempDir()
-	// The chroot method checks for build/init/init.sh.
-	initDir := filepath.Join(devDir, "build", "init")
-	os.MkdirAll(initDir, 0o755)
-	os.WriteFile(filepath.Join(initDir, "init.sh"), nil, 0o755)
-
-	var capturedArgs []string
+	var calls [][]string
+	chrootCalled := false
 	cfg := &config.MockConfig{
 		Items: map[string][]string{
 			"Releaser.HooksDir": {hooksDir},
-			"matrixOS.Root":     {devDir},
 		},
 		Bools: map[string]bool{},
 	}
 	r := &Releaser{
 		ReleaserConfig: &ReleaserConfig{cfg: cfg},
 		ostree:         &ostree.MockOstree{Ref_: "myref"},
+		runner: func(c *runner.Cmd) error {
+			if c.Name != "systemctl" {
+				t.Errorf("expected systemctl, got %q", c.Name)
+			}
+			calls = append(calls, append([]string{}, c.Args...))
+			return nil
+		},
 		chrootRunner: runner.ChrootRunFunc(func(c *runner.ChrootCmd) error {
-			capturedArgs = c.Args
+			chrootCalled = true
 			return nil
 		}),
 		imageDir: imageDir,
@@ -459,24 +449,27 @@ set-default graphical.target
 	if err := r.SetupServices(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
-	// The chroot should have been called with the script path.
-	if len(capturedArgs) != 1 ||
-		capturedArgs[0] != "/tmp/_matrixos_services.sh" {
-		t.Errorf(
-			"chroot args = %v, want [/tmp/_matrixos_services.sh]",
-			capturedArgs,
-		)
+	if chrootCalled {
+		t.Fatal("SetupServices must not execute chroot binaries")
 	}
-
-	// The script file should have been cleaned up (defer os.Remove).
-	scriptPath := filepath.Join(imageDir, "tmp", "_matrixos_services.sh")
-	if _, err := os.Stat(scriptPath); err == nil {
-		t.Error("expected script to be removed after execution")
+	want := []string{
+		"--root=" + imageDir + " enable -- sshd.service NetworkManager.service",
+		"--root=" + imageDir + " disable -- bluetooth.service",
+		"--root=" + imageDir + " mask -- cups.service",
+		"--root=" + imageDir + " --global enable -- pipewire.socket",
+		"--root=" + imageDir + " set-default -- graphical.target",
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("got %d systemctl calls (%v), want %d", len(calls), calls, len(want))
+	}
+	for i, w := range want {
+		if got := strings.Join(calls[i], " "); got != w {
+			t.Errorf("calls[%d] = %q, want %q", i, got, w)
+		}
 	}
 
 	out := r.Stdout().(*bytes.Buffer).String()
-	if !strings.Contains(out, "Setting up services in a single chroot call") {
+	if !strings.Contains(out, "systemctl --root=") {
 		t.Errorf("expected progress message, got: %s", out)
 	}
 }
@@ -587,8 +580,7 @@ func TestSetupServices_ParseError(t *testing.T) {
 	}
 }
 
-func TestSetupServices_ScriptWriteFailure(t *testing.T) {
-	// imageDir has no tmp/ subdirectory → script write fails.
+func TestSetupServices_RunnerErrorPropagates(t *testing.T) {
 	hooksDir := t.TempDir()
 	svcFile := filepath.Join(hooksDir, "myref.conf")
 	os.WriteFile(svcFile, []byte("enable sshd.service\n"), 0o644)
@@ -602,19 +594,18 @@ func TestSetupServices_ScriptWriteFailure(t *testing.T) {
 	r := &Releaser{
 		ReleaserConfig: &ReleaserConfig{cfg: cfg},
 		ostree:         &ostree.MockOstree{Ref_: "myref"},
-		chrootRunner:   runner.ChrootRunFunc(func(c *runner.ChrootCmd) error { return nil }),
-		imageDir:       t.TempDir(), // no tmp/ inside
-		ref:            "myref",
+		runner: func(c *runner.Cmd) error {
+			return errors.New("systemctl boom")
+		},
+		imageDir: t.TempDir(),
+		ref:      "myref",
 	}
 	r.SetStdout(&bytes.Buffer{})
 	r.SetStderr(&bytes.Buffer{})
 
 	err := r.SetupServices()
-	if err == nil {
-		t.Fatal("expected error from script write, got nil")
-	}
-	if !strings.Contains(err.Error(), "failed to write services script") {
-		t.Errorf("unexpected error: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "systemctl boom") {
+		t.Fatalf("expected systemctl error propagation, got %v", err)
 	}
 }
 

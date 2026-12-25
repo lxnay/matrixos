@@ -85,34 +85,12 @@ func fakeExecOutput(c *runner.Cmd) ([]byte, error) {
 	return fakeExecCommand(c.Name, c.Args...).Output()
 }
 
-// fakeChrootOutput wraps fakeExecCommand to implement runner.ChrootOutputFunc.
-func fakeChrootOutput(c *runner.ChrootCmd) ([]byte, error) {
-	if c.ChrootDir == "" {
-		return nil, fmt.Errorf("missing chrootDir parameter")
-	}
-	if c.Name == "" {
-		return nil, fmt.Errorf("missing Name parameter")
-	}
-	cmdArgs := []string{
-		"--pid", "--fork", "--kill-child", "--mount", "--uts", "--ipc",
-		fmt.Sprintf("--mount-proc=%s/proc", c.ChrootDir),
-		"chroot", c.ChrootDir, c.Name,
-	}
-	cmdArgs = append(cmdArgs, c.Args...)
-	return fakeExecOutput(&runner.Cmd{Name: "unshare", Args: cmdArgs})
-}
-
 // setupMockExec swaps all execution vars with fakes and registers cleanup.
 func setupMockExec(t *testing.T) {
 	origExecRun := execRun
-	origChrootOutput := ExecChrootOutput
-
 	execRun = fakeExecRun
-	ExecChrootOutput = fakeChrootOutput
-
 	t.Cleanup(func() {
 		execRun = origExecRun
-		ExecChrootOutput = origChrootOutput
 	})
 }
 
@@ -435,33 +413,6 @@ func TestFlushBlockDeviceBuffers(t *testing.T) {
 	t.Run("NoDevPath", func(t *testing.T) {
 		if err := FlushBlockDeviceBuffers(""); err == nil {
 			t.Error("Expected error for missing devPath, got nil")
-		}
-	})
-}
-
-func TestChrootOutput(t *testing.T) {
-	setupMockExec(t)
-
-	t.Run("Success", func(t *testing.T) {
-		out, err := ChrootOutput("/target", "/bin/sh", "-c", "echo hello")
-		if err != nil {
-			t.Fatalf("ChrootOutput failed: %v", err)
-		}
-		// The mock unshare handler exits 0 with no output by default
-		_ = out
-	})
-
-	t.Run("MissingChrootDir", func(t *testing.T) {
-		_, err := ChrootOutput("", "/bin/sh")
-		if err == nil {
-			t.Error("Expected error for missing chrootDir, got nil")
-		}
-	})
-
-	t.Run("MissingChrootExec", func(t *testing.T) {
-		_, err := ChrootOutput("/target", "")
-		if err == nil {
-			t.Error("Expected error for missing chrootExec, got nil")
 		}
 	})
 }

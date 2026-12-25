@@ -121,33 +121,6 @@ func TestChrootRun_PassesEnv(t *testing.T) {
 	}
 }
 
-func TestChrootOutput_PassesEnv(t *testing.T) {
-	origEuid := getEuid
-	getEuid = func() int { return 0 }
-	defer func() { getEuid = origEuid }()
-
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	var capturedEnv []string
-	Output = func(c *Cmd) ([]byte, error) {
-		capturedEnv = c.Env
-		return nil, nil
-	}
-
-	env := []string{"CHROOT_VAR=output_env"}
-	_, err := ChrootOutput(&ChrootCmd{
-		Cmd:       Cmd{Name: "/bin/sh", Env: env},
-		ChrootDir: "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if len(capturedEnv) != 1 || capturedEnv[0] != "CHROOT_VAR=output_env" {
-		t.Errorf("env not passed through ChrootOutput: got %v", capturedEnv)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // chrootArgs
 // ---------------------------------------------------------------------------
@@ -329,7 +302,7 @@ func TestChrootArgs_EmptyExec(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ChrootRun / ChrootOutput – with mocked Run/Output
+// ChrootRun – with mocked Run
 // ---------------------------------------------------------------------------
 
 func TestChrootRun_DelegatesToRun(t *testing.T) {
@@ -411,75 +384,12 @@ func TestChrootRun_CustomChrootExec(t *testing.T) {
 	}
 }
 
-func TestChrootOutput_CustomChrootExec(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	var capturedArgs []string
-	Output = func(c *Cmd) ([]byte, error) {
-		capturedArgs = c.Args
-		return []byte("ok"), nil
-	}
-
-	out, err := ChrootOutput(&ChrootCmd{
-		Cmd:        Cmd{Name: "/bin/echo"},
-		ChrootExec: "/custom/chroot-exec",
-		ChrootDir:  "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if string(out) != "ok" {
-		t.Errorf("output = %q, want %q", string(out), "ok")
-	}
-	// Verify custom ChrootExec appears in args instead of default "chroot"
-	found := false
-	for _, a := range capturedArgs {
-		if a == "/custom/chroot-exec" {
-			found = true
-		}
-		if a == "chroot" {
-			t.Error("default 'chroot' should not appear when ChrootExec is set")
-		}
-	}
-	if !found {
-		t.Errorf("custom ChrootExec not found in args: %v", capturedArgs)
-	}
-}
-
 func TestChrootRun_ErrorOnEmptyDir(t *testing.T) {
 	err := ChrootRun(&ChrootCmd{
 		Cmd: Cmd{Name: "/bin/bash", Stdout: io.Discard, Stderr: io.Discard},
 	})
 	if err == nil {
 		t.Fatal("expected error for empty chrootDir")
-	}
-}
-
-func TestChrootOutput_DelegatesToOutput(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	Output = func(c *Cmd) ([]byte, error) {
-		return []byte("mocked"), nil
-	}
-
-	out, err := ChrootOutput(&ChrootCmd{
-		Cmd:       Cmd{Name: "/bin/echo"},
-		ChrootDir: "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if string(out) != "mocked" {
-		t.Errorf("output = %q, want %q", string(out), "mocked")
-	}
-}
-
-func TestChrootOutput_ErrorOnEmptyName(t *testing.T) {
-	_, err := ChrootOutput(&ChrootCmd{ChrootDir: "/mnt"})
-	if err == nil {
-		t.Fatal("expected error for empty Name")
 	}
 }
 
@@ -1024,31 +934,4 @@ func TestReexecInUserNS(t *testing.T) {
 			t.Errorf("expected execSyscall error, got %v", err)
 		}
 	})
-}
-
-func TestChrootOutput_ForwardsSysProcAttr(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	var capturedAttr *syscall.SysProcAttr
-	Output = func(c *Cmd) ([]byte, error) {
-		capturedAttr = c.SysProcAttr
-		return nil, nil
-	}
-
-	spa := &syscall.SysProcAttr{UseCgroupFD: true}
-	_, err := ChrootOutput(&ChrootCmd{
-		Cmd: Cmd{
-			Name:        "/bin/echo",
-			SysProcAttr: spa,
-		},
-		ChrootDir: "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if capturedAttr != spa {
-		t.Errorf("SysProcAttr not forwarded through ChrootOutput: got %v, want %v",
-			capturedAttr, spa)
-	}
 }

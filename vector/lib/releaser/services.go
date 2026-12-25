@@ -156,7 +156,7 @@ func (r *Releaser) SetupServices() error {
 		}
 	}
 
-	script, err := buildServicesScript(buildServicesScriptOptions{
+	cmds, err := buildSystemctlCommands(r.imageDir, buildSystemctlCommandsOptions{
 		enable:        enable,
 		disable:       disable,
 		mask:          mask,
@@ -168,42 +168,40 @@ func (r *Releaser) SetupServices() error {
 	if err != nil {
 		return err
 	}
-	if script == "" {
+	if len(cmds) == 0 {
 		r.Print("No service actions to perform.\n")
 		return nil
 	}
 
-	r.Print("Setting up services in a single chroot call ...\n")
-
-	// Write the script into the chroot's /tmp so it is accessible
-	// inside the chroot at /tmp/_matrixos_services.sh.
-	scriptName := "_matrixos_services.sh"
-	hostPath := filepath.Join(r.imageDir, "tmp", scriptName)
-	if err := os.WriteFile(hostPath, []byte(script), 0o700); err != nil {
-		return fmt.Errorf(
-			"failed to write services script: %w", err,
-		)
+	r.Print("Setting up services offline via host systemctl --root=%s ...\n", r.imageDir)
+	run := r.runner
+	if run == nil {
+		run = runner.Run
 	}
-	defer os.Remove(hostPath)
-
-	chrootScript := filepath.Join("/tmp", scriptName)
-	return r.chroot(
-		nil,
-		"/bin/bash",
-		[]string{chrootScript},
-	)
+	for _, args := range cmds {
+		if err := run(&runner.Cmd{
+			Name:   "systemctl",
+			Args:   args,
+			Stdout: r.Stdout(),
+			Stderr: r.Stderr(),
+		}); err != nil {
+			return fmt.Errorf("systemctl %s failed: %w", strings.Join(args, " "), err)
+		}
+	}
+	return nil
 }
 
-type buildServicesScriptOptions struct {
+type buildSystemctlCommandsOptions struct {
 	enable, disable, mask,
 	presetEnable, presetDisable, presetMask []string
 	defaultTarget string
 }
 
-// buildServicesScript generates a bash script that performs all
-// systemctl operations in one shot. Every service name is validated
-// against validServiceName to prevent command injection.
-func buildServicesScript(opts buildServicesScriptOptions) (string, error) {
+// buildSystemctlCommands constructs host-side `systemctl --root=<imageDir>`
+// invocations so target rootfs services are configured without executing
+// binaries from inside the chroot. Every service name is validated against
+// validServiceName and separated from options with "--".
+func buildSystemctlCommands(imageDir string, opts buildSystemctlCommandsOptions) ([][]string, error) {
 	allNames := make([]string, 0,
 		len(opts.enable)+len(opts.disable)+len(opts.mask)+
 			len(opts.presetEnable)+len(opts.presetDisable)+
@@ -220,51 +218,40 @@ func buildServicesScript(opts buildServicesScriptOptions) (string, error) {
 
 	for _, n := range allNames {
 		if !validServiceName.MatchString(n) {
-			return "", fmt.Errorf(
-				"invalid service/target name %q", n,
-			)
+			return nil, fmt.Errorf("invalid service/target name %q", n)
 		}
 	}
 
 	if len(allNames) == 0 {
-		return "", nil
+		return nil, nil
 	}
 
-	var b strings.Builder
-	b.WriteString("#!/bin/bash\nset -e\n\n")
-
-	writeBlock := func(cmd string, global bool, svcs []string) {
+	var cmds [][]string
+	addCmd := func(verb string, global bool, svcs []string) {
 		if len(svcs) == 0 {
 			return
 		}
-		args := "systemctl"
+		args := []string{"--root=" + imageDir}
 		if global {
-			args += " --global"
+			args = append(args, "--global")
 		}
-		args += " " + cmd
-		for _, s := range svcs {
-			args += " " + s
-		}
-		fmt.Fprintf(&b, "echo '%s %s ...'\n", cmd, strings.Join(svcs, " "))
-		b.WriteString(args + "\n\n")
+		args = append(args, verb, "--")
+		args = append(args, svcs...)
+		cmds = append(cmds, args)
 	}
 
-	writeBlock("enable", false, opts.enable)
-	writeBlock("disable", false, opts.disable)
-	writeBlock("mask", false, opts.mask)
-	writeBlock("enable", true, opts.presetEnable)
-	writeBlock("disable", true, opts.presetDisable)
-	writeBlock("mask", true, opts.presetMask)
+	addCmd("enable", false, opts.enable)
+	addCmd("disable", false, opts.disable)
+	addCmd("mask", false, opts.mask)
+	addCmd("enable", true, opts.presetEnable)
+	addCmd("disable", true, opts.presetDisable)
+	addCmd("mask", true, opts.presetMask)
 
 	if opts.defaultTarget != "" {
-		fmt.Fprintf(&b,
-			"echo 'set-default %s ...'\n"+
-				"systemctl set-default %s\n",
-			opts.defaultTarget, opts.defaultTarget,
-		)
+		cmds = append(cmds, []string{"--root=" + imageDir, "set-default", "--", opts.defaultTarget})
 	}
 
-	return b.String(), nil
+	return cmds, nil
 }
 
 func (r *Releaser) ReleaseHook() error {

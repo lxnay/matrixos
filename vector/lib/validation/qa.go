@@ -1,7 +1,6 @@
 package validation
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -11,6 +10,7 @@ import (
 	"io/fs"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/runner"
 	"os"
 	"os/exec"
 	"os/user"
@@ -23,12 +23,13 @@ import (
 const minSubIDCount = 65536
 
 var (
-	getEuid                     = os.Geteuid
-	subuidPath                  = "/etc/subuid"
-	subgidPath                  = "/etc/subgid"
-	unprivilegedUsernsClonePath = "/proc/sys/kernel/unprivileged_userns_clone"
-	currentUser                 = user.Current
-	lookPath                    = exec.LookPath
+	execOutput                  runner.OutputFunc = runner.Output
+	getEuid                                       = os.Geteuid
+	subuidPath                                    = "/etc/subuid"
+	subgidPath                                    = "/etc/subgid"
+	unprivilegedUsernsClonePath                   = "/proc/sys/kernel/unprivileged_userns_clone"
+	currentUser                                   = user.Current
+	lookPath                                      = exec.LookPath
 )
 
 type QA struct {
@@ -145,9 +146,12 @@ func (q *QA) CheckSecureBoot(imageDir, sbcertPath string) error {
 		}
 		rel := "/" + filepath.ToSlash(relPath)
 
-		out, err := filesystems.ChrootOutput(imageDir, "modinfo", "-F", "sig_key", rel)
+		out, err := execOutput(&runner.Cmd{
+			Name: "modinfo",
+			Args: []string{"-F", "sig_key", mod},
+		})
 		if err != nil {
-			return fmt.Errorf("chroot modinfo failed for %s: %w", rel, err)
+			return fmt.Errorf("modinfo failed for %s: %w", rel, err)
 		}
 
 		sig := strings.TrimSpace(string(out))
@@ -255,12 +259,14 @@ func verifyEnvironmentSetup(imageDir string, executables, dirs []string) error {
 			continue
 		}
 
-		// First, check common bin/sbin locations inside the image
+		// Check standard bin/sbin locations inside the image from the host.
 		tryPaths := []string{
-			filepath.Join("/bin", exe),
+			filepath.Join("/usr/local/sbin", exe),
+			filepath.Join("/usr/local/bin", exe),
+			filepath.Join("/usr/sbin", exe),
 			filepath.Join("/usr/bin", exe),
 			filepath.Join("/sbin", exe),
-			filepath.Join("/usr/sbin", exe),
+			filepath.Join("/bin", exe),
 		}
 
 		found := false
@@ -272,14 +278,10 @@ func verifyEnvironmentSetup(imageDir string, executables, dirs []string) error {
 		}
 
 		if !found {
-			// fallback to chroot when available
-			out, err := filesystems.ChrootOutput(imageDir, "which", exe)
-			if err != nil || len(bytes.TrimSpace(out)) == 0 {
-				retErrs = append(
-					retErrs,
-					fmt.Sprintf("%s not found in chroot %s", exe, imageDir),
-				)
-			}
+			retErrs = append(
+				retErrs,
+				fmt.Sprintf("%s not found in %s", exe, imageDir),
+			)
 		}
 	}
 
@@ -350,7 +352,7 @@ func (q *QA) verifyWithPrivateRepo(imageDir string, executables []string) error 
 // VerifyReleaserEnvironmentSetup checks for tools required by releaser
 func (q *QA) VerifyReleaserEnvironmentSetup(imageDir string) error {
 	err := q.verifyWithPrivateRepo(imageDir, []string{
-		"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare",
+		"chroot", "find", "findmnt", "glib-compile-schemas", "gpg", "modinfo", "openssl", "ostree", "systemctl", "unshare",
 	})
 	if err != nil {
 		return err

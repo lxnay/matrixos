@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math/big"
 	"matrixos/vector/lib/config"
-	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/runner"
 	"os"
 	"os/user"
@@ -18,22 +17,19 @@ import (
 	"testing"
 )
 
-// fakeExecChrootOutput mocks filesystems.ExecChrootOutput for tests.
-func fakeExecChrootOutput(c *runner.ChrootCmd) ([]byte, error) {
+// fakeExecOutput mocks execOutput for host-side modinfo calls in tests.
+func fakeExecOutput(c *runner.Cmd) ([]byte, error) {
 	allArgs := strings.Join(c.Args, " ")
 	if c.Name == "modinfo" && strings.Contains(allArgs, "-F sig_key") {
 		return []byte(os.Getenv("MOCK_SIG_KEY")), nil
 	}
-	if c.Name == "which" {
-		return []byte("/usr/bin/" + c.Args[len(c.Args)-1]), nil
-	}
-	return nil, fmt.Errorf("unknown mock chroot command: %s %s", c.Name, allArgs)
+	return nil, fmt.Errorf("unknown mock command: %s %s", c.Name, allArgs)
 }
 
-func setupMockChrootOutput(t *testing.T) {
-	orig := filesystems.ExecChrootOutput
-	filesystems.ExecChrootOutput = runner.ChrootOutputFunc(fakeExecChrootOutput)
-	t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+func setupMockExecOutput(t *testing.T) {
+	orig := execOutput
+	execOutput = fakeExecOutput
+	t.Cleanup(func() { execOutput = orig })
 }
 
 func TestCheckMatrixOSPrivate(t *testing.T) {
@@ -103,7 +99,7 @@ func TestVerifyEnvironmentSetup(t *testing.T) {
 }
 
 func TestCheckSecureBoot(t *testing.T) {
-	setupMockChrootOutput(t)
+	setupMockExecOutput(t)
 
 	tmp := t.TempDir()
 	// Create dummy usb-storage.ko
@@ -177,13 +173,6 @@ func TestQA_BugsReproducers(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(tmp, "usr/bin/fakeexe"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// Prevent chroot fallback from falsely finding it.
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(*runner.ChrootCmd) ([]byte, error) {
-			return nil, fmt.Errorf("not found")
-		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
-
 		if err := verifyEnvironmentSetup(tmp, []string{"/usr/bin/fakeexe"}, nil); err == nil {
 			t.Error("verifyEnvironmentSetup accepted directory as path-like executable")
 		}
@@ -201,11 +190,6 @@ func TestQA_BugsReproducers(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(sbinDir, "sgdisk"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(*runner.ChrootCmd) ([]byte, error) {
-			return nil, fmt.Errorf("chroot fallback should not be needed for /usr/sbin")
-		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
 
 		if err := verifyEnvironmentSetup(tmp, []string{"sgdisk"}, nil); err != nil {
 			t.Errorf("verifyEnvironmentSetup did not find /usr/sbin/sgdisk: %v", err)
@@ -259,20 +243,21 @@ func TestQA_BugsReproducers(t *testing.T) {
 		}
 
 		var capturedModArg string
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(c *runner.ChrootCmd) ([]byte, error) {
+		orig := execOutput
+		execOutput = func(c *runner.Cmd) ([]byte, error) {
 			capturedModArg = c.Args[len(c.Args)-1]
 			return []byte("ab:cd\n"), nil
 		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+		t.Cleanup(func() { execOutput = orig })
 
 		q, _ := New(&config.MockConfig{})
 		// Pass uncleaned imageDir with "/." suffix.
 		if err := q.CheckSecureBoot(tmp+"/.", certPath); err != nil {
 			t.Fatalf("CheckSecureBoot: %v", err)
 		}
-		if capturedModArg != "/lib/modules/6.12.0/usb-storage.ko" {
-			t.Errorf("modinfo received unstripped path %q, want /lib/modules/6.12.0/usb-storage.ko", capturedModArg)
+		want := filepath.Join(tmp, "lib/modules/6.12.0/usb-storage.ko")
+		if capturedModArg != want {
+			t.Errorf("modinfo received %q, want %q", capturedModArg, want)
 		}
 	})
 
@@ -305,12 +290,6 @@ func TestQA_BugsReproducers(t *testing.T) {
 	})
 
 	t.Run("VerifyEnvironmentSetupConfinesSymlinksToImageDir", func(t *testing.T) {
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(*runner.ChrootCmd) ([]byte, error) {
-			return nil, fmt.Errorf("chroot disabled in test")
-		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
-
 		t.Run("HostEscapeAbsoluteSymlinkDoesNotFalsePass", func(t *testing.T) {
 			tmp := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(tmp, "bin"), 0o755); err != nil {
@@ -368,12 +347,12 @@ func TestQA_BugsReproducers(t *testing.T) {
 		}
 
 		var capturedModArg string
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(c *runner.ChrootCmd) ([]byte, error) {
+		orig := execOutput
+		execOutput = func(c *runner.Cmd) ([]byte, error) {
 			capturedModArg = c.Args[len(c.Args)-1]
 			return []byte("ab:cd\n"), nil
 		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+		t.Cleanup(func() { execOutput = orig })
 
 		t.Chdir(tmp)
 		q, _ := New(&config.MockConfig{})
@@ -383,8 +362,8 @@ func TestQA_BugsReproducers(t *testing.T) {
 		if err := q.CheckSecureBoot(".", certPath); err != nil {
 			t.Fatalf("CheckSecureBoot('.'): %v", err)
 		}
-		if capturedModArg != "/lib/modules/6.12.0/usb-storage.ko" {
-			t.Errorf("CheckSecureBoot('.') passed unrooted path %q, want /lib/modules/6.12.0/usb-storage.ko", capturedModArg)
+		if capturedModArg != "lib/modules/6.12.0/usb-storage.ko" {
+			t.Errorf("CheckSecureBoot('.') passed unexpected path %q, want lib/modules/6.12.0/usb-storage.ko", capturedModArg)
 		}
 	})
 
@@ -459,19 +438,20 @@ func TestQA_BugsReproducers(t *testing.T) {
 				}
 
 				var captured []string
-				orig := filesystems.ExecChrootOutput
-				filesystems.ExecChrootOutput = func(c *runner.ChrootCmd) ([]byte, error) {
+				orig := execOutput
+				execOutput = func(c *runner.Cmd) ([]byte, error) {
 					captured = append(captured, c.Args[len(c.Args)-1])
 					return []byte("ab:cd\n"), nil
 				}
-				t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+				t.Cleanup(func() { execOutput = orig })
 
 				q, _ := New(&config.MockConfig{})
 				if err := q.CheckSecureBoot(tmp, certPath); err != nil {
 					t.Fatalf("CheckSecureBoot failed: %v", err)
 				}
-				if len(captured) != 1 || captured[0] != "/usr/lib/modules/6.99.0-img-only/usb-storage.ko" {
-					t.Fatalf("modinfo checked %v, want [/usr/lib/modules/6.99.0-img-only/usb-storage.ko]", captured)
+				want := filepath.Join(tmp, "usr/lib/modules/6.99.0-img-only/usb-storage.ko")
+				if len(captured) != 1 || captured[0] != want {
+					t.Fatalf("modinfo checked %v, want [%s]", captured, want)
 				}
 			})
 		}
@@ -614,7 +594,7 @@ func TestVerifyReleaserEnvironmentSetup_Rootless(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare"} {
+	for _, tool := range []string{"chroot", "find", "findmnt", "glib-compile-schemas", "gpg", "modinfo", "openssl", "ostree", "systemctl", "unshare"} {
 		if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
