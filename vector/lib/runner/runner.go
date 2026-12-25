@@ -187,7 +187,7 @@ var Output OutputFunc = func(c *Cmd) ([]byte, error) {
 // chrootArgs builds the unshare argument list for running a command inside
 // a chroot. It preserves the exact invocation pattern:
 //
-//	unshare --pid --fork --kill-child --mount --uts --ipc --wd=<Dir> \
+//	unshare --pid --fork --kill-child --mount --uts --ipc --cgroup --wd=<Dir> \
 //	    --mount-proc=<chrootDir>/proc chroot <chrootDir> <chrootExec> [args...]
 func chrootArgs(c *ChrootCmd) ([]string, error) {
 	if c.ChrootDir == "" {
@@ -213,11 +213,9 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 		"--mount",
 		"--uts",
 		"--ipc",
-		fmt.Sprintf("--mount-proc=%s/proc", c.ChrootDir),
+		"--mount-proc="+c.ChrootDir+"/proc",
+		"--cgroup",
 	)
-	if c.SysProcAttr != nil && c.SysProcAttr.UseCgroupFD {
-		unshareArgs = append(unshareArgs, "--cgroup")
-	}
 	unshareArgs = append(unshareArgs, dirArgs...)
 
 	chrootExec := c.ChrootExec

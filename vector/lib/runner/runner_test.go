@@ -170,6 +170,7 @@ func TestChrootArgs_Valid(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"chroot", "/mnt/root", "/bin/bash",
 		"-c", "ls",
 	}
@@ -201,6 +202,7 @@ func TestChrootArgs_WithDir(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"--wd", "/work",
 		"chroot", "/mnt/root", "/bin/bash",
 		"-c", "ls",
@@ -250,6 +252,7 @@ func TestChrootArgs_CustomChrootExec(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"/usr/local/bin/my-chroot", "/mnt/root", "/bin/bash",
 		"-c", "ls",
 	}
@@ -282,6 +285,7 @@ func TestChrootArgs_CustomChrootExecWithDir(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"--wd", "/work",
 		"/opt/chroot-init", "/mnt/root", "/bin/bash",
 		"-c", "ls",
@@ -606,10 +610,15 @@ func TestChrootArgs_WithoutUseCgroupFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chrootArgs: unexpected error: %v", err)
 	}
+	var found bool
 	for _, a := range args {
 		if a == "--cgroup" {
-			t.Fatal("--cgroup should not be present when UseCgroupFD is false")
+			found = true
+			break
 		}
+	}
+	if !found {
+		t.Fatalf("--cgroup should always be present so init.sh can mount cgroup2, got: %v", args)
 	}
 }
 
@@ -622,10 +631,15 @@ func TestChrootArgs_NilSysProcAttr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chrootArgs: unexpected error: %v", err)
 	}
+	var found bool
 	for _, a := range args {
 		if a == "--cgroup" {
-			t.Fatal("--cgroup should not be present when SysProcAttr is nil")
+			found = true
+			break
 		}
+	}
+	if !found {
+		t.Fatalf("--cgroup should always be present so init.sh can mount cgroup2, got: %v", args)
 	}
 }
 
