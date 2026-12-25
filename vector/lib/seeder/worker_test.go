@@ -1592,6 +1592,12 @@ func TestImportGentooGpgKeys_Success(t *testing.T) {
 	if mr.Calls[0].Name != "gpg" {
 		t.Errorf("Name = %q, want %q", mr.Calls[0].Name, "gpg")
 	}
+	argsStr := strings.Join(mr.Calls[0].Args, " ")
+	for _, want := range []string{"--keyserver=hkps://keys.gentoo.org", "--auto-key-locate=clear,nodefault,wkd,keyserver"} {
+		if !strings.Contains(argsStr, want) {
+			t.Errorf("gpg args %q missing %q", argsStr, want)
+		}
+	}
 }
 
 func TestImportGentooGpgKeys_FixesFilePermissions(t *testing.T) {

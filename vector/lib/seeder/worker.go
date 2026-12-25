@@ -232,11 +232,14 @@ func (s *Seeder) ParseSeederParams(info SeederInfo) (*SeederParams, error) {
 
 // --- GPG key management ---
 
-const gentooRelengEmail = "releng@gentoo.org"
+const (
+	gentooRelengEmail = "releng@gentoo.org"
+	gentooKeyserver   = "hkps://keys.gentoo.org"
+)
 
 // ImportGentooGpgKeys patches the GPG homedir permissions and imports
-// the Gentoo release engineering GPG keys. If WKD refresh fails, it
-// reuses a valid cached key from homedir and logs a warning.
+// the Gentoo release engineering GPG keys. It tries WKD first, falls back to
+// Gentoo's TLS keyserver, and finally reuses a valid cached key from homedir.
 func (s *Seeder) ImportGentooGpgKeys() error {
 	homedir, err := s.GpgKeysDir()
 	if err != nil {
@@ -253,7 +256,8 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 		Args: []string{
 			"--homedir=" + homedir,
 			"--batch", "--yes",
-			"--auto-key-locate=clear,nodefault,wkd",
+			"--keyserver=" + gentooKeyserver,
+			"--auto-key-locate=clear,nodefault,wkd,keyserver",
 			"--locate-key",
 			gentooRelengEmail,
 		},
