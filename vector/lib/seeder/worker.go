@@ -3,6 +3,7 @@ package seeder
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,8 +232,16 @@ func (s *Seeder) ParseSeederParams(info SeederInfo) (*SeederParams, error) {
 
 // --- GPG key management ---
 
+const (
+	gentooRelengGpgUID     = "releng@gentoo.org"
+	gpgImportRetryAttempts = 7
+)
+
 // ImportGentooGpgKeys patches the GPG homedir permissions and imports
-// the Gentoo release engineering GPG keys.
+// the Gentoo release engineering GPG keys via WKD, retrying transient
+// failures (resetting GPG daemons between attempts to clear stale dirmngr
+// state) and falling back to an already-cached key in homedir if WKD
+// remains unreachable.
 func (s *Seeder) ImportGentooGpgKeys() error {
 	homedir, err := s.GpgKeysDir()
 	if err != nil {
@@ -244,18 +253,49 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 	}
 
 	s.Print("Importing Gentoo GPG keys (--homedir=%s) ...\n", homedir)
+	fetch := func() error {
+		return s.runner(&runner.Cmd{
+			Name: "gpg",
+			Args: []string{
+				"--homedir=" + homedir,
+				"--batch", "--yes",
+				"--auto-key-locate=clear,nodefault,wkd",
+				"--locate-key",
+				gentooRelengGpgUID,
+			},
+			Stdout: s.Stdout(),
+			Stderr: s.Stderr(),
+		})
+	}
+	resetDaemons := func() {
+		ostree.KillGpgDaemons(s.runner, homedir, s.Stdout(), s.Stderr())
+	}
+
+	if err := s.retry(gpgImportRetryAttempts, fetch, resetDaemons); err != nil {
+		if s.hasGpgKey(homedir, gentooRelengGpgUID) {
+			s.PrintWarning(
+				"WARNING: failed to refresh Gentoo GPG keys via WKD (%v); using existing cached keys in %s\n",
+				err, homedir,
+			)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Seeder) hasGpgKey(homedir, email string) bool {
 	return s.runner(&runner.Cmd{
 		Name: "gpg",
 		Args: []string{
 			"--homedir=" + homedir,
-			"--batch", "--yes",
-			"--auto-key-locate=clear,nodefault,wkd",
-			"--locate-key",
-			"releng@gentoo.org",
+			"--batch",
+			"--list-keys",
+			"<" + email + ">",
 		},
-		Stdout: s.Stdout(),
-		Stderr: s.Stderr(),
-	})
+		Stdout: io.Discard,
+		Stderr: io.Discard,
+	}) == nil
 }
 
 // KillGpgDaemons kills any gpg-agent, dirmngr, and scdaemon processes
