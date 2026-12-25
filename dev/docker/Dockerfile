@@ -24,6 +24,9 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backp
         uidmap \
         attr \
         libcap2-bin \
+        kmod \
+        libglib2.0-bin \
+        systemd \
         btrfs-progs \
         dosfstools \
         e2fsprogs \

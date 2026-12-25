@@ -1,30 +1,25 @@
 #!/bin/bash
 set -eu
 
-release_common.chroot() {
-    local chroot_dir="${1}"
-    if [ -z "${chroot_dir}" ]; then
-        echo "release_common.chroot: missing chroot_dir parameter" >&2
+# Extract the kernel release string directly from the Linux x86 bzImage header
+# (HdrS magic at 514, u16 kernel_version offset at 526 relative to 512) without
+# executing target chroot binaries or requiring host `file`.
+_vmlinuz_kernel_ver() {
+    local vmlinuz="${1}"
+    local magic=""
+    magic=$(dd if="${vmlinuz}" bs=1 skip=514 count=4 status=none 2>/dev/null || true)
+    if [ "${magic}" != "HdrS" ]; then
+        echo "ERROR: ${vmlinuz} is not a valid Linux x86 bzImage (missing HdrS magic)." >&2
         return 1
     fi
-    shift
-
-    local chroot_exec="${1}"
-    if [ -z "${chroot_exec}" ]; then
-        echo "release_common.chroot: missing chroot_exec parameter" >&2
+    local ver_off=""
+    ver_off=$(od -An -tu2 -j 526 -N 2 -- "${vmlinuz}" | tr -d '[:space:]')
+    if ! [[ "${ver_off}" =~ ^[0-9]+$ ]] || [ "${ver_off}" -eq 0 ]; then
+        echo "ERROR: ${vmlinuz} has invalid kernel_version header offset '${ver_off}'." >&2
         return 1
     fi
-    shift
-
-    unshare \
-        --pid \
-        --fork \
-        --kill-child \
-        --mount \
-        --uts \
-        --ipc \
-        --mount-proc="${chroot_dir}/proc" \
-        chroot "${chroot_dir}" "${chroot_exec}" "${@}"
+    dd if="${vmlinuz}" bs=1 skip=$((ver_off + 512)) count=128 status=none \
+        | tr '\0' '\n' | head -n 1 | awk '{print $1}'
 }
 
 
@@ -86,7 +81,7 @@ release_common.check_kernel_and_external_module() {
         mod_count=$((mod_count+1))
         echo "Testing module: ${kernel_mod}"
 
-        kernel_mod_vermagic=$(release_common.chroot "${imagedir}" modinfo -F vermagic "${kernel_mod}")
+        kernel_mod_vermagic=$(modinfo -F vermagic "${imagedir%/}${kernel_mod}")
         module_kernel_ver=$(echo "${kernel_mod_vermagic}" | awk '{print $1}')
         echo "${kernel_mod}: vermagic is: ${kernel_mod_vermagic}, kernel ver is: ${module_kernel_ver}"
 
@@ -97,7 +92,7 @@ release_common.check_kernel_and_external_module() {
             continue
         fi
 
-        vmlinuz_kernel_ver=$(release_common.chroot "${imagedir}" file -b "${corresponding_vmlinuz#${imagedir%/}}" | grep -oP 'version \K[^ ]+')
+        vmlinuz_kernel_ver=$(_vmlinuz_kernel_ver "${corresponding_vmlinuz}")
         if [ "${vmlinuz_kernel_ver}" != "${module_kernel_ver}" ]; then
             echo "${kernel_mod}: mismatch in kernel ver: (M) ${module_kernel_ver} vs (K) ${vmlinuz_kernel_ver}" >&2
             failure=1
@@ -165,9 +160,17 @@ release_common.list_top_packages() {
     fi
 
     echo "Listing the top 20 largest packages:"
-    release_common.chroot "${imagedir}" \
-        equery size '*' | sed 's/\(.*\):.*(\(.*\))$/\2 \1/' \
-            | sort -n | numfmt --to=iec-i | tail -n 20
+    local pkg_dir="${imagedir%/}/var/db/pkg"
+    if [ -d "${pkg_dir}" ]; then
+        find "${pkg_dir}" -mindepth 3 -maxdepth 3 -name SIZE -type f -print0 \
+            | xargs -0 -r awk -v root="${pkg_dir}/" '
+                index(FILENAME, root) == 1 && $1 ~ /^[0-9]+$/ {
+                    pkg = substr(FILENAME, length(root) + 1)
+                    sub(/\/SIZE$/, "", pkg)
+                    print $1, pkg
+                }
+            ' | sort -n | numfmt --to=iec-i | tail -n 20
+    fi
 }
 
 release_common.check_leaking_buckets() {
