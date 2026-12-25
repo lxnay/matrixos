@@ -614,7 +614,7 @@ func TestVerifyReleaserEnvironmentSetup_Rootless(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"chroot", "file", "find", "findmnt", "gpg", "openssl", "ostree", "unshare"} {
+	for _, tool := range []string{"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare"} {
 		if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}

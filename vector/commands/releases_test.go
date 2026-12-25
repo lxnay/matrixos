@@ -94,7 +94,7 @@ func setupReleasesTestDir(t *testing.T) (string, string) {
 func requireReleasesTools(t *testing.T) {
 	t.Helper()
 	tools := []string{
-		"chroot", "file", "find", "findmnt", "gpg",
+		"chroot", "find", "findmnt", "gpg",
 		"openssl", "ostree", "unshare",
 	}
 	for _, tool := range tools {

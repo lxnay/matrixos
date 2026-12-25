@@ -9,7 +9,6 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backp
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
-        file \
         gawk \
         bzip2 \
         xz-utils \

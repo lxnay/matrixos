@@ -97,7 +97,7 @@ release_common.check_kernel_and_external_module() {
             continue
         fi
 
-        vmlinuz_kernel_ver=$(file -b "${corresponding_vmlinuz}" | grep -oP 'version \K[^ ]+')
+        vmlinuz_kernel_ver=$(release_common.chroot "${imagedir}" file -b "${corresponding_vmlinuz#${imagedir%/}}" | grep -oP 'version \K[^ ]+')
         if [ "${vmlinuz_kernel_ver}" != "${module_kernel_ver}" ]; then
             echo "${kernel_mod}: mismatch in kernel ver: (M) ${module_kernel_ver} vs (K) ${vmlinuz_kernel_ver}" >&2
             failure=1
