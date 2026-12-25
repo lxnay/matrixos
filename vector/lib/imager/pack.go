@@ -833,7 +833,7 @@ func (im *Imager) packImagePartitionsLocked() error {
 		}
 	} else {
 		im.Print("Packing ROOT partition (p3, btrfs, %d bytes) ...\n", l.root.sizeBytes)
-		if err := im.packBtrfsPartition(rootImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, l.root.sizeBytes, "zstd:6", false); err != nil {
+		if err := im.packBtrfsPartition(rootImg, im.rootfsMount, "MR"+dateLabel, l.rootFsUUID, l.root.sizeBytes, "zstd:6", true); err != nil {
 			return err
 		}
 	}

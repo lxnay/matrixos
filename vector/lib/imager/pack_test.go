@@ -700,3 +700,70 @@ func TestPackImagePartitions_RefusesAfterCleanup(t *testing.T) {
 		t.Fatalf("expected cleanup refusal error, got: %v", err)
 	}
 }
+
+func TestPackImagePartitions_UnencryptedRootShrinks(t *testing.T) {
+	tmp := t.TempDir()
+	mountDir := filepath.Join(tmp, "mounts")
+	stageRoot := filepath.Join(mountDir, "stage")
+	efiDir := filepath.Join(stageRoot, "efi")
+	bootDir := filepath.Join(stageRoot, "boot")
+	for _, d := range []string{efiDir, bootDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imgPath := filepath.Join(tmp, "disk.img")
+	if err := createSparseFile(imgPath, 80*1024*1024); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawShrink, sawCompress, sawCrypt bool
+	cfg := baseImageConfig()
+	cfg.Items["Imager.MountDir"] = []string{mountDir}
+	cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
+	im, err := NewImager(cfg, &ostree.MockOstree{}, &filesystems.MockFsenc{EncryptionEnabled_: false}, &NewImagerOptions{Mode: ModeCreateImageFile})
+	if err != nil {
+		t.Fatalf("NewImager: %v", err)
+	}
+	im.runner = func(cmd *runner.Cmd) error {
+		switch cmd.Name {
+		case "mkfs.btrfs":
+			for i, arg := range cmd.Args {
+				if arg == "--shrink" {
+					sawShrink = true
+				}
+				if arg == "--compress" && i+1 < len(cmd.Args) && cmd.Args[i+1] == "zstd:6" {
+					sawCompress = true
+				}
+			}
+			partPath := cmd.Args[len(cmd.Args)-1]
+			return os.Truncate(partPath, 16*1024*1024)
+		case "cryptsetup":
+			sawCrypt = true
+		}
+		return nil
+	}
+	im.SetRef("matrixos/amd64/dev/gnome")
+	im.SetImagePath(imgPath)
+	im.rootfsMount = stageRoot
+	im.efifsMount = efiDir
+	im.bootfsMount = bootDir
+	im.imageLayout = &imagePartitionLayout{
+		efi:        partitionExtent{offsetBytes: 1024 * 1024, sizeBytes: 4 * 1024 * 1024},
+		boot:       partitionExtent{offsetBytes: 5 * 1024 * 1024, sizeBytes: 4 * 1024 * 1024},
+		root:       partitionExtent{offsetBytes: 9 * 1024 * 1024, sizeBytes: 64 * 1024 * 1024},
+		efiVolID:   "1234ABCD",
+		bootVolID:  "ABCD1234",
+		rootFsUUID: "11111111-1111-4111-8111-111111111111",
+	}
+
+	if err := im.packImagePartitions(); err != nil {
+		t.Fatalf("packImagePartitions: %v", err)
+	}
+	if !sawShrink || !sawCompress {
+		t.Fatalf("expected mkfs.btrfs --compress zstd:6 --shrink (got shrink=%v compress=%v)", sawShrink, sawCompress)
+	}
+	if sawCrypt {
+		t.Fatal("unexpected cryptsetup invocation for unencrypted root")
+	}
+}
