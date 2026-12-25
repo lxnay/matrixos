@@ -306,6 +306,15 @@ The recommended way to build matrixOS (especially on build servers, fresh machin
 docker compose -f dev/docker/compose.yml build
 ```
 
+#### Alternative: Desktop AppImage Builder (`dev/appimage/`)
+
+For a portable click-to-run desktop experience with **zero host edits** (no `/etc/subuid`/`/etc/subgid`, no `dockerd`, no `sudo`, no AppArmor or cgroup changes), see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md). It bundles a Wails v2 GUI (dark/light theme, config load/save, embedded console), an ephemeral Stage 0 Debian Trixie MicroVM, non-destructive RAM-snapshot **Boot & Test** (`.qcow2`, `.img`, `.img.xz`, `.img.gz`, `.img.bz2`), and removable-only **Flash USB**.
+
+```shell
+./dev/appimage/build.sh
+./out/appimage/matrixOS-Builder-x86_64.AppImage
+```
+
 #### Alternative: Native Host Builds (Rootless or Root)
 
 You can also run builds directly on a Linux host (useful for local development, `vector dev enter`, and graphical `vector dev vm -interactive` testing). For rootless native builds, run the idempotent one-time setup script as root:
@@ -341,7 +350,7 @@ The `vector` CLI also provides direct access to individual build stages:
 | `vector dev enter <name>` | Enter a build chroot. |
 | `vector dev janitor` | Clean up build artifacts. |
 | `vector dev check` | Verify host has required tools/data. |
-| `vector dev vm` | Test a generated image with QEMU (auto-unlocks LUKS in non-interactive mode when `Imager.Encryption=true` or `-luks_key` is set). |
+| `vector dev vm` | Test a generated image with QEMU (`--snapshot` discards writes in a RAM `tmpfs` overlay to preserve the image hash; enabled automatically by `smoke.sh`; auto-unlocks LUKS in non-interactive mode when `Imager.Encryption=true` or `-luks_key` is set). |
 | `vector cfg get <key>...` | Print config values as `key=value` lines (script-friendly). |
 
 For a full list of flags on any command, run `vector <command> --help`.

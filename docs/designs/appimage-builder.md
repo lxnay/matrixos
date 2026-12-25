@@ -111,7 +111,12 @@ owned directly by the host user running the AppImage.
   is embedded via `//go:embed all:frontend/dist` with no Node.js or bundler
   dependency. It provides:
   - Load/Save INI config (compatible with `conf/matrixos.conf` plus an
-    `[AppImage]` section for VM/storage options).
+    `[AppImage]` section for VM/storage options). Default paths reuse
+    `vector/lib/config` (`FindMarkerDir` + `NewIniConfigFromDir` checking CWD,
+    `dirname($APPIMAGE)`, and `dirname(os.Executable())`) so `CacheDir` defaults
+    to `<ArtifactsRoot>/appimage/cache` (`out/appimage/cache`) and `OutputDir`
+    defaults to `Imager.ImagesDir` (`out/images`), falling back to
+    `<HOME>/matrixos/out/...` when launched outside any `.matrixos` repo.
   - System-aware Light & Dark theme via `color-scheme: light dark` and
     `@media (prefers-color-scheme: light)` so GTK/WebKit dark and light desktop
     settings render natively.
@@ -129,8 +134,8 @@ owned directly by the host user running the AppImage.
 
 ## USB Image Flasher (`dev/appimage/gui/flash.go`)
 
-Flashes generated `.img` or `.img.xz` images straight to removable USB sticks
-without leaving the AppImage:
+Flashes generated `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` images straight
+to removable USB sticks without leaving the AppImage:
 
 - **Strict removable-USB filtering**: enumerates `/sys/block` and `/proc/mounts`
   in pure Go, keeping only whole disks where `size > 0`, `removable == 1`, the
@@ -139,20 +144,45 @@ without leaving the AppImage:
 - **Safe unmount & write**: requires explicit confirmation in the UI, attempts
   `udisksctl unmount -b <part>` for any mounted partitions on the selected USB
   disk, re-checks `/proc/mounts` (aborting if still mounted), and streams the
-  unprivileged `.img` or `xz -dc -- <imgPath>` reader into either a direct
-  block-device open (when writable) or `pkexec <dd> of=<dev> bs=4M conv=fsync
-  status=progress` (never running `xz` as root, never using `sh -c`).
+  unprivileged `.img`, `xz -T0 -dc -- <imgPath>`, stdlib `compress/gzip`, or
+  stdlib `compress/bzip2` reader into either a direct block-device open (when
+  writable) or `pkexec <dd> of=<dev> bs=4M conv=fsync status=progress` (never
+  running decompression as root, never using `sh -c`).
 
 ## Non-Destructive Image Test-Boot (`dev/appimage/gui/testvm.go`)
 
-Boots generated `.qcow2` or `.img` images directly on the host with QEMU and
-UEFI firmware so users can verify images immediately after building:
+Boots generated or downloaded `.qcow2`, `.img`, `.img.xz`, `.img.gz`, or
+`.img.bz2` images directly on the host with QEMU and UEFI firmware so users can
+verify images immediately without manually decompressing them:
+
+- **Transparent compressed-image sparse unpacking**: streams `.img.xz`
+  (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib `compress/gzip`), or
+  `.img.bz2` (stdlib `compress/bzip2`) into a temporary sparse raw file under
+  `<cacheDir>/testvm-tmp/` (skipping all-zero 64 KiB blocks and preserving
+  trailing zeros via `Truncate` for backup GPT headers), reports progress in the
+  embedded console, supports cancellation, and deletes the temp directory
+  automatically when the VM exits.
 
 - **Bundled UEFI firmware**: `vector/tests/data/OVMF_CODE.fd` and
   `OVMF_VARS.fd` are packaged under `usr/share/matrixos-builder/ovmf/`. Each
   boot copies `OVMF_VARS.fd` to a temp file cleaned up on exit.
-- **Non-destructive `-snapshot`**: QEMU runs with `-snapshot`, so writes stay
-  in a temporary overlay and the generated image is never mutated.
+- **Non-destructive RAM `-snapshot` overlay**: defaults to QEMU `-snapshot`
+  backed by `filesystems.RamTmpDir(1 << 30)` (checking `/dev/shm` first and
+  falling back to a `/tmp/<subdir>` so upstream QEMU never rewrites literal
+  `TMPDIR=/tmp` to disk-backed `/var/tmp`). Guest writes are discarded on
+  shutdown and the original image's SHA-256 hash stays identical. Uncompressed
+  `.qcow2`/`.img` images may opt into persistent writes (`PersistWrites`);
+  compressed images lock snapshot mode on.
+- **Responsive serial console**: `streamSerialOutput` drains stdout
+  continuously, caps buffered partial lines at `64 KiB`, and flushes partial
+  prompt lines (such as `matrixos login: `) after 200 ms of idle time so
+  interactive prompts appear immediately.
+- **USB & EFI physical drive booting**: enumerates non-OS whole disks that are
+  USB-attached or contain an EFI System Partition (checked via udev
+  `ID_PART_ENTRY_TYPE` GUID `c12a7328-f81f-11d2-ba4b-00a0c93ec93b` with
+  `PARTNAME` fallback), excludes OS/protected/LUKS/LVM holder disks, and locks
+  physical drives to read-only RAM `-snapshot` mode (showing an actionable
+  `setfacl` hint if the user lacks read permission on `/dev/<disk>`).
 - **Display modes & networking**: supports `serial` (embedded console),
   `graphical` (native window via host `qemu-system-x86_64` when available), and
   `vnc` (`127.0.0.1:5900` via bundled QEMU), plus optional localhost SSH port
