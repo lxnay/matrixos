@@ -350,7 +350,7 @@ func (q *QA) verifyWithPrivateRepo(imageDir string, executables []string) error 
 // VerifyReleaserEnvironmentSetup checks for tools required by releaser
 func (q *QA) VerifyReleaserEnvironmentSetup(imageDir string) error {
 	err := q.verifyWithPrivateRepo(imageDir, []string{
-		"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare",
+		"chroot", "file", "find", "findmnt", "gpg", "openssl", "ostree", "unshare",
 	})
 	if err != nil {
 		return err
