@@ -121,7 +121,6 @@ go test -race -count=3 ./vector/<pkg>
 
 **Known host-environment test caveats:**
 - Root-only tests (such as loop/mount integration tests) skip automatically when `os.Getuid() != 0`.
-- `TestAddRemoteToRootfs` in `vector/lib/ostree/repo_test.go` checks for `"/sysroot"` on the host filesystem and fails on non-matrixOS hosts where `/sysroot` does not exist. Because `./dev/test.sh` uses `set -eu` and runs `go test ./...` before BATS, it aborts before running BATS on those hosts — run BATS directly (`find build vector dev -name '*_test.bats' -print0 | sort -z | xargs -0 bats`) to verify shell tests.
 - Report exact test outcomes transparently, including any pre-existing host-environment failures (never hide or gloss over failures).
 
 ## 9. Git & Commit Hygiene
