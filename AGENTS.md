@@ -16,6 +16,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 - **Gitignored / host-state directories (NEVER commit, expose, or modify secrets/build outputs here)**:
   - `private/` — Local private signing keys repo (GPG, SecureBoot). Never read, print, copy, or commit anything under `private/`.
   - `out/`, `ostree/`, `locks/`, `logs/`, `conf/*.conf.d/*.conf` — Local build artifacts, OSTree repos, lock files, logs, and local config overrides.
+  - **Keep `.gitignore` and `dev/appimage/Dockerfile.dockerignore` in sync**: Whenever you add or change an entry in any `.gitignore` file in the repo (e.g. `.gitignore`, `vector/.gitignore`, `build/seeders/*/portage/.gitignore`), update `dev/appimage/Dockerfile.dockerignore` to match so `COPY .` in `dev/appimage/Dockerfile` never leaks secrets, local overrides, or host build artifacts into the AppImage (enforced by `dev/appimage/build_test.bats`).
 
 ## 2. Go Toolchain & Language Compatibility
 
@@ -41,6 +42,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 
 ### Safety, Testing & Dependency Injection Conventions
 - **Lean, contained design — no overengineering**: Keep code, scripts, configs, and architecture minimal, direct, and easy to read. Do not introduce speculative knobs/env vars, redundant config or abstraction layers, duplicated checks across scripts, or brittle custom policy/allowlist files where standard OS or distro mechanisms suffice.
+- **Zero bloat — reuse existing codebase packages**: Before writing new helpers (filesystem, mountinfo, file copy, size parsing, INI/config loading, seeder/flavor discovery, locking, or shell utilities), check `vector/lib/...` and `build/seeders/lib/...` and reuse (or export/promote into the shared library) existing implementations instead of duplicating them.
 - **Never execute binaries from inside a target chroot/rootfs**: Host-side code (`vector` QA/validation, releaser service/hook code, `release/hooks/`, `image/`) must **never** invoke binaries stored inside a target chroot (`chroot <dir> <bin>`, `ChrootOutput`) because host and chroot may have incompatible ABIs (different glibc/kernel versions or cross-architecture builds). Always inspect or mutate target filesystems from the host using host tools (`modinfo <path>`, `systemctl --root=<dir>`, `glib-compile-schemas <dir>`, direct file/header reads, `statInRoot`). The only permitted chroot executions are Gentoo Portage itself (`build/seeders` `chroot.sh`/`poster.sh`, `releaser` `PostCleanShrink` `emerge --depclean`) and interactive `vector dev enter`.
 - **Small, focused functions**: Keep functions short, single-purpose, and easy to scan (target ~15–40 lines). Break multi-step logic into small helpers and share common setup/lookup tables instead of writing long, monolithic functions or duplicating boilerplate.
 - **Rootfs safety**: Always guard destructive operations (`rm -rf`, mounts, chroot staging) with `filesystems.CheckDirIsRoot` or path validation so an empty/misconfigured path can never target `/`.
@@ -71,6 +73,8 @@ Every completed code change or commit **must** go through an **iterative, fresh 
 
 If an audit or task identifies multiple issues in scope, fix all of them (or explicitly confirm scope before stopping) rather than silently omitting harder fixes.
 
+**Act decisively — do not ask "Want me to…?" for obvious fixes**: When the user asks to fix, improve, or de-hardcode something, or clearly implies a change (e.g., "is there a way to de-hardcode this?", "this must be nailed as UX"), implement the clear, safe, non-destructive change directly instead of stopping to ask permission. Reserve confirmation prompts strictly for genuinely ambiguous design forks or destructive/irreversible actions (`git push`, wiping data, adding third-party dependencies).
+
 Before claiming any repo/file state or recommending remaining follow-up actions at wrap-up, verify every referenced path (including sibling repos like `matrixos-overlay` or `zenpower`) directly on disk rather than inferring from earlier turns.
 
 ## 6. Reproduce-First Rule for Bugs and Race Conditions
@@ -98,6 +102,7 @@ Before declaring any change done or committing it, review your own diff line by 
    - Run `go vet ./vector/...` (must report zero warnings, including `copylocks`).
 5. **Anti-overengineering & leanness check**:
    - Delete speculative options, indirection variables, duplicated checks, and boilerplate that do not earn their keep.
+   - Verify no new helper duplicates functionality already present in `vector/lib/...` or `build/seeders/lib/...`.
    - Verify no host-side code executes binaries from inside a target chroot/rootfs.
    - Verify every new file, helper, and config key is strictly required by the task.
 
