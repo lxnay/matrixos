@@ -163,7 +163,7 @@ func listBootableDisksFrom(sysBlockDir, mountsPath, udevDataDir string) ([]Boota
 
 // ListBootableDisks lists non-OS USB and EFI whole disks eligible for snapshot booting.
 func ListBootableDisks() ([]BootableDisk, error) {
-	return listBootableDisksFrom("/sys/block", "/proc/mounts", "/run/udev/data")
+	return listBootableDisksFrom("/sys/block", "/proc/self/mountinfo", "/run/udev/data")
 }
 
 // ListBootableImages lists .qcow2, .img, .img.xz, .img.gz, and .img.bz2 images in dir, newest first.
@@ -216,7 +216,7 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 	var format string
 	if wholeDiskRe.MatchString(opts.ImagePath) {
 		var err error
-		format, err = validateBootableDisk(opts, "/sys/block", "/proc/mounts", "/run/udev/data")
+		format, err = validateBootableDisk(opts, "/sys/block", "/proc/self/mountinfo", "/run/udev/data")
 		if err != nil {
 			return "", err
 		}
@@ -513,14 +513,6 @@ func streamSerialOutput(r io.Reader, idleFlush time.Duration, emit func(string))
 	}
 }
 
-func copyFile(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dst, data, 0o600)
-}
-
 func selectTestQemuBinary(assets AssetPaths, displayMode string) string {
 	if displayMode == "graphical" {
 		if hostQemu, err := exec.LookPath("qemu-system-x86_64"); err == nil {
@@ -562,6 +554,13 @@ func (t *TestVMRunner) finish(cancel context.CancelFunc) {
 	t.mu.Lock()
 	t.running, t.cancel = false, nil
 	t.mu.Unlock()
+}
+
+// IsRunning reports whether a test VM session is active.
+func (t *TestVMRunner) IsRunning() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.running
 }
 
 // Stop terminates the running test VM, if any.
@@ -607,8 +606,14 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 	}
 	defer os.RemoveAll(tmpDir)
 	varsCopy := filepath.Join(tmpDir, "OVMF_VARS.fd")
-	if err := copyFile(t.assets.OVMFVars, varsCopy); err != nil {
+	if err := filesystems.CopyFile(t.assets.OVMFVars, varsCopy); err != nil {
 		res.Error = fmt.Sprintf("failed to copy OVMF_VARS.fd: %v", err)
+		return res
+	}
+	// CopyFile preserves source mode (0444 inside AppImage SquashFS); ensure
+	// the temp copy is writable for QEMU pflash EFI NVRAM updates.
+	if err := os.Chmod(varsCopy, 0o600); err != nil {
+		res.Error = fmt.Sprintf("failed to make OVMF_VARS.fd writable: %v", err)
 		return res
 	}
 
@@ -637,16 +642,8 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 	cmd := exec.CommandContext(runCtx, qemuBin, args...)
 	snapshotDesc := "off(persistent)"
 	if !opts.PersistWrites {
-		ramDir := filesystems.RamTmpDir(1 << 30)
-		if ramDir == "/tmp" {
-			// QEMU rewrites literal TMPDIR=/tmp to disk-backed /var/tmp.
-			if snapDir, err := os.MkdirTemp("/tmp", "matrixos-snap-*"); err == nil {
-				defer os.RemoveAll(snapDir)
-				ramDir = snapDir
-			} else {
-				ramDir = ""
-			}
-		}
+		ramDir, snapCleanup := filesystems.QemuSnapshotTmpDir(1<<30, "")
+		defer snapCleanup()
 		if ramDir != "" {
 			cmd.Env = append(config.FilterEnvKey(os.Environ(), "TMPDIR"), "TMPDIR="+ramDir)
 			snapshotDesc = fmt.Sprintf("ram(%s)", ramDir)

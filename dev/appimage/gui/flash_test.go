@@ -5,12 +5,17 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/godbus/dbus/v5"
 )
 
 func createFakeBlock(t *testing.T, sysBlock, name, targetSubpath, removable, sectors, vendor, model string) {
@@ -32,9 +37,13 @@ func createFakeBlock(t *testing.T, sysBlock, name, targetSubpath, removable, sec
 	}
 }
 
+func mountInfoLine(id int, target, source, fstype string) string {
+	return fmt.Sprintf("%d 1 8:0 / %s rw - %s %s rw\n", id, target, fstype, source)
+}
+
 func TestListUSBDevicesFiltersNonUSBAndRootDisk(t *testing.T) {
 	sysBlock := t.TempDir()
-	mountsPath := filepath.Join(t.TempDir(), "mounts")
+	mountsPath := filepath.Join(t.TempDir(), "mountinfo")
 
 	createFakeBlock(t, sysBlock, "nvme0n1", "pci0000:00/nvme", "0", "1000000", "NVMe", "RootSSD")
 	createFakeBlock(t, sysBlock, "sda", "pci0000:00/sata", "0", "1000000", "SATA", "DataHDD")
@@ -42,10 +51,9 @@ func TestListUSBDevicesFiltersNonUSBAndRootDisk(t *testing.T) {
 	createFakeBlock(t, sysBlock, "sdb", "pci0000:00/usb1/1-1", "1", "62500000", "USB", "LiveRoot")
 	createFakeBlock(t, sysBlock, "sdc", "pci0000:00/usb2/2-1", "1", "31250000", "SanDisk", "Ultra")
 
-	mounts := `/dev/nvme0n1p2 / ext4 rw 0 0
-/dev/sdb2 /boot vfat rw 0 0
-/dev/sdc1 /run/media/user/STICK vfat rw 0 0
-`
+	mounts := mountInfoLine(1, "/", "/dev/nvme0n1p2", "ext4") +
+		mountInfoLine(2, "/boot", "/dev/sdb2", "vfat") +
+		mountInfoLine(3, "/run/media/user/STICK", "/dev/sdc1", "vfat")
 	if err := os.WriteFile(mountsPath, []byte(mounts), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -178,14 +186,16 @@ func TestFlashDirectFormats(t *testing.T) {
 	checkStream := func(t *testing.T, src string) {
 		t.Helper()
 		dst := filepath.Join(t.TempDir(), "target")
-		if err := os.WriteFile(dst, nil, 0o600); err != nil {
+		dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
 			t.Fatal(err)
 		}
 		stream, waitFn, err := openImageStream(context.Background(), src)
 		if err != nil {
+			_ = dstFile.Close()
 			t.Fatal(err)
 		}
-		if err := copyStreamDirect(context.Background(), stream, dst, func(string) {}); err != nil {
+		if err := copyStreamToFile(context.Background(), stream, dstFile, func(string) {}); err != nil {
 			_ = stream.Close()
 			t.Fatal(err)
 		}
@@ -237,8 +247,18 @@ func TestParseMountsFailClosedAndProtection(t *testing.T) {
 	if _, _, err := parseMountsForDisk("/nonexistent-mounts-file", "sdc"); err == nil {
 		t.Fatal("expected error when mounts file cannot be opened (fail closed)")
 	}
-	mounts := filepath.Join(t.TempDir(), "mounts")
-	content := "/dev/sdb2 /sysroot btrfs ro 0 0\n/dev/nvme0n1p2 /boot vfat rw 0 0\n/dev/sdaa1 /mnt/other ext4 rw 0 0\n"
+	// Passing /proc/mounts format (missing " - " separator) must fail closed.
+	legacyMounts := filepath.Join(t.TempDir(), "legacy-mounts")
+	if err := os.WriteFile(legacyMounts, []byte("/dev/sdb2 /sysroot btrfs ro 0 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := parseMountsForDisk(legacyMounts, "sdb"); err == nil {
+		t.Fatal("expected error on malformed /proc/mounts-format line (fail closed)")
+	}
+	mounts := filepath.Join(t.TempDir(), "mountinfo")
+	content := mountInfoLine(1, "/sysroot", "/dev/sdb2", "btrfs") +
+		mountInfoLine(2, "/boot", "/dev/nvme0n1p2", "vfat") +
+		mountInfoLine(3, "/mnt/other", "/dev/sdaa1", "ext4")
 	if err := os.WriteFile(mounts, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -316,28 +336,13 @@ func TestIsDiskOrPartition(t *testing.T) {
 	}
 }
 
-func TestUnescapeMountField(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"/dev/sda1", "/dev/sda1"},
-		{`/dev/disk/by-label/MY\040USB`, "/dev/disk/by-label/MY USB"},
-		{`a\011b\012c\134d`, "a\tb\nc\\d"},
-		{`literal\134040space`, `literal\040space`},
-	}
-	for _, tc := range cases {
-		if got := unescapeMountField(tc.in); got != tc.want {
-			t.Errorf("unescapeMountField(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestParseMountsProtectedRootsAndUnescape(t *testing.T) {
-	mounts := filepath.Join(t.TempDir(), "mounts")
-	content := `/dev/sdb1 /etc ext4 rw 0 0
-/dev/sdc1 /ostree btrfs ro 0 0
-/dev/sdd1 /var/home btrfs rw 0 0
-/dev/disk/by-label/MY\040USB /run/media/user/MY\040USB vfat rw 0 0
-/dev/nvme0n10p1 /boot vfat rw 0 0
-`
+	mounts := filepath.Join(t.TempDir(), "mountinfo")
+	content := mountInfoLine(1, "/etc", "/dev/sdb1", "ext4") +
+		mountInfoLine(2, "/ostree", "/dev/sdc1", "btrfs") +
+		mountInfoLine(3, "/var/home", "/dev/sdd1", "btrfs") +
+		mountInfoLine(4, `/run/media/user/MY\040USB\011\134\012\043`, "/dev/sdf1", "vfat") +
+		mountInfoLine(5, "/boot", "/dev/nvme0n10p1", "vfat")
 	if err := os.WriteFile(mounts, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -349,38 +354,25 @@ func TestParseMountsProtectedRootsAndUnescape(t *testing.T) {
 	if mounted, prot, err := parseMountsForDisk(mounts, "nvme0n1"); err != nil || prot || len(mounted) != 0 {
 		t.Fatalf("expected nvme0n1 unaffected by nvme0n10p1, got (mounted=%v, prot=%t, err=%v)", mounted, prot, err)
 	}
-
-	// Verify unescaped symlink path with space resolves to real disk.
-	byLabelDir := filepath.Join(t.TempDir(), "by-label")
-	if err := os.MkdirAll(byLabelDir, 0o755); err != nil {
-		t.Fatal(err)
+	// Verify filesystems.ParseMountInfoFile decodes \040, \011, \134, \012, and arbitrary \ooo (\043 -> '#').
+	entries, prot, err := parseDiskMountEntries(mounts, "sdf")
+	if err != nil || prot || len(entries) != 1 {
+		t.Fatalf("parseDiskMountEntries(sdf) got (entries=%+v, prot=%t, err=%v)", entries, prot, err)
 	}
-	fakeLink := filepath.Join(byLabelDir, "MY USB")
-	fakeDev := filepath.Join(t.TempDir(), "sde1")
-	if err := os.WriteFile(fakeDev, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(fakeDev, fakeLink); err != nil {
-		t.Fatal(err)
-	}
-	// Direct helper check on /dev/sde1 isn't needed; verify symlink unescaping matches /proc/mounts format.
-	unescaped := unescapeMountField(filepath.Join(byLabelDir, `MY\040USB`))
-	resolved, err := filepath.EvalSymlinks(unescaped)
-	if err != nil || resolved != fakeDev {
-		t.Fatalf("expected unescaped symlink %q to resolve to %q, got (%q, %v)", unescaped, fakeDev, resolved, err)
+	wantTarget := "/run/media/user/MY USB\t\\\n#"
+	if entries[0].Target != wantTarget {
+		t.Fatalf("got unescaped target %q, want %q", entries[0].Target, wantTarget)
 	}
 }
 
 func TestParseDiskMountEntriesOrderingAndProtection(t *testing.T) {
-	mounts := filepath.Join(t.TempDir(), "mounts")
-	content := strings.Join([]string{
-		"/dev/sdc /mnt/usb ext4 rw 0 0",
-		"/dev/sdc1 /mnt/usb/boot vfat rw 0 0",
-		"/dev/sdc2 /mnt/usb/boot/efi vfat rw 0 0",
-		"/dev/sdc3 /mnt/over ext4 rw 0 0",
-		"/dev/sdc4 /mnt/over ext4 rw 0 0",
-		"/dev/sdd1 /boot/ vfat rw 0 0",
-	}, "\n") + "\n"
+	mounts := filepath.Join(t.TempDir(), "mountinfo")
+	content := mountInfoLine(1, "/mnt/usb", "/dev/sdc", "ext4") +
+		mountInfoLine(2, "/mnt/usb/boot", "/dev/sdc1", "vfat") +
+		mountInfoLine(3, "/mnt/usb/boot/efi", "/dev/sdc2", "vfat") +
+		mountInfoLine(4, "/mnt/over", "/dev/sdc3", "ext4") +
+		mountInfoLine(5, "/mnt/over", "/dev/sdc4", "ext4") +
+		mountInfoLine(6, "/boot/", "/dev/sdd1", "vfat")
 	if err := os.WriteFile(mounts, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -427,8 +419,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 	})
 
 	t.Run("refuses protected OS mount", func(t *testing.T) {
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc1 /boot vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/boot", "/dev/sdc1", "vfat")), 0o644)
 		called := 0
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
@@ -448,8 +440,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 	})
 
 	t.Run("nested partitions and whole disk via udisksctl", func(t *testing.T) {
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc /mnt/usb ext4 rw 0 0\n/dev/sdc1 /mnt/usb/efi vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/mnt/usb", "/dev/sdc", "ext4")+mountInfoLine(2, "/mnt/usb/efi", "/dev/sdc1", "vfat")), 0o644)
 		var calls []string
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
@@ -475,8 +467,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 	})
 
 	t.Run("fallback to pkexec umount when udisksctl missing or fails", func(t *testing.T) {
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc /mnt/usb ext4 rw 0 0\n/dev/sdc1 /mnt/usb/efi vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/mnt/usb", "/dev/sdc", "ext4")+mountInfoLine(2, "/mnt/usb/efi", "/dev/sdc1", "vfat")), 0o644)
 		var calls []string
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) {
@@ -509,8 +501,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 	})
 
 	t.Run("fallback to direct umount when running as root", func(t *testing.T) {
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc1 /mnt/usb vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/mnt/usb", "/dev/sdc1", "vfat")), 0o644)
 		var calls []string
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) {
@@ -537,8 +529,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 
 	t.Run("cancelled context stops before pkexec fallback", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc1 /mnt/usb vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/mnt/usb", "/dev/sdc1", "vfat")), 0o644)
 		var calls []string
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
@@ -561,8 +553,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 	t.Run("pre-cancelled context skips all commands", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc1 /mnt/usb vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/mnt/usb", "/dev/sdc1", "vfat")), 0o644)
 		called := 0
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
@@ -581,8 +573,8 @@ func TestUnmountDevicePartitionsWith(t *testing.T) {
 	})
 
 	t.Run("fail closed when mount persists", func(t *testing.T) {
-		mounts := filepath.Join(t.TempDir(), "mounts")
-		_ = os.WriteFile(mounts, []byte("/dev/sdc1 /mnt/usb vfat rw 0 0\n"), 0o644)
+		mounts := filepath.Join(t.TempDir(), "mountinfo")
+		_ = os.WriteFile(mounts, []byte(mountInfoLine(1, "/mnt/usb", "/dev/sdc1", "vfat")), 0o644)
 		ops := unmountOps{
 			lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
 			run:      func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
@@ -658,6 +650,133 @@ func TestStreamToCommandReportsReaderErrorAndCancelsOnEarlyExit(t *testing.T) {
 		}
 		if !cancelled {
 			t.Fatal("expected cancelSrc to be invoked on early child failure")
+		}
+	})
+}
+
+func TestIsUDisksUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"canceled", context.Canceled, false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"auth dismissed", dbus.Error{Name: "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed"}, false},
+		{"auth denied", dbus.Error{Name: "org.freedesktop.UDisks2.Error.NotAuthorized"}, false},
+		{"device busy", dbus.Error{Name: "org.freedesktop.UDisks2.Error.DeviceBusy"}, false},
+		{"service unknown", dbus.Error{Name: "org.freedesktop.DBus.Error.ServiceUnknown"}, true},
+		{"no owner", dbus.Error{Name: "org.freedesktop.DBus.Error.NameHasNoOwner"}, true},
+		{"no server", dbus.Error{Name: "org.freedesktop.DBus.Error.NoServer"}, true},
+		{"unknown method", dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownMethod"}, true},
+		{"unknown interface", dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownInterface"}, true},
+		{"unknown object fails closed", dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownObject"}, false},
+		{"wrapped unavailable sentinel", fmt.Errorf("%w: no bus", errUDisksUnavailable), true},
+		{"io.EOF fails closed", io.EOF, false},
+		{"dbus.ErrClosed fails closed", dbus.ErrClosed, false},
+		{"generic error fails closed", errors.New("unexpected decode failure"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isUDisksUnavailable(tc.err); got != tc.want {
+				t.Fatalf("isUDisksUnavailable(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenBlockDeviceWithUDisks2PreCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f, err := openBlockDeviceWithUDisks2(ctx, "/dev/sdc")
+	if f != nil {
+		_ = f.Close()
+		t.Fatal("expected nil file on pre-cancelled context")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestCopyStreamToFileCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f, err := os.CreateTemp(t.TempDir(), "flash-cancel-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = copyStreamToFile(ctx, bytes.NewReader([]byte("data")), f, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if _, cerr := f.Write([]byte("x")); cerr == nil {
+		t.Fatal("expected file to be closed after copyStreamToFile returned")
+	}
+	st, err := os.Stat(f.Name())
+	if err != nil || st.Size() != 0 {
+		t.Fatalf("expected 0 bytes written on cancelled copy, got size=%v err=%v", st, err)
+	}
+}
+
+func TestUnixFDGuard(t *testing.T) {
+	t.Run("claimed fd survives abortAll", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+
+		g := &unixFDGuard{}
+		g.record(&dbus.Message{Type: dbus.TypeMethodReply, Body: []any{dbus.UnixFD(r.Fd())}})
+		if !g.claim(int(r.Fd())) {
+			t.Fatal("expected claim to succeed before abortAll")
+		}
+		g.abortAll()
+		var buf [1]byte
+		if _, err := w.Write([]byte("z")); err != nil {
+			t.Fatalf("expected claimed fd to remain open: %v", err)
+		}
+		if n, err := r.Read(buf[:]); err != nil || n != 1 || buf[0] != 'z' {
+			t.Fatalf("expected claimed fd readable, got n=%d err=%v", n, err)
+		}
+	})
+
+	t.Run("unclaimed fd closed on abortAll", func(t *testing.T) {
+		fds := make([]int, 2)
+		if err := syscall.Pipe2(fds, syscall.O_CLOEXEC); err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(fds[1])
+
+		g := &unixFDGuard{}
+		g.record(&dbus.Message{Type: dbus.TypeMethodReply, Body: []any{dbus.UnixFD(fds[0])}})
+		g.abortAll()
+		var buf [1]byte
+		if _, err := syscall.Read(fds[0], buf[:]); !errors.Is(err, syscall.EBADF) {
+			_ = syscall.Close(fds[0])
+			t.Fatalf("expected unclaimed fd closed (EBADF), got %v", err)
+		}
+	})
+
+	t.Run("late reply after abortAll closed immediately", func(t *testing.T) {
+		fds := make([]int, 2)
+		if err := syscall.Pipe2(fds, syscall.O_CLOEXEC); err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(fds[1])
+
+		g := &unixFDGuard{}
+		g.abortAll()
+		g.record(&dbus.Message{Type: dbus.TypeMethodReply, Body: []any{dbus.UnixFD(fds[0])}})
+		if g.claim(fds[0]) {
+			t.Fatal("expected claim after abortAll to return false")
+		}
+		var buf [1]byte
+		if _, err := syscall.Read(fds[0], buf[:]); !errors.Is(err, syscall.EBADF) {
+			_ = syscall.Close(fds[0])
+			t.Fatalf("expected late fd closed (EBADF), got %v", err)
 		}
 	})
 }

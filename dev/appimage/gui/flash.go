@@ -19,6 +19,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/godbus/dbus/v5"
+
+	"matrixos/vector/lib/filesystems"
 )
 
 var (
@@ -122,7 +126,7 @@ func isProtectedTarget(cleanTarget string) bool {
 		return true
 	}
 	for root := range protectedRoots {
-		if root != "/" && strings.HasPrefix(cleanTarget, root+"/") {
+		if root != "/" && filesystems.IsPathUnderMount(cleanTarget, root) {
 			return true
 		}
 	}
@@ -147,38 +151,6 @@ func isDiskOrPartition(src, diskName string) bool {
 		return len(rest) > 1 && rest[0] == 'p' && isAllDigits(rest[1:])
 	}
 	return isAllDigits(rest)
-}
-
-func unescapeMountField(s string) string {
-	if !strings.ContainsRune(s, '\\') {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+3 < len(s) {
-			switch s[i+1 : i+4] {
-			case "040":
-				b.WriteByte(' ')
-				i += 3
-				continue
-			case "011":
-				b.WriteByte('\t')
-				i += 3
-				continue
-			case "012":
-				b.WriteByte('\n')
-				i += 3
-				continue
-			case "134":
-				b.WriteByte('\\')
-				i += 3
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
 }
 
 // hasBlockHolders reports whether a whole disk or any of its partition subdirs
@@ -216,24 +188,19 @@ type indexedDiskMount struct {
 	order int
 }
 
-// parseDiskMountEntries inspects /proc/mounts and returns matching whole-disk
-// and partition mounts sorted deepest-mountpoint-first (ties broken LIFO for
-// overmounts). Returns an error so callers fail closed if mountsPath cannot be read.
+// parseDiskMountEntries inspects a /proc/self/mountinfo-formatted file and returns
+// matching whole-disk and partition mounts sorted deepest-mountpoint-first (ties
+// broken LIFO for overmounts). Returns an error so callers fail closed if
+// mountsPath cannot be read or contains malformed lines.
 func parseDiskMountEntries(mountsPath, diskName string) (entries []diskMount, isProtected bool, err error) {
-	f, err := os.Open(mountsPath)
+	rawEntries, err := filesystems.ParseMountInfoFileStrict(mountsPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to read %s: %w", mountsPath, err)
 	}
-	defer f.Close()
 
 	var found []indexedDiskMount
-	scanner := bufio.NewScanner(f)
-	for idx := 0; scanner.Scan(); idx++ {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 {
-			continue
-		}
-		src, target := unescapeMountField(fields[0]), unescapeMountField(fields[1])
+	for idx, me := range rawEntries {
+		src := me.Source
 		if strings.HasPrefix(src, "/dev/") {
 			if resolved, rerr := filepath.EvalSymlinks(src); rerr == nil {
 				src = resolved
@@ -242,7 +209,7 @@ func parseDiskMountEntries(mountsPath, diskName string) (entries []diskMount, is
 		if !isDiskOrPartition(src, diskName) {
 			continue
 		}
-		cleanTarget := filepath.Clean(target)
+		cleanTarget := filepath.Clean(me.Mountpoint)
 		if isProtectedTarget(cleanTarget) {
 			isProtected = true
 		}
@@ -250,9 +217,6 @@ func parseDiskMountEntries(mountsPath, diskName string) (entries []diskMount, is
 			diskMount: diskMount{Device: src, Target: cleanTarget},
 			order:     idx,
 		})
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, false, fmt.Errorf("error scanning %s: %w", mountsPath, err)
 	}
 	sort.Slice(found, func(i, j int) bool {
 		li, lj := len(found[i].Target), len(found[j].Target)
@@ -346,7 +310,7 @@ func listUSBDevicesFrom(sysBlockDir, mountsPath string) ([]USBDevice, error) {
 
 // ListUSBDevices returns removable USB whole disks safe to flash on this host.
 func ListUSBDevices() ([]USBDevice, error) {
-	return listUSBDevicesFrom("/sys/block", "/proc/mounts")
+	return listUSBDevicesFrom("/sys/block", "/proc/self/mountinfo")
 }
 
 func listImagesByExt(dir string, exts []string) []ArtifactInfo {
@@ -506,11 +470,7 @@ func openImageStream(ctx context.Context, imgPath string) (rc io.ReadCloser, wai
 	}
 }
 
-func copyStreamDirect(ctx context.Context, r io.Reader, targetPath string, emit func(string)) error {
-	f, err := os.OpenFile(targetPath, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
+func copyStreamToFile(ctx context.Context, r io.Reader, f *os.File, emit func(string)) error {
 	closed := false
 	defer func() {
 		if !closed {
@@ -802,6 +762,13 @@ func (f *FlashRunner) finish(cancel context.CancelFunc) {
 	f.mu.Unlock()
 }
 
+// IsRunning reports whether a USB flash operation is active.
+func (f *FlashRunner) IsRunning() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.running
+}
+
 // Stop cancels any active flash operation.
 func (f *FlashRunner) Stop() {
 	f.mu.Lock()
@@ -810,6 +777,156 @@ func (f *FlashRunner) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+var errUDisksUnavailable = errors.New("UDisks2 unavailable")
+
+// unixFDGuard prevents godbus v5.1.0 from leaking a received SCM_RIGHTS
+// block-device FD (which would hold O_EXCL until process exit) if ctx is
+// cancelled right as UDisks2 replies.
+type unixFDGuard struct {
+	mu      sync.Mutex
+	aborted bool
+	fds     map[int]bool
+}
+
+func (g *unixFDGuard) record(msg *dbus.Message) {
+	if msg == nil || msg.Type != dbus.TypeMethodReply {
+		return
+	}
+	for _, v := range msg.Body {
+		ufd, ok := v.(dbus.UnixFD)
+		if !ok {
+			continue
+		}
+		fd := int(ufd)
+		g.mu.Lock()
+		if g.aborted {
+			g.mu.Unlock()
+			_ = syscall.Close(fd)
+			continue
+		}
+		if g.fds == nil {
+			g.fds = make(map[int]bool)
+		}
+		g.fds[fd] = true
+		g.mu.Unlock()
+	}
+}
+
+func (g *unixFDGuard) claim(fd int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.aborted {
+		return false
+	}
+	delete(g.fds, fd)
+	return true
+}
+
+func (g *unixFDGuard) abortAll() {
+	g.mu.Lock()
+	g.aborted = true
+	toClose := make([]int, 0, len(g.fds))
+	for fd := range g.fds {
+		toClose = append(toClose, fd)
+	}
+	g.fds = nil
+	g.mu.Unlock()
+	for _, fd := range toClose {
+		_ = syscall.Close(fd)
+	}
+}
+
+// isUDisksUnavailable reports whether err indicates UDisks2 or the system bus
+// is explicitly absent (safe to fall back to pkexec dd). All other errors
+// (auth denial, DeviceBusy, UnknownObject, disconnect, cancellation) fail closed.
+func isUDisksUnavailable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, errUDisksUnavailable) {
+		return true
+	}
+	var dbusErr dbus.Error
+	if errors.As(err, &dbusErr) {
+		switch dbusErr.Name {
+		case "org.freedesktop.DBus.Error.ServiceUnknown",
+			"org.freedesktop.DBus.Error.NameHasNoOwner",
+			"org.freedesktop.DBus.Error.NoServer",
+			"org.freedesktop.DBus.Error.UnknownMethod",
+			"org.freedesktop.DBus.Error.UnknownInterface":
+			return true
+		}
+	}
+	return false
+}
+
+// openBlockDeviceWithUDisks2 opens devPath exclusively for writing via UDisks2
+// over a ctx-bound private system D-Bus connection so cancellation closes the
+// socket immediately (including while a Polkit prompt is still open).
+func openBlockDeviceWithUDisks2(ctx context.Context, devPath string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !wholeDiskRe.MatchString(devPath) {
+		return nil, fmt.Errorf("invalid target device path %q", devPath)
+	}
+	guard := &unixFDGuard{}
+	defer guard.abortAll()
+	conn, err := dbus.ConnectSystemBus(dbus.WithContext(ctx), dbus.WithIncomingInterceptor(guard.record))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", errUDisksUnavailable, err)
+	}
+	defer conn.Close()
+	if !conn.SupportsUnixFDs() {
+		return nil, fmt.Errorf("%w: system D-Bus does not support Unix FD passing", errUDisksUnavailable)
+	}
+	objPath := dbus.ObjectPath("/org/freedesktop/UDisks2/block_devices/" + filepath.Base(devPath))
+	opts := map[string]dbus.Variant{"flags": dbus.MakeVariant(int32(syscall.O_EXCL))}
+	var fd dbus.UnixFD
+	call := conn.Object("org.freedesktop.UDisks2", objPath).CallWithContext(ctx, "org.freedesktop.UDisks2.Block.OpenDevice", 0, "w", opts)
+	if err := call.Store(&fd); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	syscall.CloseOnExec(int(fd))
+	if !guard.claim(int(fd)) {
+		return nil, context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		_ = syscall.Close(int(fd))
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), devPath), nil
+}
+
+func (f *FlashRunner) acquireWriteTarget(runCtx context.Context, devPath string, log func(string)) (*os.File, error) {
+	direct, err := os.OpenFile(devPath, os.O_WRONLY|syscall.O_EXCL, 0)
+	if err == nil {
+		return direct, nil
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		return nil, fmt.Errorf("failed to open %s: %w", devPath, err)
+	}
+	log("[flash] Requesting device access via UDisks2 ...")
+	udisksFile, uerr := openBlockDeviceWithUDisks2(runCtx, devPath)
+	if uerr == nil {
+		return udisksFile, nil
+	}
+	if runCtx.Err() != nil {
+		return nil, runCtx.Err()
+	}
+	if !isUDisksUnavailable(uerr) {
+		return nil, fmt.Errorf("failed to open %s via UDisks2: %w", devPath, uerr)
+	}
+	log("[flash] UDisks2 unavailable; falling back to pkexec for dd ...")
+	return nil, nil
 }
 
 func (f *FlashRunner) runWithCtx(runCtx context.Context, req FlashRequest, emit func(string)) FlashResult {
@@ -821,12 +938,12 @@ func (f *FlashRunner) runWithCtx(runCtx context.Context, req FlashRequest, emit 
 		}
 	}
 
-	if err := ValidateFlashRequest(req, "/sys/block", "/proc/mounts"); err != nil {
+	if err := ValidateFlashRequest(req, "/sys/block", "/proc/self/mountinfo"); err != nil {
 		res.Error = err.Error()
 		return res
 	}
 	devName := filepath.Base(req.DevicePath)
-	if err := unmountDevicePartitions(runCtx, devName, "/proc/mounts", log); err != nil {
+	if err := unmountDevicePartitions(runCtx, devName, "/proc/self/mountinfo", log); err != nil {
 		if runCtx.Err() != nil {
 			res.Error = "flash cancelled"
 		} else {
@@ -834,6 +951,24 @@ func (f *FlashRunner) runWithCtx(runCtx context.Context, req FlashRequest, emit 
 		}
 		return res
 	}
+
+	// Acquire the target block-device FD before starting decompression so zero
+	// bytes are buffered prior to Polkit authorization.
+	targetFile, err := f.acquireWriteTarget(runCtx, req.DevicePath, log)
+	if err != nil {
+		if runCtx.Err() != nil {
+			res.Error = "flash cancelled"
+		} else {
+			res.Error = err.Error()
+		}
+		return res
+	}
+	ownsTarget := targetFile != nil
+	defer func() {
+		if ownsTarget && targetFile != nil {
+			_ = targetFile.Close()
+		}
+	}()
 
 	log(fmt.Sprintf("[flash] Streaming %s → %s ...", filepath.Base(req.ImagePath), req.DevicePath))
 	srcCtx, cancelSrc := context.WithCancel(runCtx)
@@ -850,9 +985,9 @@ func (f *FlashRunner) runWithCtx(runCtx context.Context, req FlashRequest, emit 
 	}
 
 	var writeErr error
-	if probe, perr := os.OpenFile(req.DevicePath, os.O_WRONLY, 0); perr == nil {
-		_ = probe.Close()
-		writeErr = copyStreamDirect(runCtx, stream, req.DevicePath, log)
+	if targetFile != nil {
+		ownsTarget = false
+		writeErr = copyStreamToFile(runCtx, stream, targetFile, log)
 	} else {
 		log("[flash] Requesting authorization via pkexec for dd ...")
 		writeErr = copyStreamWithPkexec(runCtx, stream, cancelSrc, req.DevicePath, log)

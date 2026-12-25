@@ -449,7 +449,7 @@ func TestListBootableDisksFiltersOSAndDetectsEFI(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(sysBlock, "sde", "sde1", "uevent"), []byte("PARTNAME=EFI system partition\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(sysBlock, "sde", "sde1", "holders", "dm-0"), nil, 0o644)
 
-	if err := os.WriteFile(mountsPath, []byte("/dev/nvme0n1p3 /sysroot btrfs ro 0 0\n"), 0o644); err != nil {
+	if err := os.WriteFile(mountsPath, []byte(mountInfoLine(1, "/sysroot", "/dev/nvme0n1p3", "btrfs")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
