@@ -120,6 +120,9 @@ func TestVMCommandInitDefaults(t *testing.T) {
 	if c.luksKey != "" {
 		t.Errorf("default luksKey should be empty, got %q", c.luksKey)
 	}
+	if c.snapshot {
+		t.Error("default snapshot should be false")
+	}
 }
 
 func TestVMCommandFlagOverrides(t *testing.T) {
@@ -143,9 +146,13 @@ func TestVMCommandFlagOverrides(t *testing.T) {
 		"-extra_disk",
 		"-extra_disk_size", "128G",
 		"-luks_key", "/tmp/luks.key",
+		"-snapshot",
 	})
 	if err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if !c.snapshot {
+		t.Error("expected snapshot=true when -snapshot flag is passed")
 	}
 
 	if c.imagePath != "/tmp/test.qcow2" {
@@ -1026,5 +1033,36 @@ func TestWriteLuksCredentialFile(t *testing.T) {
 	}
 	if _, err := writeLuksCredentialFile(tmp, bytes.Repeat([]byte("a"), maxSmbiosCredBytes)); err == nil {
 		t.Error("expected error for oversized passphrase")
+	}
+}
+
+func TestQemuSnapshotEnv(t *testing.T) {
+	if got := snapshotOverlayDir(false, "/tmp/sub"); got != "" {
+		t.Fatalf("expected empty dir when snapshot=false, got %q", got)
+	}
+	if got := snapshotOverlayDir(true, "/tmp/sub"); got == "/tmp" {
+		t.Fatalf("snapshotOverlayDir returned literal /tmp (QEMU rewrites it to /var/tmp)")
+	}
+	if got := snapshotOverlayDir(true, "/var/tmp/disk-sub"); got == "/var/tmp/disk-sub" {
+		t.Fatalf("snapshotOverlayDir accepted non-/tmp fallback %q", got)
+	}
+	if env := qemuSnapshotEnv(""); env != nil {
+		t.Fatalf("expected nil env when snapshotDir is empty, got %v", env)
+	}
+	env := qemuSnapshotEnv("/dev/shm")
+	if env == nil {
+		t.Fatal("expected non-nil env for /dev/shm")
+	}
+	matches := 0
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "TMPDIR=") {
+			matches++
+			if entry != "TMPDIR=/dev/shm" {
+				t.Fatalf("unexpected TMPDIR entry %q", entry)
+			}
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("expected exactly one TMPDIR entry, got %d", matches)
 	}
 }

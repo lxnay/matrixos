@@ -156,3 +156,30 @@ func TestNormalizeTimestamps_CustomTime(t *testing.T) {
 		t.Errorf("file mtime = %v, want %v", mtime, target)
 	}
 }
+
+func TestIsUsableTmpfsAndRamTmpDir(t *testing.T) {
+	// Requiring an impossibly large amount of free RAM must return "".
+	if got := RamTmpDir(1 << 60); got != "" {
+		t.Fatalf("expected empty string for impossible minBytes, got %q", got)
+	}
+
+	// Empty or missing paths are never usable tmpfs dirs.
+	if isUsableTmpfs("", 1) {
+		t.Fatal("empty dir should not be usable tmpfs")
+	}
+	if isUsableTmpfs("/nonexistent-matrixos-tmpfs-dir", 1) {
+		t.Fatal("nonexistent dir should not be usable tmpfs")
+	}
+
+	// When a host tmpfs exists at os.TempDir() or /dev/shm with >=1 MiB free,
+	// RamTmpDir(1<<20) must return a writable tmpfs directory.
+	if dir := RamTmpDir(1 << 20); dir != "" {
+		var sfs unix.Statfs_t
+		if err := unix.Statfs(dir, &sfs); err != nil {
+			t.Fatalf("statfs %s: %v", dir, err)
+		}
+		if uint64(sfs.Type) != uint64(unix.TMPFS_MAGIC) {
+			t.Fatalf("RamTmpDir(%q) is not tmpfs (type=%#x)", dir, sfs.Type)
+		}
+	}
+}

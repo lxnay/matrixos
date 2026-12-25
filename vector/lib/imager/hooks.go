@@ -209,26 +209,8 @@ func (im *Imager) TestImage() error {
 		return nil
 	}
 
-	mountDir, err := im.MountDir()
-	if err != nil {
-		return err
-	}
-
-	imageTempDir, err := filesystems.CreateTempDir(mountDir, refToSuffix(ref))
-	if err != nil {
-		return fmt.Errorf("failed to create temp dir for testing: %w", err)
-	}
-	im.trackTmpDir(imageTempDir)
-	defer func() {
-		os.RemoveAll(imageTempDir)
-		im.untrackTmpDir(imageTempDir)
-	}()
-
-	imageName := filepath.Base(im.imagePath)
-	testImagePath := filepath.Join(imageTempDir, imageName)
-	im.Print("Copying image to %s for testing ...\n", testImagePath)
-	if err := filesystems.CopyFileReflink(im.imagePath, testImagePath); err != nil {
-		return fmt.Errorf("failed to copy image for testing: %w", err)
+	if !filesystems.FileExists(im.imagePath) {
+		return fmt.Errorf("image file does not exist: %s", im.imagePath)
 	}
 
 	logsDir, err := im.cfg.GetItem("matrixOS.LogsDir")
@@ -270,7 +252,7 @@ func (im *Imager) TestImage() error {
 		cmd.Env = append(env,
 			"MATRIXOS_DEV_DIR="+devDir,
 			"MATRIXOS_LOGS_DIR="+logsDir,
-			"IMAGE_PATH="+testImagePath,
+			"IMAGE_PATH="+im.imagePath,
 			"REF="+ref,
 		)
 		if err := cmd.Run(); err != nil {

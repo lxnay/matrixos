@@ -154,19 +154,6 @@ func (im *Imager) trackTmpDir(tmpDir string) {
 	im.trackedTmpDirs = append(im.trackedTmpDirs, tmpDir)
 }
 
-// untrackTmpDir removes a temporary directory from the tracked list once its
-// owner has already cleaned it up.
-func (im *Imager) untrackTmpDir(tmpDir string) {
-	im.trackMu.Lock()
-	defer im.trackMu.Unlock()
-	for i, d := range im.trackedTmpDirs {
-		if d == tmpDir {
-			im.trackedTmpDirs = append(im.trackedTmpDirs[:i], im.trackedTmpDirs[i+1:]...)
-			return
-		}
-	}
-}
-
 // beginTrackedOp increments inFlightOps and reports true only if Cleanup() has
 // not started or already completed. When it returns true, the caller MUST
 // invoke finishTrackedOp() before returning or calling Cleanup().

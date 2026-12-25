@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 )
 
@@ -359,6 +360,8 @@ type VMCommand struct {
 	extraDisk     bool
 	extraDiskSize string
 	luksKey       string
+	snapshot      bool
+	snapshotDir   string
 }
 
 // NewVMCommand creates a new VMCommand
@@ -384,6 +387,7 @@ func NewVMCommand() *VMCommand {
 	c.fs.BoolVar(&c.extraDisk, "extra_disk", false, "Attach an additional empty block device to the VM")
 	c.fs.StringVar(&c.extraDiskSize, "extra_disk_size", "64G", "Size of the extra block device (default '64G')")
 	c.fs.StringVar(&c.luksKey, "luks_key", "", "LUKS passphrase or path to key file for automated unlock in non-interactive mode (defaults to Imager.EncryptionKey when Imager.Encryption=true)")
+	c.fs.BoolVar(&c.snapshot, "snapshot", false, "Discard all disk writes on VM exit using QEMU -snapshot (prefers RAM tmpfs)")
 	return c
 }
 
@@ -554,12 +558,47 @@ func (c *VMCommand) run() error {
 		)
 	}
 
+	c.snapshotDir = snapshotOverlayDir(c.snapshot, tempDir)
+	if c.snapshot {
+		qemuArgs = append(qemuArgs, "-snapshot")
+		if c.snapshotDir != "" {
+			c.Printf("Snapshot mode enabled (RAM tmpfs overlay: %s); original image will not be modified\n", c.snapshotDir)
+		} else {
+			c.Println("Snapshot mode enabled (temporary overlay in QEMU default dir); original image will not be modified")
+		}
+	}
+
 	c.Printf("QEMU args: %v\n", qemuArgs)
 	if c.interactive {
 		return c.runInteractive(qemuArgs)
 	} else {
 		return c.runTests(qemuArgs)
 	}
+}
+
+func snapshotOverlayDir(snapshot bool, fallbackSubdir string) string {
+	if !snapshot {
+		return ""
+	}
+	ramDir := filesystems.RamTmpDir(1 << 30)
+	// QEMU rewrites literal TMPDIR=/tmp to disk-backed /var/tmp; only accept
+	// a fallback subdirectory that actually resides under /tmp/.
+	if ramDir == "/tmp" {
+		if fallbackSubdir != "" {
+			if clean := filepath.Clean(fallbackSubdir); strings.HasPrefix(clean, "/tmp/") {
+				return clean
+			}
+		}
+		return ""
+	}
+	return ramDir
+}
+
+func qemuSnapshotEnv(snapshotDir string) []string {
+	if snapshotDir == "" {
+		return nil
+	}
+	return append(config.FilterEnvKey(os.Environ(), "TMPDIR"), "TMPDIR="+snapshotDir)
 }
 
 func resolveLuksKeyBytes(keySpec string) ([]byte, error) {
@@ -692,6 +731,9 @@ func (c *VMCommand) runInteractive(qemuArgs []string) error {
 	// Wire QEMU directly to stdio so interactive input works and large serial
 	// output never deadlocks on an unread pipe.
 	cmd := exec.CommandContext(ctx, qemuSystemBinary(), qemuArgs...)
+	if env := qemuSnapshotEnv(c.snapshotDir); env != nil {
+		cmd.Env = env
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -734,6 +776,9 @@ func (c *VMCommand) runTests(qemuArgs []string) error {
 	vm, err := NewVMDriver(ctx, qemuArgs)
 	if err != nil {
 		return fmt.Errorf("failed to init VM: %w", err)
+	}
+	if env := qemuSnapshotEnv(c.snapshotDir); env != nil {
+		vm.cmd.Env = env
 	}
 	vm.display = os.Stdout
 
