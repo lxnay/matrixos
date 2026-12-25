@@ -178,10 +178,17 @@ func (r *Releaser) SetupServices() error {
 	if run == nil {
 		run = runner.Run
 	}
+	// Debian/Ubuntu systemctl --root= otherwise invokes systemd-sysv-install,
+	// which attempts to chroot into the target rootfs for /usr/sbin/update-rc.d.
+	env := append(
+		config.FilterEnvKey(os.Environ(), "SYSTEMCTL_SKIP_SYSV"),
+		"SYSTEMCTL_SKIP_SYSV=1",
+	)
 	for _, args := range cmds {
 		if err := run(&runner.Cmd{
 			Name:   "systemctl",
 			Args:   args,
+			Env:    env,
 			Stdout: r.Stdout(),
 			Stderr: r.Stderr(),
 		}); err != nil {

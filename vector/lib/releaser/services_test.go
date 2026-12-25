@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -432,6 +433,9 @@ set-default graphical.target
 		runner: func(c *runner.Cmd) error {
 			if c.Name != "systemctl" {
 				t.Errorf("expected systemctl, got %q", c.Name)
+			}
+			if !slices.Contains(c.Env, "SYSTEMCTL_SKIP_SYSV=1") {
+				t.Errorf("expected SYSTEMCTL_SKIP_SYSV=1 in systemctl env for %v", c.Args)
 			}
 			calls = append(calls, append([]string{}, c.Args...))
 			return nil
