@@ -11,7 +11,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 - `release/` — Releaser hooks (`release/hooks/`) and service configs (`release/services/`), following the `OSNAME/ARCH/SEEDER_NAME.{sh,conf}` convention.
 - `image/` — Bootloader configs (`image/boot/`), imager hooks (`image/hooks/`) for partitioning, bootloaders, and image creation, and image test runners (`image/tests/`).
 - `conf/` — INI configuration files: `conf/matrixos.conf` (build/base config) and `conf/client.conf` (deployed-system overlay with `ParentConfig=matrixos.conf`), plus `*.conf.d/*.conf` drop-in overrides. Toolkit root discovery walks up from CWD looking for the `.matrixos` marker file (falling back to `/etc/matrixos/conf` when `config.SystemSearchPathEnabled` is true).
-- `dev/` — Developer wrapper scripts (`dev/install.sh`, `dev/build.sh`, `dev/test.sh`, `dev/cdn_pusher.example.sh`) and their BATS tests.
+- `dev/` — Developer wrapper scripts (`dev/install.sh`, `dev/build.sh`, `dev/test.sh`, `dev/cdn_pusher.example.sh`), their BATS tests, the portable Docker build setup (`dev/docker/`), and the standalone Wails + Stage 0 MicroVM AppImage builder (`dev/appimage/`).
 - `pubkeys/` — Public GPG and SecureBoot keys.
 - **Gitignored / host-state directories (NEVER commit, expose, or modify secrets/build outputs here)**:
   - `private/` — Local private signing keys repo (GPG, SecureBoot). Never read, print, copy, or commit anything under `private/`.
@@ -64,10 +64,10 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 
 Do not treat the user as a second-pass reviewer for correctness, deadlocks, or missing edge cases. Perform a full adversarial self-audit of your own diff **before** reporting completion.
 
-Every code change / commit **must** be verified using an **antagonistic, security-aware, anti-overengineering, debloat, and soundness review** cycle:
-1. Review the diff and all new files adversarially for security flaws, privilege/path/shell hazards, host-side execution of target chroot binaries (P0/P1 violation), concurrency/lifecycle bugs, overengineering (speculative knobs, extra indirection/config layers, duplicated checks, brittle custom allowlists, unnecessary code or abstraction), unnecessary bloat/duplication, and soundness gaps.
+Every completed code change or commit **must** go through an **iterative, fresh antagonistic, security-aware, anti-overengineering, debloat, and soundness review** cycle — never skip this step when finishing changes:
+1. Review the full diff and all new files adversarially (using fresh independent review passes on non-trivial changes) for security flaws, privilege/path/shell hazards, host-side execution of target chroot binaries (P0/P1 violation), concurrency/lifecycle bugs, overengineering (speculative knobs, extra indirection/config layers, duplicated checks, brittle custom allowlists, unnecessary code or abstraction), unnecessary bloat/duplication, and soundness gaps.
 2. Classify findings by severity (`P0`, `P1`, `P2`, ...).
-3. Fix all flagged `P0` and `P1` issues (including cutting overengineering and unnecessary bloat flagged as `P1`), re-run verification checks, and repeat the review cycle until **zero `P0` and `P1` issues remain**.
+3. Fix all flagged `P0` and `P1` issues (including cutting overengineering and unnecessary bloat flagged as `P1`), re-run all required verification checks, and **always run a fresh follow-up review pass on the updated diff** (never stop immediately after fixing Round 1 without re-auditing). Repeat the review-fix-re-review cycle until a fresh review pass confirms **zero `P0` and zero `P1` issues remain**.
 
 If an audit or task identifies multiple issues in scope, fix all of them (or explicitly confirm scope before stopping) rather than silently omitting harder fixes.
 
