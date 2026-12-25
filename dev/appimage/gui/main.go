@@ -9,20 +9,50 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+
+	"matrixos/vector/lib/config"
 )
 
 //go:embed all:frontend/dist
 var frontendAssets embed.FS
 
+func runAttach(args []string) int {
+	fsFlags := flag.NewFlagSet("attach", flag.ContinueOnError)
+	fsFlags.SetOutput(io.Discard)
+	cacheDir := fsFlags.String("cache", "", "Host cache directory storing active Stage 0 socket")
+	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter via vector dev enter --skiplock")
+	if err := fsFlags.Parse(args); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+		return 2
+	}
+	if strings.TrimSpace(*cacheDir) == "" {
+		*cacheDir = DefaultConfig().CacheDir
+	}
+	if strings.TrimSpace(*chrootTarget) == "" {
+		fmt.Fprintln(os.Stderr, "ERROR: --chroot is required for --attach")
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if err := RunAttach(ctx, *cacheDir, strings.TrimSpace(*chrootTarget)); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 func runHeadless(args []string) int {
 	fsFlags := flag.NewFlagSet("headless", flag.ContinueOnError)
 	fsFlags.SetOutput(io.Discard)
-	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean-chroots")
+	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, enter")
+	cleanTargets := fsFlags.String("clean-targets", "", "Comma-separated cleanup targets for --action=clean: chroots,releases,ostree,images,logs,host-images,host-logs")
+	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter for --action=enter")
 	cfgPath := fsFlags.String("config", "", "Optional INI config file to load")
 	outDir := fsFlags.String("out", "", "Host output directory for exported artifacts")
 	cacheDir := fsFlags.String("cache", "", "Host cache directory storing workspace.img")
@@ -37,15 +67,23 @@ func runHeadless(args []string) int {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		return 2
 	}
+	seen := make(map[string]bool)
+	fsFlags.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 
-	cfg := DefaultConfig()
+	var cfg BuilderConfig
+	explicitGpg := false
 	if *cfgPath != "" {
 		loaded, err := LoadConfig(*cfgPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 			return 2
 		}
+		if raw, err := config.LoadConfig(*cfgPath); err == nil && raw["Ostree"]["Gpg"] != "" {
+			explicitGpg = true
+		}
 		cfg = loaded
+	} else {
+		cfg = DefaultConfig()
 	}
 	if *outDir != "" {
 		cfg.OutputDir = *outDir
@@ -56,8 +94,11 @@ func runHeadless(args []string) int {
 	if *localRepo != "" {
 		cfg.LocalRepoPath = *localRepo
 	}
-	if *privKeys != "" {
+	if seen["private-keys"] {
 		cfg.PrivateKeysDir = *privKeys
+		if *privKeys == "" && !explicitGpg {
+			cfg.EnableGpg = false
+		}
 	}
 	if *memGiB < 0 || *cpus < 0 || *diskGiB < 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: --mem, --cpus, and --disk-gib must be non-negative")
@@ -76,10 +117,62 @@ func runHeadless(args []string) int {
 		cfg.UseKVM = false
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
+	if *action != "clean" && *action != "clean-chroots" && strings.TrimSpace(*cleanTargets) != "" {
+		fmt.Fprintln(os.Stderr, "ERROR: --clean-targets is only valid with --action=clean")
+		return 2
+	}
+	if *action != "enter" && strings.TrimSpace(*chrootTarget) != "" {
+		fmt.Fprintln(os.Stderr, "ERROR: --chroot is only valid with --action=enter")
+		return 2
+	}
 	runner := NewStage0Runner(ResolveAssets())
+	if *action == "enter" {
+		if strings.TrimSpace(*chrootTarget) == "" {
+			fmt.Fprintln(os.Stderr, "ERROR: --chroot is required for --action=enter")
+			return 2
+		}
+		if err := runner.RunInteractiveEnter(ctx, cfg, strings.TrimSpace(*chrootTarget)); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if *action == "clean" || *action == "clean-chroots" {
+		var targets []string
+		if *action == "clean-chroots" {
+			if strings.TrimSpace(*cleanTargets) != "" {
+				fmt.Fprintln(os.Stderr, "ERROR: --clean-targets cannot be used with --action=clean-chroots; use --action=clean")
+				return 2
+			}
+			targets = []string{"chroots"}
+		} else {
+			raw := strings.TrimSpace(*cleanTargets)
+			if raw == "" {
+				fmt.Fprintln(os.Stderr, "ERROR: --clean-targets is required for --action=clean")
+				return 2
+			}
+			if strings.HasSuffix(raw, ",") {
+				fmt.Fprintln(os.Stderr, "ERROR: invalid --clean-targets value")
+				return 2
+			}
+			targets = strings.Split(raw, ",")
+		}
+		res := runner.RunClean(ctx, cfg, targets, func(line string) {
+			fmt.Println(line)
+		})
+		if !res.Success {
+			if res.Error != "" {
+				fmt.Fprintf(os.Stderr, "ERROR: %s\n", res.Error)
+			}
+			return 1
+		}
+		fmt.Printf("OK: clean completed in %s (targets: %s, host files removed: %d)\n", res.Duration, strings.Join(res.Targets, ","), res.RemovedFiles)
+		return 0
+	}
+
 	res := runner.Run(ctx, *action, cfg, func(line string) {
 		fmt.Println(line)
 	})
@@ -92,11 +185,24 @@ func runHeadless(args []string) int {
 		}
 		return res.ExitCode
 	}
+	if *action == "list-chroots" {
+		for _, e := range LoadChrootsCache(cfg.CacheDir) {
+			if e.Status != "" {
+				fmt.Printf("%s (%s)\n", e.Name, e.Status)
+			} else {
+				fmt.Println(e.Name)
+			}
+		}
+		return 0
+	}
 	fmt.Printf("OK: %s completed in %s (output: %s)\n", res.Action, res.Duration, res.OutputDir)
 	return 0
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--attach" {
+		os.Exit(runAttach(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--headless" {
 		os.Exit(runHeadless(os.Args[2:]))
 	}

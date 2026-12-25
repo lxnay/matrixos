@@ -24,6 +24,12 @@ SKIP_IMAGES="false"
 VERBOSE="false"
 GIT_REPO=""
 GIT_BRANCH=""
+CLEAN_TARGETS=""
+ENTER_TARGET=""
+ENTER_TERM="xterm-256color"
+ENTER_ROWS="24"
+ENTER_COLS="80"
+LIVE_SHELL_PID=""
 
 _log() {
     echo "[stage0] ${*}"
@@ -51,14 +57,27 @@ _poweroff() {
 _cleanup_and_exit() {
     local rc="${?}"
     trap - EXIT
-    echo "__MATRIXOS_STAGE0_EXIT=${rc}__"
+    if [[ -n "${LIVE_SHELL_PID}" ]]; then
+        kill "${LIVE_SHELL_PID}" 2>/dev/null || true
+        wait "${LIVE_SHELL_PID}" 2>/dev/null || true
+        LIVE_SHELL_PID=""
+    fi
+    if [[ "${ACTION}" != "enter" ]]; then
+        echo "__MATRIXOS_STAGE0_EXIT=${rc}__"
+    fi
     cd / || true
     # Remove any injected drop-in (may contain EncryptionKey) before unmounting.
     rm -f -- "${MATRIXOS_DIR}/conf/matrixos.conf.d/99-appimage.conf" 2>/dev/null || true
     sync || true
     local mp=""
-    for mp in "${MATRIXOS_DIR}/private" "${WORKSPACE}" "${OUT_DIR}"; do
-        if mountpoint -q "${mp}" 2>/dev/null; then
+    for mp in \
+        "${MATRIXOS_DIR}/private" \
+        "${MATRIXOS_DIR}/out/seeder/binpkgs" \
+        "${MATRIXOS_DIR}/out/seeder/distfiles" \
+        "${MATRIXOS_DIR}/out/seeder/downloads" \
+        "${WORKSPACE}" \
+        "${OUT_DIR}"; do
+        if [[ ! -L "${mp}" ]] && mountpoint -q "${mp}" 2>/dev/null; then
             if ! umount "${mp}" 2>/dev/null && [[ "${mp}" == "${WORKSPACE}" ]]; then
                 mount -o remount,ro "${mp}" 2>/dev/null || true
             fi
@@ -68,15 +87,51 @@ _cleanup_and_exit() {
     _poweroff
 }
 
+_load_kvm_module() {
+    local cpuinfo="${1:-/proc/cpuinfo}"
+    local kvm_dev="${2:-/dev/kvm}"
+    if [[ -e "${kvm_dev}" ]] || ! command -v modprobe >/dev/null 2>&1 || [[ ! -r "${cpuinfo}" ]]; then
+        return 0
+    fi
+    local line=""
+    local flags=""
+    local flags_re='^flags[[:space:]]*:'
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ${flags_re} ]]; then
+            flags=" ${line#*:} "
+            break
+        fi
+    done < "${cpuinfo}"
+    case "${flags}" in
+        *[[:space:]]svm[[:space:]]*) modprobe kvm_amd 2>/dev/null || true ;;
+        *[[:space:]]vmx[[:space:]]*) modprobe kvm_intel 2>/dev/null || true ;;
+    esac
+}
+
 _mount_base_fs() {
     mkdir -p /proc /sys /dev /dev/pts /dev/shm /run /tmp
     mountpoint -q /proc 2>/dev/null || mount -t proc proc /proc
     mountpoint -q /sys 2>/dev/null || mount -t sysfs sysfs /sys
     mountpoint -q /dev 2>/dev/null || mount -t devtmpfs devtmpfs /dev
-    mountpoint -q /dev/pts 2>/dev/null || mount -t devpts -o gid=5,mode=620 devpts /dev/pts
+    mountpoint -q /dev/pts 2>/dev/null || mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
     mountpoint -q /dev/shm 2>/dev/null || mount -t tmpfs -o mode=1777 tmpfs /dev/shm
     mountpoint -q /run 2>/dev/null || mount -t tmpfs -o mode=0755 tmpfs /run
+    # busybox mdev -s runs without /etc/mdev.conf, leaving devtmpfs char devices at 0600;
+    # restore standard 0666 modes because build/init/init.sh bind-mounts
+    # null/zero/full/random/urandom/tty into unprivileged Portage chroots.
+    local dev=""
+    for dev in /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty /dev/ptmx; do
+        if [[ ! -L "${dev}" ]] && [[ -c "${dev}" ]]; then
+            chmod 0666 "${dev}"
+        fi
+    done
     chmod 1777 /tmp || true
+    # Load nested KVM kernel module matching exposed CPU virt flags (no udevd in Stage 0).
+    _load_kvm_module
+    # Load virtio_console so /dev/hvc0 is available for live --attach shells.
+    if [[ ! -c /dev/hvc0 ]] && command -v modprobe >/dev/null 2>&1; then
+        modprobe virtio_console 2>/dev/null || true
+    fi
 }
 
 _setup_cgroups() {
@@ -179,14 +234,49 @@ _parse_run_env() {
             VERBOSE) VERBOSE="${val}" ;;
             GIT_REPO) GIT_REPO="${val}" ;;
             GIT_BRANCH) GIT_BRANCH="${val}" ;;
+            CLEAN_TARGETS) CLEAN_TARGETS="${val}" ;;
+            ENTER_TARGET) ENTER_TARGET="${val}" ;;
+            ENTER_TERM) ENTER_TERM="${val}" ;;
+            ENTER_ROWS) ENTER_ROWS="${val}" ;;
+            ENTER_COLS) ENTER_COLS="${val}" ;;
             *) _die "unsupported key in run.env: ${key}" ;;
         esac
     done < "${env_file}"
 
     case "${ACTION}" in
-        build|check|clean-chroots) ;;
+        build|check|clean|clean-chroots|list-chroots|enter) ;;
         *) _die "invalid ACTION: '${ACTION}'" ;;
     esac
+    if [[ "${ACTION}" == "enter" ]]; then
+        _validate_enter_params "${ENTER_TARGET}" "${ENTER_TERM}" "${ENTER_ROWS}" "${ENTER_COLS}" || _die "invalid ENTER_* parameters"
+    elif [[ -n "${ENTER_TARGET}" ]]; then
+        _die "ENTER_TARGET is only valid for ACTION=enter"
+    fi
+    if [[ "${ACTION}" == "clean-chroots" ]]; then
+        if [[ -n "${CLEAN_TARGETS}" ]] && [[ "${CLEAN_TARGETS}" != "chroots" ]]; then
+            _die "conflicting CLEAN_TARGETS '${CLEAN_TARGETS}' for ACTION=clean-chroots"
+        fi
+        CLEAN_TARGETS="chroots"
+    fi
+    if [[ "${ACTION}" == "clean" ]]; then
+        if [[ -z "${CLEAN_TARGETS}" ]]; then
+            _die "CLEAN_TARGETS cannot be empty for ACTION=${ACTION}"
+        fi
+        local raw_targets=()
+        local target=""
+        IFS=',' read -r -a raw_targets <<< "${CLEAN_TARGETS}"
+        if [[ "${CLEAN_TARGETS}" == *, ]]; then
+            _die "invalid CLEAN_TARGETS value: '${CLEAN_TARGETS}'"
+        fi
+        for target in "${raw_targets[@]}"; do
+            case "${target}" in
+                chroots|releases|ostree|images|logs) ;;
+                *) _die "invalid CLEAN_TARGETS entry: '${target}'" ;;
+            esac
+        done
+    elif [[ "${ACTION}" != "clean-chroots" ]] && [[ -n "${CLEAN_TARGETS}" ]]; then
+        _die "CLEAN_TARGETS is only valid for ACTION=clean"
+    fi
     case "${SUBCMD}" in
         all|seeds|releases|images) ;;
         *) _die "invalid SUBCMD: '${SUBCMD}'" ;;
@@ -294,11 +384,33 @@ _sync_repo() {
     fi
 }
 
+_mount_host_caches() {
+    local pair="" tag="" name="" dst=""
+    for pair in "hostbinpkgs:binpkgs" "hostdistfiles:distfiles" "hostdownloads:downloads"; do
+        tag="${pair%%:*}"
+        name="${pair#*:}"
+        dst="${MATRIXOS_DIR}/out/seeder/${name}"
+        if _has_9p_tag "${tag}"; then
+            if [[ -L "${MATRIXOS_DIR}/out" ]] || [[ -L "${MATRIXOS_DIR}/out/seeder" ]] || [[ -L "${dst}" ]]; then
+                _die "refusing to mount host cache through symlink at ${dst}"
+            fi
+            if ! mountpoint -q "${dst}" 2>/dev/null; then
+                _mount_9p "${tag}" "${dst}" rw || _die "failed to mount ${tag} 9p share"
+                _log "Mounted host ${name} cache at ${dst}."
+            fi
+        fi
+    done
+    if ! _has_9p_tag hostbinpkgs && ! mountpoint -q "${PRIV_SHARE}" 2>/dev/null; then
+        _log "No private keys mounted; keeping binpkgs isolated inside Stage 0 workspace."
+    fi
+}
+
 _apply_config_and_keys() {
     if [[ -f "${CFG_DIR}/99-appimage.conf" ]]; then
         mkdir -p -- "${MATRIXOS_DIR}/conf/matrixos.conf.d"
         install -m 0600 -- "${CFG_DIR}/99-appimage.conf" "${MATRIXOS_DIR}/conf/matrixos.conf.d/99-appimage.conf"
     fi
+    _mount_host_caches
     # Ensure private/ exists even for unsigned builds (required by qa.go checks).
     mkdir -p -- "${MATRIXOS_DIR}/private"
     if mountpoint -q "${PRIV_SHARE}" 2>/dev/null; then
@@ -310,14 +422,40 @@ _apply_config_and_keys() {
 
 _run_check() {
     _log "Running matrixOS environment checks inside Stage 0 ..."
-    for tool in unshare mkfs.btrfs ostree sgdisk sfdisk cryptsetup mcopy go modinfo glib-compile-schemas systemctl; do
+    for tool in git go mkfs.btrfs stat; do
         if ! command -v "${tool}" >/dev/null 2>&1; then
             _die "missing required tool in Stage 0: ${tool}"
+        fi
+    done
+    local dev=""
+    local dev_mode=""
+    for dev in /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/tty; do
+        if [[ ! -c "${dev}" ]]; then
+            _die "${dev} is not a character device"
+        fi
+        dev_mode="$(stat -c '%a' "${dev}")"
+        if [[ "${dev_mode}" != "666" ]]; then
+            _die "${dev} mode is not 666 (got ${dev_mode})"
         fi
     done
     if [[ -d "${MATRIXOS_DIR}" ]]; then
         cd "${MATRIXOS_DIR}"
         ./vector/vector dev check
+        _emit_chroots_list
+    fi
+    local host_caches=""
+    local cache_name=""
+    for cache_name in binpkgs distfiles downloads; do
+        if mountpoint -q "${MATRIXOS_DIR}/out/seeder/${cache_name}" 2>/dev/null; then
+            if [[ -n "${host_caches}" ]]; then
+                host_caches+=","
+            fi
+            host_caches+="${cache_name}"
+        fi
+    done
+    local nested_kvm="no"
+    if [[ -c /dev/kvm ]]; then
+        nested_kvm="yes"
     fi
     {
         echo "status=ok"
@@ -325,26 +463,275 @@ _run_check() {
         echo "workspace_fs=$(stat -f -c %T "${WORKSPACE}")"
         echo "cgroup_controllers=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null || echo none)"
         echo "subuid=$(cat /etc/subuid 2>/dev/null || true)"
+        echo "host_caches=${host_caches:-none}"
+        echo "nested_kvm=${nested_kvm}"
     } > "${OUT_DIR}/stage0-check-ok.txt"
     _log "Stage 0 environment check PASSED."
 }
 
-_run_clean_chroots() {
-    local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
-    if [[ ! -d "${chroots_dir}" ]]; then
-        _log "No chroots directory at ${chroots_dir}; nothing to clean."
+_assert_safe_workspace_dir() {
+    local dir="${1}"
+    if [[ -z "${dir}" ]] || [[ "${dir}" == "/" ]]; then
+        _die "refusing unsafe cleanup path: '${dir}'"
+    fi
+    if [[ "${dir}" != "${WORKSPACE}/"* ]]; then
+        _die "refusing cleanup path outside workspace: '${dir}'"
+    fi
+    if [[ "/${dir}/" == *"/../"* ]] || [[ "/${dir}/" == *"/./"* ]]; then
+        _die "refusing non-canonical cleanup path: '${dir}'"
+    fi
+    local rel="${dir#"${WORKSPACE}"/}"
+    local cur="${WORKSPACE}"
+    local part=""
+    local parts=()
+    IFS='/' read -r -a parts <<< "${rel}"
+    for part in "${parts[@]}"; do
+        cur="${cur}/${part}"
+        if [[ -L "${cur}" ]]; then
+            _die "refusing cleanup through symlink: '${cur}'"
+        fi
+    done
+    if mountpoint -q "${dir}" 2>/dev/null; then
+        _die "refusing cleanup on active mountpoint: '${dir}'"
+    fi
+}
+
+_clean_dir_contents() {
+    local dir="${1}"
+    local label="${2}"
+    _assert_safe_workspace_dir "${dir}"
+    if [[ ! -d "${dir}" ]]; then
+        _log "No ${label} directory at ${dir}; nothing to clean."
         return 0
     fi
-    if [[ "${chroots_dir}" == "/" ]] || [[ "${chroots_dir}" != "${WORKSPACE}/"* ]]; then
-        _die "refusing unsafe chroots cleanup path: ${chroots_dir}"
+    _log "Cleaning ${label} under ${dir} ..."
+    find "${dir}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    _log "Cleaned ${label}."
+}
+
+_clean_release_staging() {
+    local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
+    _assert_safe_workspace_dir "${chroots_dir}"
+    if [[ ! -d "${chroots_dir}" ]]; then
+        _log "No chroots directory at ${chroots_dir}; no release staging to clean."
+        return 0
     fi
-    _log "Cleaning seed chroots under ${chroots_dir} ..."
-    rm -rf -- "${chroots_dir:?}"/*
-    _log "Seed chroots cleaned (caches preserved)."
+    _log "Cleaning release staging (*.ostree_rootfs) under ${chroots_dir} ..."
+    find "${chroots_dir}" -mindepth 1 -maxdepth 1 -name '*.ostree_rootfs' -exec rm -rf -- {} +
+    _log "Cleaned release staging."
+}
+
+_run_clean() {
+    local targets=()
+    local target=""
+    IFS=',' read -r -a targets <<< "${CLEAN_TARGETS}"
+    for target in "${targets[@]}"; do
+        case "${target}" in
+            chroots)
+                _clean_dir_contents "${MATRIXOS_DIR}/out/seeder/chroots" "seed chroots"
+                ;;
+            releases)
+                _clean_release_staging
+                ;;
+            ostree)
+                _clean_dir_contents "${MATRIXOS_DIR}/ostree/repo" "OSTree repo"
+                _clean_dir_contents "${MATRIXOS_DIR}/out/ostree-gpg-private" "OSTree GPG home"
+                ;;
+            images)
+                _clean_dir_contents "${MATRIXOS_DIR}/out/images" "Stage 0 images"
+                ;;
+            logs)
+                _clean_dir_contents "${MATRIXOS_DIR}/logs" "Stage 0 build logs"
+                ;;
+            *)
+                _die "unsupported cleanup target: '${target}'"
+                ;;
+        esac
+    done
+    if command -v fstrim >/dev/null 2>&1; then
+        fstrim -v "${WORKSPACE}" || true
+    fi
+    if [[ -d "${MATRIXOS_DIR}" ]]; then
+        _emit_chroots_list
+    fi
+}
+
+_validate_enter_params() {
+    local target="${1}"
+    local term="${2}"
+    local rows="${3}"
+    local cols="${4}"
+    local target_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
+    local term_re='^[a-zA-Z0-9._+-]+$'
+    local num_re='^[1-9][0-9]{0,2}$'
+    if [[ -z "${target}" ]] || [[ "${#target}" -gt 128 ]] || [[ "${target}" == *..* ]] || ! [[ "${target}" =~ ${target_re} ]]; then
+        return 1
+    fi
+    if [[ -z "${term}" ]] || [[ "${#term}" -gt 64 ]] || ! [[ "${term}" =~ ${term_re} ]]; then
+        return 1
+    fi
+    if ! [[ "${rows}" =~ ${num_re} ]] || [[ "${rows}" -lt 1 ]] || [[ "${rows}" -gt 500 ]]; then
+        return 1
+    fi
+    if ! [[ "${cols}" =~ ${num_re} ]] || [[ "${cols}" -lt 1 ]] || [[ "${cols}" -gt 500 ]]; then
+        return 1
+    fi
+    return 0
+}
+
+_emit_chroots_list() {
+    local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
+    if [[ ! -d "${chroots_dir}" ]] || [[ -L "${chroots_dir}" ]]; then
+        echo "__MATRIXOS_CHROOTS="
+        return 0
+    fi
+    local csv=""
+    local d=""
+    local name=""
+    local status=""
+    local target_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
+    while IFS= read -r d; do
+        if [[ -z "${d}" ]]; then
+            continue
+        fi
+        name="$(basename -- "${d}")"
+        if [[ "${name}" == *.ostree_rootfs ]] || [[ "${name}" == *..* ]] || ! [[ "${name}" =~ ${target_re} ]]; then
+            continue
+        fi
+        status="partial"
+        if [[ -d "${d}/build/.seeders_phases" ]] && [[ -n "$(find "${d}/build/.seeders_phases" -maxdepth 1 -name 'seeder.done*' -print -quit 2>/dev/null || true)" ]]; then
+            status="done"
+        fi
+        if [[ -n "${csv}" ]]; then
+            csv+=","
+        fi
+        csv+="${name}:${status}"
+    done < <(find "${chroots_dir}" -mindepth 1 -maxdepth 1 -type d | sort)
+    echo "__MATRIXOS_CHROOTS=${csv}"
+}
+
+_run_list_chroots() {
+    _emit_chroots_list
+}
+
+_run_enter() {
+    if [[ ! -d "${MATRIXOS_DIR}" ]]; then
+        _die "No matrixOS workspace found; run a build first."
+    fi
+    _apply_config_and_keys
+    stty rows "${ENTER_ROWS}" cols "${ENTER_COLS}" </dev/ttyS0 2>/dev/null || true
+    TERM="${ENTER_TERM}" COLORTERM="truecolor" \
+        setsid --wait --ctty /bin/bash -c 'cd -- "$1" && exec ./vector/vector dev enter "$2"' \
+        _ "${MATRIXOS_DIR}" "${ENTER_TARGET}" </dev/ttyS0 >/dev/ttyS0 2>&1
+}
+
+_live_shell_loop() {
+    local hvc_dev="${1:-/dev/hvc0}"
+    local child_pid=""
+    _cleanup_live_shell() {
+        trap - TERM EXIT
+        if [[ -n "${child_pid}" ]]; then
+            kill -TERM -- "-${child_pid}" 2>/dev/null || kill -TERM "${child_pid}" 2>/dev/null || true
+            wait "${child_pid}" 2>/dev/null || true
+            child_pid=""
+        fi
+    }
+    trap '_cleanup_live_shell; exit 143' TERM
+    trap _cleanup_live_shell EXIT
+
+    local cmd=""
+    local target=""
+    local term=""
+    local rows=""
+    local cols=""
+    local nonce=""
+    local nonce_re='^[a-f0-9]{16,64}$'
+    while [[ -c "${hvc_dev}" ]]; do
+        if ! IFS=' ' read -r cmd target term rows cols nonce <"${hvc_dev}"; then
+            sleep 0.25
+            continue
+        fi
+        cmd="${cmd%$'\r'}"
+        target="${target%$'\r'}"
+        term="${term%$'\r'}"
+        rows="${rows%$'\r'}"
+        cols="${cols%$'\r'}"
+        nonce="${nonce%$'\r'}"
+        if [[ "${cmd}" != "ENTER" ]]; then
+            sleep 0.25
+            continue
+        fi
+        if ! _validate_enter_params "${target}" "${term}" "${rows}" "${cols}" || ! [[ "${nonce}" =~ ${nonce_re} ]]; then
+            if [[ "${nonce}" =~ ${nonce_re} ]]; then
+                printf 'ERROR: invalid shell request\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
+            fi
+            continue
+        fi
+        stty rows "${rows}" cols "${cols}" <"${hvc_dev}" 2>/dev/null || true
+        TERM="${term}" COLORTERM="truecolor" \
+            setsid --wait --ctty /bin/bash -c 'cd -- "$1" && exec ./vector/vector dev enter --skiplock "$2"' \
+            _ "${MATRIXOS_DIR}" "${target}" <"${hvc_dev}" >"${hvc_dev}" 2>&1 &
+        child_pid="${!}"
+        wait "${child_pid}" 2>/dev/null || true
+        child_pid=""
+        printf '\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
+    done
+}
+
+_resolve_images_dir() {
+    local fallback="${MATRIXOS_DIR}/out/images"
+    if [[ ! -x "${MATRIXOS_DIR}/vector/vector" ]]; then
+        echo "${fallback}"
+        return 0
+    fi
+    local raw=""
+    local line=""
+    local val=""
+    raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector cfg get Imager.ImagesDir 2>/dev/null || true)"
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%$'\r'}"
+        case "${line}" in
+            Imager.ImagesDir=*)
+                val="${line#Imager.ImagesDir=}"
+                break
+                ;;
+        esac
+    done <<< "${raw}"
+    while [[ "${val}" == */ ]] && [[ "${val}" != "/" ]]; do
+        val="${val%/}"
+    done
+    if [[ -z "${val}" ]]; then
+        echo "${fallback}"
+        return 0
+    fi
+    local resolved="${val}"
+    if [[ "${resolved}" != /* ]]; then
+        resolved="${MATRIXOS_DIR}/${resolved}"
+    fi
+    if [[ "${resolved}" != "${WORKSPACE}/"* ]] || [[ "/${resolved}/" == *"/../"* ]] || [[ "/${resolved}/" == *"/./"* ]]; then
+        _log "WARNING: ignoring Imager.ImagesDir outside workspace ('${resolved}'); falling back to ${fallback}." >&2
+        echo "${fallback}"
+        return 0
+    fi
+    local rel="${resolved#"${WORKSPACE}"/}"
+    local cur="${WORKSPACE}"
+    local part=""
+    local parts=()
+    IFS='/' read -r -a parts <<< "${rel}"
+    for part in "${parts[@]}"; do
+        cur="${cur}/${part}"
+        if [[ -L "${cur}" ]]; then
+            _log "WARNING: ignoring symlinked Imager.ImagesDir ('${cur}'); falling back to ${fallback}." >&2
+            echo "${fallback}"
+            return 0
+        fi
+    done
+    echo "${resolved}"
 }
 
 _export_artifacts() {
-    local img_dir="${MATRIXOS_DIR}/out/images"
+    local img_dir=""
+    img_dir="$(_resolve_images_dir)"
     if [[ ! -d "${img_dir}" ]]; then
         _log "No images directory at ${img_dir}; skipping artifact export."
         return 0
@@ -364,12 +751,18 @@ _run_build() {
     _sync_repo
     _apply_config_and_keys
     _build_cli_args
+    if [[ -c /dev/hvc0 ]]; then
+        _live_shell_loop &
+        LIVE_SHELL_PID="${!}"
+        _log "Live chroot shell listener ready on /dev/hvc0."
+    fi
     cd "${MATRIXOS_DIR}"
     _log "Starting Stage 1: ./dev/build.sh ${SUBCMD} ${CLI_ARGS[*]}"
     ./dev/build.sh "${SUBCMD}" "${CLI_ARGS[@]}"
     if [[ "${SUBCMD}" == "images" ]] || { [[ "${SUBCMD}" == "all" ]] && [[ "${SKIP_IMAGES}" != "true" ]]; }; then
         _export_artifacts
     fi
+    _emit_chroots_list
     _log "Build finished successfully."
 }
 
@@ -392,8 +785,14 @@ main() {
             fi
             _run_check
             ;;
-        clean-chroots)
-            _run_clean_chroots
+        clean|clean-chroots)
+            _run_clean
+            ;;
+        list-chroots)
+            _run_list_chroots
+            ;;
+        enter)
+            _run_enter
             ;;
         build)
             _run_build

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildQemuArgs(t *testing.T) {
@@ -23,6 +25,9 @@ func TestBuildQemuArgs(t *testing.T) {
 		OutputShare:   "/out",
 		LocalRepoDir:  "/repo",
 		PrivateDir:    "/priv",
+		BinpkgsDir:    "/cache/binpkgs",
+		DistfilesDir:  "/cache/distfiles",
+		DownloadsDir:  "/cache/downloads",
 		MemoryGiB:     8,
 		CPUs:          4,
 		UseKVM:        true,
@@ -39,6 +44,9 @@ func TestBuildQemuArgs(t *testing.T) {
 		"mount_tag=hostout",
 		"mount_tag=hostrepo",
 		"mount_tag=hostpriv",
+		"mount_tag=hostbinpkgs",
+		"mount_tag=hostdistfiles",
+		"mount_tag=hostdownloads",
 		"-serial stdio",
 		"-display none",
 	} {
@@ -63,8 +71,10 @@ func TestBuildQemuArgs(t *testing.T) {
 	if !strings.Contains(tcgJoined, "-accel tcg -cpu max") {
 		t.Errorf("expected TCG fallback args, got:\n%s", tcgJoined)
 	}
-	if strings.Contains(tcgJoined, "hostrepo") || strings.Contains(tcgJoined, "hostpriv") {
-		t.Errorf("unexpected optional shares in minimal args:\n%s", tcgJoined)
+	for _, unwanted := range []string{"hostrepo", "hostpriv", "hostbinpkgs", "hostdistfiles", "hostdownloads"} {
+		if strings.Contains(tcgJoined, unwanted) {
+			t.Errorf("unexpected optional share %q in minimal args:\n%s", unwanted, tcgJoined)
+		}
 	}
 }
 
@@ -131,6 +141,9 @@ func TestBuildQemuArgsEscapesCommas(t *testing.T) {
 		OutputShare:   "/out,y",
 		LocalRepoDir:  "/repo,z",
 		PrivateDir:    "/priv,w",
+		BinpkgsDir:    "/cache,b/binpkgs",
+		DistfilesDir:  "/cache,d/distfiles",
+		DownloadsDir:  "/cache,l/downloads",
 		MemoryGiB:     4,
 		CPUs:          2,
 		UseKVM:        false,
@@ -146,6 +159,9 @@ func TestBuildQemuArgsEscapesCommas(t *testing.T) {
 		"path=/out,,y,",
 		"path=/repo,,z,",
 		"path=/priv,,w,",
+		"path=/cache,,b/binpkgs,",
+		"path=/cache,,d/distfiles,",
+		"path=/cache,,l/downloads,",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected escaped comma %q in args:\n%s", want, joined)
@@ -171,5 +187,388 @@ func TestWipeWorkspaceCacheRejectsEmptyDir(t *testing.T) {
 	}
 	if err := EnsureWorkspaceDisk(dir, 1); err == nil {
 		t.Fatal("expected EnsureWorkspaceDisk to reject directory path")
+	}
+}
+
+func TestResolveHostSeederCaches(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".matrixos"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	confDir := filepath.Join(repo, "conf")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	confBody := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=seeder/binpkgs\nDistfilesDir=seeder/distfiles\nDownloadsDir=seeder/downloads\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(confBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	b, d, dl, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(local) failed: %v", err)
+	}
+	if b != filepath.Join(repo, "out", "seeder", "binpkgs") ||
+		d != filepath.Join(repo, "out", "seeder", "distfiles") ||
+		dl != filepath.Join(repo, "out", "seeder", "downloads") {
+		t.Fatalf("unexpected local-repo cache paths: %q, %q, %q", b, d, dl)
+	}
+
+	// Unsigned local repo runs must not share host binpkgs (avoid mixing throwaway-key pkgs).
+	for _, priv := range []string{"", "   "} {
+		ub, ud, udl, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: priv, CacheDir: "/fallback"})
+		if err != nil {
+			t.Fatalf("resolveHostSeederCaches(unsigned local, priv=%q) failed: %v", priv, err)
+		}
+		if ub != "" ||
+			ud != filepath.Join(repo, "out", "seeder", "distfiles") ||
+			udl != filepath.Join(repo, "out", "seeder", "downloads") {
+			t.Fatalf("unexpected unsigned local-repo cache paths (priv=%q): %q, %q, %q", priv, ub, ud, udl)
+		}
+	}
+
+	b2, d2, dl2, err := resolveHostSeederCaches(BuilderConfig{CacheDir: "/standalone"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(standalone unsigned) failed: %v", err)
+	}
+	if b2 != "" ||
+		d2 != "/standalone/seeder/distfiles" ||
+		dl2 != "/standalone/seeder/downloads" {
+		t.Fatalf("unexpected unsigned standalone cache paths: %q, %q, %q", b2, d2, dl2)
+	}
+
+	b2s, d2s, dl2s, err := resolveHostSeederCaches(BuilderConfig{CacheDir: "/standalone", PrivateKeysDir: "/keys"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(standalone signed) failed: %v", err)
+	}
+	if b2s != "/standalone/seeder/binpkgs" ||
+		d2s != "/standalone/seeder/distfiles" ||
+		dl2s != "/standalone/seeder/downloads" {
+		t.Fatalf("unexpected signed standalone cache paths: %q, %q, %q", b2s, d2s, dl2s)
+	}
+
+	// Config pointing outside LocalRepoPath must be rejected.
+	evilConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=/etc\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(evilConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for Seeder.BinpkgsDir escaping LocalRepoPath")
+	}
+
+	// Symlink inside repo escaping outside must be rejected.
+	escapeLink := filepath.Join(repo, "escape")
+	outside := t.TempDir()
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	symlinkConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=" + escapeLink + "\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(symlinkConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for Seeder.BinpkgsDir symlink escaping LocalRepoPath")
+	}
+
+	// Symlink inside repo resolving to repo root itself must be rejected.
+	selfLink := filepath.Join(repo, "self")
+	if err := os.Symlink(".", selfLink); err != nil {
+		t.Fatal(err)
+	}
+	selfConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=" + selfLink + "\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(selfConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for Seeder.BinpkgsDir symlink resolving to repo root")
+	}
+
+	// Default fallback path symlink escaping outside must also be rejected.
+	bareRepo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(bareRepo, "out", "seeder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(bareRepo, "out", "seeder", "binpkgs")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: bareRepo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for symlinked default out/seeder/binpkgs escaping LocalRepoPath")
+	}
+
+	// Fresh repo with no out/ directory yet must succeed.
+	freshRepo := t.TempDir()
+	if fb, fd, fdl, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: freshRepo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err != nil {
+		t.Fatalf("expected fresh repo fallback to succeed, got: %v", err)
+	} else if fb != filepath.Join(freshRepo, "out", "seeder", "binpkgs") ||
+		fd != filepath.Join(freshRepo, "out", "seeder", "distfiles") ||
+		fdl != filepath.Join(freshRepo, "out", "seeder", "downloads") {
+		t.Fatalf("unexpected fresh repo fallback paths: %q, %q, %q", fb, fd, fdl)
+	}
+
+	// Parent .matrixos checkout must not leak its conf into a child subdir without .matrixos.
+	parentRepo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(parentRepo, ".matrixos"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parentConfDir := filepath.Join(parentRepo, "conf")
+	if err := os.MkdirAll(parentConfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentConfDir, "matrixos.conf"), []byte(evilConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	childDir := filepath.Join(parentRepo, "child")
+	if err := os.MkdirAll(childDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if cb, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: childDir, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err != nil {
+		t.Fatalf("child without .matrixos should ignore parent conf, got error: %v", err)
+	} else if cb != filepath.Join(childDir, "out", "seeder", "binpkgs") {
+		t.Fatalf("unexpected child fallback binpkgs path: %q", cb)
+	}
+
+	// Non-existent child under a repo-root self symlink must be rejected.
+	selfChildConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=" + filepath.Join(selfLink, "newdir") + "\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(selfChildConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for Seeder.BinpkgsDir under repo-root symlink")
+	}
+
+	// Dangling symlink pointing outside must be rejected.
+	danglingLink := filepath.Join(repo, "dangling")
+	if err := os.Symlink(filepath.Join(outside, "missing"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	danglingConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=" + danglingLink + "\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(danglingConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for dangling Seeder.BinpkgsDir symlink")
+	}
+
+	// Sensitive repo dirs (.git, private) and symlinks targeting them must be rejected.
+	for _, target := range []string{".git", ".git/hooks", "private", "private/gpg"} {
+		sensConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=" + filepath.Join(repo, target) + "\n"
+		if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(sensConf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+			t.Fatalf("expected error for sensitive Seeder.BinpkgsDir %q", target)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "private"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	privLink := filepath.Join(repo, "out", "seeder", "privlink")
+	if err := os.MkdirAll(filepath.Dir(privLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "private"), privLink); err != nil {
+		t.Fatal(err)
+	}
+	privLinkConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=" + privLink + "\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(privLinkConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: "/keys", CacheDir: "/fallback"}); err == nil {
+		t.Fatal("expected error for Seeder.BinpkgsDir symlink targeting private/")
+	}
+
+	// Verify Stage 0 ephemeral drop-in pins cache paths.
+	overridden := appendStage0CacheOverrides("# base\n", "/b", "", "/dl")
+	for _, want := range []string{
+		"BinpkgsDir=/workspace/matrixos/out/seeder/binpkgs",
+		"DownloadsDir=/workspace/matrixos/out/seeder/downloads",
+	} {
+		if !strings.Contains(overridden, want) {
+			t.Errorf("missing %q in:\n%s", want, overridden)
+		}
+	}
+	if strings.Contains(overridden, "DistfilesDir=") {
+		t.Errorf("unexpected DistfilesDir in:\n%s", overridden)
+	}
+
+	unsignedOverridden := appendStage0CacheOverrides("# base\n", "", "/d", "/dl")
+	if strings.Contains(unsignedOverridden, "BinpkgsDir=") {
+		t.Errorf("unexpected BinpkgsDir in unsigned drop-in:\n%s", unsignedOverridden)
+	}
+	for _, want := range []string{
+		"DistfilesDir=/workspace/matrixos/out/seeder/distfiles",
+		"DownloadsDir=/workspace/matrixos/out/seeder/downloads",
+	} {
+		if !strings.Contains(unsignedOverridden, want) {
+			t.Errorf("missing %q in:\n%s", want, unsignedOverridden)
+		}
+	}
+}
+
+func TestBuildQemuArgsMappedXattrOnRealDir(t *testing.T) {
+	dir := t.TempDir()
+	wantXattr := supportsUserXattr(dir)
+	args, err := BuildQemuArgs(QemuOptions{
+		Assets: AssetPaths{
+			Kernel: "/a/vmlinuz",
+			Initrd: "/a/initrd.img",
+			Rootfs: "/a/rootfs.squashfs",
+		},
+		WorkspaceDisk: "/cache/workspace.img",
+		ConfigShare:   "/tmp/cfg",
+		OutputShare:   "/out",
+		BinpkgsDir:    dir,
+		MemoryGiB:     4,
+		CPUs:          2,
+		UseKVM:        false,
+	})
+	if err != nil {
+		t.Fatalf("BuildQemuArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	wantModel := "security_model=none"
+	if wantXattr {
+		wantModel = "security_model=mapped-xattr,fmode=0644,dmode=0755"
+	}
+	wantOpt := "id=fs_binpkgs,path=" + dir + "," + wantModel
+	if !strings.Contains(joined, wantOpt) {
+		t.Fatalf("expected %q in QEMU args:\n%s", wantOpt, joined)
+	}
+}
+
+func TestPrepareStage0RunCleanIsolatesHostShares(t *testing.T) {
+	assetsDir := t.TempDir()
+	for _, name := range []string{"vmlinuz", "initrd.img", "rootfs.squashfs"} {
+		if err := os.WriteFile(filepath.Join(assetsDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewStage0Runner(AssetPaths{
+		AssetsDir: assetsDir,
+		Kernel:    filepath.Join(assetsDir, "vmlinuz"),
+		Initrd:    filepath.Join(assetsDir, "initrd.img"),
+		Rootfs:    filepath.Join(assetsDir, "rootfs.squashfs"),
+		QemuBin:   "/usr/bin/qemu-system-x86_64",
+	})
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+	cfg.LocalRepoPath = t.TempDir()
+	cfg.PrivateKeysDir = t.TempDir()
+	cfg.CleanTargets = []string{"chroots"}
+
+	prep, err := r.prepareStage0Run("clean", cfg, time.Now())
+	if err != nil {
+		t.Fatalf("prepareStage0Run(clean) failed: %v", err)
+	}
+	defer prep.close()
+
+	for _, arg := range prep.qemuArgs {
+		for _, unwanted := range []string{"hostrepo", "hostpriv", "hostbinpkgs", "hostdistfiles", "hostdownloads"} {
+			if strings.Contains(arg, "mount_tag="+unwanted) {
+				t.Fatalf("unexpected share %q in clean qemuArgs: %v", unwanted, prep.qemuArgs)
+			}
+		}
+	}
+}
+
+func TestRunCleanSkipsVMWhenWorkspaceMissingAndWipeGuards(t *testing.T) {
+	r := NewStage0Runner(AssetPaths{})
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+
+	var lines []string
+	res := r.RunClean(context.Background(), cfg, []string{"chroots"}, func(l string) {
+		lines = append(lines, l)
+	})
+	if !res.Success {
+		t.Fatalf("RunClean without workspace.img should succeed, got error: %s", res.Error)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "already clean") {
+		t.Fatalf("expected skip message, got lines: %v", lines)
+	}
+
+	// WipeWorkspaceCache refuses root, symlink cacheDir, and symlink/dir workspace.img.
+	if err := r.WipeWorkspaceCache("/"); err == nil {
+		t.Fatal("expected WipeWorkspaceCache(/) to fail")
+	}
+	symCache := filepath.Join(t.TempDir(), "symcache")
+	if err := os.Symlink(t.TempDir(), symCache); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WipeWorkspaceCache(symCache); err == nil {
+		t.Fatal("expected WipeWorkspaceCache(symlink) to fail")
+	}
+	badWS := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(badWS, "workspace.img"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WipeWorkspaceCache(badWS); err == nil {
+		t.Fatal("expected WipeWorkspaceCache(dir workspace.img) to fail")
+	}
+	missingCache := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := r.WipeWorkspaceCache(missingCache); err != nil {
+		t.Fatalf("expected WipeWorkspaceCache(missing) to return nil, got: %v", err)
+	}
+	missingCfg := cfg
+	missingCfg.CacheDir = missingCache
+	if mres := r.RunClean(context.Background(), missingCfg, []string{"chroots"}, nil); !mres.Success {
+		t.Fatalf("expected RunClean(missing cacheDir) to succeed, got: %s", mres.Error)
+	}
+}
+
+func TestBuildQemuArgsInteractiveAndShellSocket(t *testing.T) {
+	args, err := BuildQemuArgs(QemuOptions{
+		Assets: AssetPaths{
+			Kernel: "/a/vmlinuz",
+			Initrd: "/a/initrd.img",
+			Rootfs: "/a/rootfs.squashfs",
+		},
+		WorkspaceDisk: "/cache/workspace.img",
+		ConfigShare:   "/tmp/cfg",
+		OutputShare:   "/out",
+		MemoryGiB:     4,
+		CPUs:          2,
+		Interactive:   true,
+		ShellSocket:   "/cache/run/stage0-shell.sock",
+	})
+	if err != nil {
+		t.Fatalf("BuildQemuArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-chardev stdio,id=char0,signal=off -serial chardev:char0",
+		"socket,id=shell0,path=/cache/run/stage0-shell.sock,server=on,wait=off",
+		"virtio-serial-pci",
+		"virtconsole,chardev=shell0,name=shell0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in args:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "-serial stdio") {
+		t.Errorf("unexpected plain -serial stdio in interactive mode:\n%s", joined)
+	}
+}
+
+func TestWipeWorkspaceCacheRespectsLock(t *testing.T) {
+	r := NewStage0Runner(AssetPaths{})
+	cacheDir := t.TempDir()
+	ws := filepath.Join(cacheDir, "workspace.img")
+	if err := os.WriteFile(ws, []byte("ws"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireWorkspaceLock(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WipeWorkspaceCache(cacheDir); err == nil {
+		_ = lock.Close()
+		t.Fatal("expected WipeWorkspaceCache to fail while workspace.lock is held")
+	}
+	_ = lock.Close()
+	if err := r.WipeWorkspaceCache(cacheDir); err != nil {
+		t.Fatalf("expected WipeWorkspaceCache to succeed after lock release: %v", err)
 	}
 }

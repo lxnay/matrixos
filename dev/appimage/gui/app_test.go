@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"matrixos/vector/lib/imager"
 )
 
 func TestTryStartWithNilContext(t *testing.T) {
@@ -81,5 +86,183 @@ func TestAppStartupLaunchShutdownRace(t *testing.T) {
 
 	if err := a.launch("check", cfg); err == nil || !strings.Contains(err.Error(), "shutting down") {
 		t.Fatalf("expected shutting down error after shutdown, got %v", err)
+	}
+}
+
+func TestAppStartCleanGuardsAndHostOnly(t *testing.T) {
+	a := NewApp()
+	a.startup(context.Background())
+	defer a.shutdown(context.Background())
+	a.emitFn = func(context.Context, string, ...any) {}
+
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+
+	if err := a.StartClean(CleanRequest{Config: cfg}); err == nil {
+		t.Fatal("expected error for empty cleanup targets")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"bogus"}}); err == nil {
+		t.Fatal("expected error for unknown cleanup target")
+	}
+
+	// Refuse host-images cleanup while Boot & Test or Flash USB is active.
+	_, cancelFlash, ok := a.flasher.tryStart(context.Background())
+	if !ok {
+		t.Fatal("failed to acquire flasher")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"host-images"}}); err == nil || !strings.Contains(err.Error(), "Flash USB") {
+		a.flasher.finish(cancelFlash)
+		t.Fatalf("expected busy error while flasher running, got %v", err)
+	}
+	a.flasher.finish(cancelFlash)
+
+	_, cancelVM, ok := a.testVM.tryStart(context.Background())
+	if !ok {
+		t.Fatal("failed to acquire testVM")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"host-images"}}); err == nil || !strings.Contains(err.Error(), "Boot & Test") {
+		a.testVM.finish(cancelVM)
+		t.Fatalf("expected busy error while testVM running, got %v", err)
+	}
+	a.testVM.finish(cancelVM)
+
+	// Host-only cleanup runs cleanly without requiring Stage 0 assets.
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"host-images"}}); err != nil {
+		t.Fatalf("StartClean(host-images) failed: %v", err)
+	}
+	a.wg.Wait()
+
+	// Reverse mutual exclusion: StartFlash and StartTestVM reject while cleaningHostImages is set.
+	a.mu.Lock()
+	a.cleaningHostImages = true
+	a.mu.Unlock()
+	img := filepath.Join(cfg.OutputDir, "dummy.img")
+	if err := os.WriteFile(img, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.StartTestVM(TestVMOptions{ImagePath: img, MemoryGiB: 2, CPUs: 2, DisplayMode: "serial"}); err == nil || !strings.Contains(err.Error(), "cleanup") {
+		t.Fatalf("expected StartTestVM rejected during host-images cleanup, got %v", err)
+	}
+	a.mu.Lock()
+	a.cleaningHostImages = false
+	a.mu.Unlock()
+}
+
+func TestAppGetImagerOptions(t *testing.T) {
+	opts := NewApp().GetImagerOptions()
+	if !reflect.DeepEqual(opts.Bootloaders, imager.SupportedBootloaders()) {
+		t.Fatalf("Bootloaders = %v, want %v", opts.Bootloaders, imager.SupportedBootloaders())
+	}
+	if !reflect.DeepEqual(opts.BootFilesystems, imager.SupportedBootFilesystems()) {
+		t.Fatalf("BootFilesystems = %v, want %v", opts.BootFilesystems, imager.SupportedBootFilesystems())
+	}
+}
+
+func TestAppOpenChrootShellGuards(t *testing.T) {
+	a := NewApp()
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+
+	if err := a.OpenChrootShell(cfg, "../evil"); err == nil {
+		t.Fatal("expected invalid chroot target error")
+	}
+	if err := a.OpenChrootShell(cfg, "00-bedrock"); err == nil || !strings.Contains(err.Error(), "workspace.img") {
+		t.Fatalf("expected missing workspace.img error, got %v", err)
+	}
+	_, cancel, ok := a.runner.tryStart(context.Background(), "clean")
+	if !ok {
+		t.Fatal("failed to start mock clean")
+	}
+	defer a.runner.finish(cancel)
+	if err := a.OpenChrootShell(cfg, "00-bedrock"); err == nil || !strings.Contains(err.Error(), "clean is running") {
+		t.Fatalf("expected busy clean error, got %v", err)
+	}
+}
+
+func TestAppOpenDirectoryAndLogFile(t *testing.T) {
+	var opened []string
+	a := NewApp()
+	a.openPathFn = func(p string) error {
+		opened = append(opened, p)
+		return nil
+	}
+
+	tmp := t.TempDir()
+	outDir := filepath.Join(tmp, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(tmp, "sym-out")
+	if err := os.Symlink(outDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	regFile := filepath.Join(outDir, "build.log")
+	if err := os.WriteFile(regFile, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symLog := filepath.Join(outDir, "link.log")
+	if err := os.Symlink(regFile, symLog); err != nil {
+		t.Fatal(err)
+	}
+	desktopFile := filepath.Join(outDir, "evil.desktop")
+	if err := os.WriteFile(desktopFile, []byte("[Desktop Entry]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scriptFile := filepath.Join(outDir, "run.sh")
+	if err := os.WriteFile(scriptFile, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirAsLog := filepath.Join(outDir, "dir.log")
+	if err := os.Mkdir(dirAsLog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.OpenDirectory(outDir + "/"); err != nil {
+		t.Fatalf("OpenDirectory(valid) failed: %v", err)
+	}
+	if len(opened) != 1 || opened[0] != outDir {
+		t.Fatalf("opened = %v, want [%s]", opened, outDir)
+	}
+	for _, bad := range []string{"", "   ", filepath.Join(tmp, "missing"), regFile, "/", symDir, outDir + "\n", outDir + "\x00"} {
+		if err := a.OpenDirectory(bad); err == nil {
+			t.Errorf("OpenDirectory(%q) expected error, got nil", bad)
+		}
+	}
+
+	opened = nil
+	if err := a.OpenLogFile(regFile); err != nil {
+		t.Fatalf("OpenLogFile(valid) failed: %v", err)
+	}
+	if len(opened) != 1 || opened[0] != regFile {
+		t.Fatalf("opened = %v, want [%s]", opened, regFile)
+	}
+	bareLog := filepath.Join(outDir, ".log")
+	if err := os.WriteFile(bareLog, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"",
+		"   ",
+		filepath.Join(tmp, "missing.log"),
+		desktopFile,
+		scriptFile,
+		bareLog,
+		dirAsLog,
+		symLog,
+		filepath.Join(symDir, "build.log"),
+		regFile + "\n",
+		regFile + "\x00",
+	} {
+		if err := a.OpenLogFile(bad); err == nil {
+			t.Errorf("OpenLogFile(%q) expected error, got nil", bad)
+		}
+	}
+
+	for _, bad := range []string{"", "relative/dir", "-flag", "--help", "https://example.com", "/tmp/a\nb", "/tmp/a\x00b"} {
+		if err := launchDesktopOpen(bad); err == nil || !strings.Contains(err.Error(), "unsafe") {
+			t.Errorf("launchDesktopOpen(%q) err=%v, want unsafe error", bad, err)
+		}
 	}
 }

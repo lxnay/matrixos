@@ -5,23 +5,37 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"matrixos/vector/lib/imager"
 )
 
 // App exposes backend methods to the Wails v2 frontend.
 type App struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	closed  bool
-	assets  AssetPaths
-	runner  *Stage0Runner
-	flasher *FlashRunner
-	testVM  *TestVMRunner
-	emitFn  func(context.Context, string, ...any)
-	wg      sync.WaitGroup
+	mu                 sync.Mutex
+	ctx                context.Context
+	closed             bool
+	cleaningHostImages bool
+	assets             AssetPaths
+	runner             *Stage0Runner
+	flasher            *FlashRunner
+	testVM             *TestVMRunner
+	emitFn             func(context.Context, string, ...any)
+	openPathFn         func(string) error
+	wg                 sync.WaitGroup
+}
+
+// ImagerOptions exposes canonical bootloader and boot filesystem choices from vector/lib/imager.
+type ImagerOptions struct {
+	Bootloaders     []string `json:"bootloaders"`
+	BootFilesystems []string `json:"bootFilesystems"`
 }
 
 // OutputImages groups bootable images, flashable images, and non-OS USB/EFI drives.
@@ -48,11 +62,12 @@ type ConfigLoadResult struct {
 func NewApp() *App {
 	assets := ResolveAssets()
 	return &App{
-		assets:  assets,
-		runner:  NewStage0Runner(assets),
-		flasher: &FlashRunner{},
-		testVM:  NewTestVMRunner(assets),
-		emitFn:  wailsRuntime.EventsEmit,
+		assets:     assets,
+		runner:     NewStage0Runner(assets),
+		flasher:    &FlashRunner{},
+		testVM:     NewTestVMRunner(assets),
+		emitFn:     wailsRuntime.EventsEmit,
+		openPathFn: launchDesktopOpen,
 	}
 }
 
@@ -92,6 +107,14 @@ func (a *App) Preflight() PreflightResult {
 // DefaultConfig returns default matrixOS Builder settings.
 func (a *App) DefaultConfig() BuilderConfig {
 	return DefaultConfig()
+}
+
+// GetImagerOptions returns supported bootloader and boot filesystem options.
+func (a *App) GetImagerOptions() ImagerOptions {
+	return ImagerOptions{
+		Bootloaders:     imager.SupportedBootloaders(),
+		BootFilesystems: imager.SupportedBootFilesystems(),
+	}
 }
 
 // ListFlavors returns available seed flavors discovered from localRepoPath, a
@@ -158,6 +181,83 @@ func (a *App) SaveConfigFile(cfg BuilderConfig) (string, error) {
 	return path, nil
 }
 
+func launchDesktopOpen(target string) error {
+	if !strings.HasPrefix(target, "/") || strings.ContainsAny(target, "\x00\r\n") {
+		return fmt.Errorf("refusing unsafe desktop open target %q", target)
+	}
+	bin, err := exec.LookPath("xdg-open")
+	if err != nil {
+		return errors.New("xdg-open not found; install xdg-utils to open folders and logs")
+	}
+	cmd := exec.Command(bin, target)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to launch xdg-open: %w", err)
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
+}
+
+func (a *App) openPath(target string) error {
+	fn := a.openPathFn
+	if fn == nil {
+		fn = launchDesktopOpen
+	}
+	return fn(target)
+}
+
+// OpenDirectory opens an existing non-symlink host directory in the desktop file manager.
+func (a *App) OpenDirectory(dir string) error {
+	if strings.ContainsAny(dir, "\x00\r\n") {
+		return errors.New("directory path contains invalid control characters")
+	}
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return errors.New("directory path is empty")
+	}
+	clean, exists, err := validateSafeHostDir(trimmed)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("directory does not exist yet: %s", clean)
+	}
+	return a.openPath(clean)
+}
+
+// OpenLogFile opens an existing regular .log file in the desktop default viewer.
+func (a *App) OpenLogFile(path string) error {
+	if strings.ContainsAny(path, "\x00\r\n") {
+		return errors.New("log file path contains invalid control characters")
+	}
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return errors.New("log file path is empty")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid log file path %q: %w", path, err)
+	}
+	clean := filepath.Clean(abs)
+	if !isHostLogFile(filepath.Base(clean)) {
+		return fmt.Errorf("refusing to open non-log file: %s", filepath.Base(clean))
+	}
+	if _, parentExists, err := validateSafeHostDir(filepath.Dir(clean)); err != nil {
+		return err
+	} else if !parentExists {
+		return fmt.Errorf("log file does not exist: %s", clean)
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return fmt.Errorf("log file does not exist: %s", clean)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular log file: %s", clean)
+	}
+	return a.openPath(clean)
+}
+
 // BrowseDirectory lets the user select a host directory.
 func (a *App) BrowseDirectory(title, defaultDir string) (string, error) {
 	ctx := a.getCtx()
@@ -218,9 +318,184 @@ func (a *App) RunEnvCheck(cfg BuilderConfig) error {
 	return a.launch("check", cfg)
 }
 
+// GetCleanupUsage returns reclaimable space across workspace.img and host dirs.
+func (a *App) GetCleanupUsage(cacheDir, outputDir string) CleanupUsage {
+	return InspectCleanupUsage(cacheDir, outputDir)
+}
+
+// StartClean executes selective Stage 0 and/or host cleanup.
+func (a *App) StartClean(req CleanRequest) error {
+	s0Targets, hostTargets, err := SplitCleanTargets(req.Targets)
+	if err != nil {
+		return err
+	}
+	if len(s0Targets) > 0 {
+		s0Cfg := req.Config
+		s0Cfg.CleanTargets = s0Targets
+		if err := s0Cfg.Validate("clean"); err != nil {
+			return err
+		}
+	} else {
+		for _, pair := range []struct {
+			name string
+			val  string
+		}{
+			{"cacheDir", req.Config.CacheDir},
+			{"outputDir", req.Config.OutputDir},
+		} {
+			if strings.TrimSpace(pair.val) == "" {
+				return fmt.Errorf("%s cannot be empty", pair.name)
+			}
+			if hasControlChars(pair.val) {
+				return fmt.Errorf("%s contains forbidden control character", pair.name)
+			}
+		}
+	}
+	cleansHostImages := slices.Contains(hostTargets, "host-images")
+
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return errors.New("application is shutting down")
+	}
+	if cleansHostImages && (a.flasher.IsRunning() || a.testVM.IsRunning()) {
+		a.mu.Unlock()
+		return errors.New("cannot delete host images while Boot & Test or Flash USB is running")
+	}
+	runCtx, cancel, ok := a.runner.tryStart(a.ctx, "clean")
+	if !ok {
+		_, current := a.runner.IsRunning()
+		a.mu.Unlock()
+		return fmt.Errorf("already running %s", current)
+	}
+	if cleansHostImages {
+		a.cleaningHostImages = true
+	}
+	a.wg.Add(1)
+	a.mu.Unlock()
+
+	a.emit("run:status", StatusSnapshot{Running: true, Action: "clean"})
+	a.emit("clean:status", true)
+	go func() {
+		defer a.wg.Done()
+		var once sync.Once
+		finish := func() {
+			once.Do(func() {
+				if cleansHostImages {
+					a.mu.Lock()
+					a.cleaningHostImages = false
+					a.mu.Unlock()
+				}
+				a.runner.finish(cancel)
+			})
+		}
+		defer finish()
+		res := a.runner.runCleanWithCtx(runCtx, req.Config, req.Targets, func(line string) {
+			a.emit("clean:line", line)
+		})
+		finish()
+		a.emit("run:status", StatusSnapshot{Running: false, Action: ""})
+		a.emit("clean:status", false)
+		a.emit("clean:complete", res)
+	}()
+	return nil
+}
+
 // CleanChroots deletes seed chroots inside the persistent Stage 0 workspace.
 func (a *App) CleanChroots(cfg BuilderConfig) error {
-	return a.launch("clean-chroots", cfg)
+	return a.StartClean(CleanRequest{Config: cfg, Targets: []string{"chroots"}})
+}
+
+// ListChroots returns cached workspace chroot entries from chroots.json.
+func (a *App) ListChroots(cacheDir string) []ChrootEntry {
+	return LoadChrootsCache(cacheDir)
+}
+
+// RefreshChroots boots Stage 0 briefly (when workspace.img exists) to refresh chroots.json.
+func (a *App) RefreshChroots(cfg BuilderConfig) ([]ChrootEntry, error) {
+	if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
+		if strings.Contains(err.Error(), "no workspace.img") {
+			_ = SaveChrootsCache(cfg.CacheDir, []ChrootEntry{})
+			return []ChrootEntry{}, nil
+		}
+		return nil, err
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil, errors.New("application is shutting down")
+	}
+	runCtx, cancel, ok := a.runner.tryStart(a.ctx, "list-chroots")
+	if !ok {
+		_, current := a.runner.IsRunning()
+		a.mu.Unlock()
+		return nil, fmt.Errorf("already running %s", current)
+	}
+	a.wg.Add(1)
+	a.mu.Unlock()
+
+	defer a.wg.Done()
+	var once sync.Once
+	finish := func() { once.Do(func() { a.runner.finish(cancel) }) }
+	defer finish()
+	a.emit("run:status", StatusSnapshot{Running: true, Action: "list-chroots"})
+	res := a.runner.runWithCtx(runCtx, "list-chroots", cfg, nil)
+	finish()
+	a.emit("run:status", StatusSnapshot{Running: false, Action: ""})
+	if !res.Success {
+		return nil, errors.New(res.Error)
+	}
+	return LoadChrootsCache(cfg.CacheDir), nil
+}
+
+// OpenChrootShell opens a host terminal running an interactive `vector dev enter`
+// session for target — live-attaching when a build is running or booting Stage 0
+// interactively when idle.
+func (a *App) OpenChrootShell(cfg BuilderConfig, target string) error {
+	target = strings.TrimSpace(target)
+	if !isValidChrootTarget(target) {
+		return fmt.Errorf("invalid chroot target %q", target)
+	}
+	self, err := resolveSelfExecutable()
+	if err != nil {
+		return err
+	}
+	running, action := a.runner.IsRunning()
+	var args []string
+	if running {
+		if action != "build" {
+			return fmt.Errorf("cannot open shell while %s is running", action)
+		}
+		args = []string{
+			self,
+			"--attach",
+			"--cache=" + cfg.CacheDir,
+			"--chroot=" + target,
+		}
+	} else {
+		if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
+			return err
+		}
+		args = []string{
+			self,
+			"--headless",
+			"--action=enter",
+			"--chroot=" + target,
+			"--cache=" + cfg.CacheDir,
+			"--out=" + cfg.OutputDir,
+			"--mem=" + strconv.Itoa(cfg.VMMemoryGiB),
+			"--cpus=" + strconv.Itoa(cfg.VMCPUs),
+			"--disk-gib=" + strconv.Itoa(cfg.DiskSizeGiB),
+			"--private-keys=" + strings.TrimSpace(cfg.PrivateKeysDir),
+		}
+		if trimmedRepo := strings.TrimSpace(cfg.LocalRepoPath); trimmedRepo != "" {
+			args = append(args, "--local-repo="+trimmedRepo)
+		}
+		if !cfg.UseKVM {
+			args = append(args, "--no-kvm")
+		}
+	}
+	return LaunchTerminal(args)
 }
 
 // WipeWorkspaceCache removes the persistent workspace.img file when idle.
@@ -265,13 +540,17 @@ func (a *App) BrowseImageFile(title, pattern string) (string, error) {
 
 // StartFlash streams an .img/.img.xz/.img.gz/.img.bz2 image to a confirmed removable USB stick.
 func (a *App) StartFlash(req FlashRequest) error {
-	if err := ValidateFlashRequest(req, "/sys/block", "/proc/mounts"); err != nil {
+	if err := ValidateFlashRequest(req, "/sys/block", "/proc/self/mountinfo"); err != nil {
 		return err
 	}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return errors.New("application is shutting down")
+	}
+	if a.cleaningHostImages {
+		a.mu.Unlock()
+		return errors.New("cannot flash while host images cleanup is running")
 	}
 	runCtx, cancel, ok := a.flasher.tryStart(a.ctx)
 	if !ok {
@@ -313,6 +592,10 @@ func (a *App) StartTestVM(opts TestVMOptions) error {
 	if a.closed {
 		a.mu.Unlock()
 		return errors.New("application is shutting down")
+	}
+	if a.cleaningHostImages {
+		a.mu.Unlock()
+		return errors.New("cannot start Boot & Test while host images cleanup is running")
 	}
 	runCtx, cancel, ok := a.testVM.tryStart(a.ctx)
 	if !ok {

@@ -172,6 +172,27 @@ func TestRenderRunEnvAndDropInConf(t *testing.T) {
 	if strings.Contains(dropIn, "[AppImage]") {
 		t.Fatalf("drop-in must not contain [AppImage] section:\n%s", dropIn)
 	}
+
+	t.Run("empty imager fields validate and omit overrides", func(t *testing.T) {
+		emptyCfg := cfg
+		emptyCfg.Bootloader = ""
+		emptyCfg.BootFilesystemType = ""
+		emptyCfg.ImageSize = ""
+		for _, act := range []string{"check", "clean-chroots", "build"} {
+			if err := emptyCfg.Validate(act); err != nil {
+				t.Fatalf("Validate(%q) with empty imager fields failed: %v", act, err)
+			}
+		}
+		out, err := RenderDropInConf(emptyCfg)
+		if err != nil {
+			t.Fatalf("RenderDropInConf failed: %v", err)
+		}
+		for _, key := range []string{"Bootloader=", "BootFilesystemType=", "ImageSize="} {
+			if strings.Contains(out, key) {
+				t.Fatalf("expected %q omitted when empty, got:\n%s", key, out)
+			}
+		}
+	})
 }
 
 func TestDefaultConfigDetectsMatrixOSRoot(t *testing.T) {
@@ -245,6 +266,7 @@ func TestDefaultConfigDetectsMatrixOSRoot(t *testing.T) {
 		outside := t.TempDir()
 		fakeHome := t.TempDir()
 		t.Setenv("APPIMAGE", "")
+		t.Setenv("MATRIXOS_APPIMAGE_ASSETS", "")
 		t.Setenv("HOME", fakeHome)
 		if err := os.Chdir(outside); err != nil {
 			t.Fatal(err)
@@ -255,8 +277,103 @@ func TestDefaultConfigDetectsMatrixOSRoot(t *testing.T) {
 		if cfg.CacheDir != wantCache || cfg.OutputDir != wantOut {
 			t.Fatalf("got CacheDir=%q OutputDir=%q, want %q and %q", cfg.CacheDir, cfg.OutputDir, wantCache, wantOut)
 		}
+		if len(cfg.Flavors) != 0 {
+			t.Fatalf("expected no hardcoded flavors without a repo, got %v", cfg.Flavors)
+		}
+		if cfg.GitRepo != "" || cfg.Bootloader != "" || cfg.BootFilesystemType != "" || cfg.ImageSize != "" {
+			t.Fatalf("expected empty repo defaults without a repo, got GitRepo=%q Bootloader=%q BootFS=%q ImageSize=%q",
+				cfg.GitRepo, cfg.Bootloader, cfg.BootFilesystemType, cfg.ImageSize)
+		}
 		if strings.Contains(cfg.CacheDir, ".cache/matrixos-builder") || strings.Contains(cfg.OutputDir, "matrixos-images") {
 			t.Fatalf("unexpected legacy paths: CacheDir=%q OutputDir=%q", cfg.CacheDir, cfg.OutputDir)
+		}
+	})
+
+	t.Run("private keys auto-detection and confinement", func(t *testing.T) {
+		root := makeRepo(t, "out/", "images/", "systemd-boot", "32G")
+		if err := os.WriteFile(filepath.Join(root, "conf", "matrixos.conf"), []byte(
+			"[matrixOS]\nRoot=./\nArtifactsRoot=out/\nPrivateGitRepoPath=private/\n\n[Ostree]\nGpg=true\n",
+		), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("APPIMAGE", "")
+		if err := os.Chdir(root); err != nil {
+			t.Fatal(err)
+		}
+		// Missing private/ -> unsigned default.
+		cfg := DefaultConfig()
+		if cfg.PrivateKeysDir != "" || cfg.EnableGpg {
+			t.Fatalf("missing private/ should stay unsigned, got PrivateKeysDir=%q EnableGpg=%t", cfg.PrivateKeysDir, cfg.EnableGpg)
+		}
+		// Empty private/ -> unsigned default.
+		privDir := filepath.Join(root, "private")
+		if err := os.MkdirAll(privDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg = DefaultConfig()
+		if cfg.PrivateKeysDir != "" || cfg.EnableGpg {
+			t.Fatalf("empty private/ should stay unsigned, got PrivateKeysDir=%q EnableGpg=%t", cfg.PrivateKeysDir, cfg.EnableGpg)
+		}
+		// Non-empty private/ -> auto-detected and inherits Ostree.Gpg=true.
+		if err := os.WriteFile(filepath.Join(privDir, "dummy"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg = DefaultConfig()
+		if cfg.PrivateKeysDir != privDir || !cfg.EnableGpg {
+			t.Fatalf("non-empty private/ should auto-detect and enable GPG, got PrivateKeysDir=%q EnableGpg=%t", cfg.PrivateKeysDir, cfg.EnableGpg)
+		}
+		// Escaping PrivateGitRepoPath outside repo must be rejected.
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "key"), []byte("k"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "conf", "matrixos.conf"), []byte(
+			"[matrixOS]\nRoot=./\nArtifactsRoot=out/\nPrivateGitRepoPath="+outside+"\n\n[Ostree]\nGpg=true\n",
+		), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg = DefaultConfig()
+		if cfg.PrivateKeysDir != "" || cfg.EnableGpg {
+			t.Fatalf("escaping PrivateGitRepoPath must not auto-detect, got PrivateKeysDir=%q EnableGpg=%t", cfg.PrivateKeysDir, cfg.EnableGpg)
+		}
+		// Hostile matrixOS.Root=/ with PrivateGitRepoPath=/etc must be confined to markerDir, not Root.
+		for _, hostileConf := range []string{
+			"[matrixOS]\nRoot=/\nArtifactsRoot=out/\nPrivateGitRepoPath=/etc\n\n[Ostree]\nGpg=true\n",
+			"[matrixOS]\nRoot=../../\nArtifactsRoot=out/\nPrivateGitRepoPath=" + outside + "\n\n[Ostree]\nGpg=true\n",
+		} {
+			if err := os.WriteFile(filepath.Join(root, "conf", "matrixos.conf"), []byte(hostileConf), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg = DefaultConfig()
+			if cfg.PrivateKeysDir != "" || cfg.EnableGpg {
+				t.Fatalf("hostile Root bypass detected: PrivateKeysDir=%q EnableGpg=%t for:\n%s", cfg.PrivateKeysDir, cfg.EnableGpg, hostileConf)
+			}
+		}
+		// Symlinks pointing outside, to repo root, or to .git must be rejected.
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for name, target := range map[string]string{
+			"link-out":  outside,
+			"link-root": ".",
+			"link-git":  filepath.Join(root, ".git"),
+		} {
+			lp := filepath.Join(root, name)
+			if err := os.Symlink(target, lp); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "conf", "matrixos.conf"), []byte(
+				"[matrixOS]\nRoot=./\nArtifactsRoot=out/\nPrivateGitRepoPath="+name+"\n\n[Ostree]\nGpg=true\n",
+			), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg = DefaultConfig()
+			if cfg.PrivateKeysDir != "" || cfg.EnableGpg {
+				t.Fatalf("symlink %s -> %s must not auto-detect, got PrivateKeysDir=%q EnableGpg=%t", name, target, cfg.PrivateKeysDir, cfg.EnableGpg)
+			}
 		}
 	})
 
@@ -328,6 +445,11 @@ ImageSize=48G
 	})
 
 	t.Run("onlySeedersCSV checks set equality not just length", func(t *testing.T) {
+		t.Setenv("APPIMAGE", "")
+		t.Setenv("MATRIXOS_APPIMAGE_ASSETS", "")
+		if err := os.Chdir(origWD); err != nil {
+			t.Fatal(err)
+		}
 		cfg := DefaultConfig()
 		all := DiscoverFlavors("")
 		if len(all) < 2 {
@@ -342,4 +464,86 @@ ImageSize=48G
 			t.Fatalf("onlySeedersCSV() = %q, want %q", got, want)
 		}
 	})
+}
+
+func TestValidateImageSize(t *testing.T) {
+	base := DefaultConfig()
+	base.CacheDir = "/tmp/c"
+	base.OutputDir = "/tmp/o"
+	base.Flavors = nil
+
+	for _, valid := range []string{"", "32G", "32g", "512M", "1T", "1024K", "4096"} {
+		cfg := base
+		cfg.ImageSize = valid
+		if err := cfg.Validate("build"); err != nil {
+			t.Errorf("expected valid ImageSize %q, got error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"0G", "-10G", "+32G", " 32G", "32G ", "32G\n", "abc", "32X", "32P", "16777217T", "17179869185G", "8388608T"} {
+		cfg := base
+		cfg.ImageSize = invalid
+		if err := cfg.Validate("build"); err == nil {
+			t.Errorf("expected error for invalid ImageSize %q", invalid)
+		}
+	}
+}
+
+func TestValidateAndRenderCleanAction(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CacheDir = "/tmp/c"
+	cfg.OutputDir = "/tmp/o"
+
+	if err := cfg.Validate("clean"); err == nil {
+		t.Fatal("expected error for clean action without CleanTargets")
+	}
+	cfg.CleanTargets = []string{"host-images"}
+	if err := cfg.Validate("clean"); err == nil {
+		t.Fatal("expected error for host target in Stage 0 clean validation")
+	}
+	cfg.CleanTargets = []string{"logs", "chroots", "logs"}
+	env, err := RenderRunEnv("clean", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(clean) failed: %v", err)
+	}
+	for _, want := range []string{"ACTION=clean\n", "CLEAN_TARGETS=chroots,logs\n"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("missing %q in:\n%s", want, env)
+		}
+	}
+}
+
+func TestValidateAndRenderEnterAndListActions(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CacheDir = "/tmp/c"
+	cfg.OutputDir = "/tmp/o"
+
+	if err := cfg.Validate("list-chroots"); err != nil {
+		t.Fatalf("Validate(list-chroots) failed: %v", err)
+	}
+	if err := cfg.Validate("enter"); err == nil {
+		t.Fatal("expected error for enter without EnterTarget")
+	}
+	cfg.EnterTarget = "../escape"
+	if err := cfg.Validate("enter"); err == nil {
+		t.Fatal("expected error for invalid EnterTarget")
+	}
+	cfg.EnterTarget = "00-bedrock"
+	cfg.EnterTerm = "xterm-256color"
+	cfg.EnterRows = 40
+	cfg.EnterCols = 120
+	env, err := RenderRunEnv("enter", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(enter) failed: %v", err)
+	}
+	for _, want := range []string{
+		"ACTION=enter\n",
+		"ENTER_TARGET=00-bedrock\n",
+		"ENTER_TERM=xterm-256color\n",
+		"ENTER_ROWS=40\n",
+		"ENTER_COLS=120\n",
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("missing %q in:\n%s", want, env)
+		}
+	}
 }

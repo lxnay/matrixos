@@ -9,11 +9,17 @@
   let flashRunning = false;
   let bootRunning = false;
   let buildRunning = false;
+  let cleanRunning = false;
+  let stage0Action = "";
+  let cachedChroots = [];
+  let knownFlavors = [];
   let pickedBootPath = "";
   let pickedFlashPath = "";
   let imgReqId = 0;
   let usbReqId = 0;
   let flavorReqId = 0;
+  let usageReqId = 0;
+  let chrootReqId = 0;
 
   function stripNonSgrEscapes(s) {
     return s
@@ -84,6 +90,65 @@
     return `${val.toFixed(2)} ${units[u]}`;
   }
 
+  async function copyText(text, logEl, label) {
+    try {
+      if (rt() && rt().ClipboardSetText) {
+        await rt().ClipboardSetText(text);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
+      appendLineTo(logEl, `[ui] ${label} copied to clipboard.`);
+    } catch (err) {
+      appendLineTo(logEl, `[error] Copy failed: ${err}`);
+    }
+  }
+
+  function isFlashableArtifact(name) {
+    return name.endsWith(".img.xz") || name.endsWith(".img.gz") || name.endsWith(".img.bz2") || name.endsWith(".img");
+  }
+
+  function isBootableArtifact(name) {
+    return name.endsWith(".qcow2") || isFlashableArtifact(name);
+  }
+
+  function syncOutputDirLabels() {
+    const dir = $("outputDir").value.trim();
+    const display = dir || "(not set)";
+    for (const id of ["boot-output-dir", "flash-output-dir"]) {
+      const el = $(id);
+      if (el) {
+        el.textContent = display;
+        el.title = display;
+      }
+    }
+    for (const id of ["btn-open-output-sidebar", "btn-open-output-build", "btn-boot-open-output", "btn-flash-open-output"]) {
+      const btn = $(id);
+      if (btn) btn.disabled = !dir;
+    }
+  }
+
+  async function openOutputDir(logEl, dirOverride) {
+    const dir = (dirOverride !== undefined ? dirOverride : $("outputDir").value).trim();
+    if (!dir) {
+      appendLineTo(logEl, "[error] Output Dir is empty.");
+      return;
+    }
+    try {
+      await goApp().OpenDirectory(dir);
+    } catch (err) {
+      appendLineTo(logEl, `[error] Open folder failed: ${err}`);
+    }
+  }
+
+  async function openLogFile(logEl, logPath) {
+    if (!logPath) return;
+    try {
+      await goApp().OpenLogFile(logPath);
+    } catch (err) {
+      appendLineTo(logEl, `[error] Open log failed: ${err}`);
+    }
+  }
+
   function parseIntOr(id, fallback) {
     const n = parseInt($(id).value, 10);
     return Number.isNaN(n) ? fallback : n;
@@ -106,7 +171,7 @@
       enableGpg: $("enableGpg").checked,
       bootloader: $("bootloader").value,
       bootFilesystemType: $("bootFilesystemType").value,
-      imageSize: $("imageSize").value.trim() || "32G",
+      imageSize: $("imageSize").value.trim(),
       createQcow2: $("createQcow2").checked,
       imageTests: $("imageTests").checked,
       encryption: $("encryption").checked,
@@ -130,12 +195,79 @@
     $("skipImages").disabled = sub !== "all";
   }
 
+  function renderChrootSelect() {
+    const sel = $("chrootSelect");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = "";
+    const chroots = Array.isArray(cachedChroots) ? cachedChroots : [];
+    const flavors = Array.isArray(knownFlavors) ? knownFlavors : [];
+    if (chroots.length === 0 && flavors.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No chroots or flavors available";
+      sel.appendChild(opt);
+      syncStage0Controls();
+      return;
+    }
+    if (chroots.length > 0) {
+      const group = document.createElement("optgroup");
+      group.label = "Workspace Chroots";
+      for (const c of chroots) {
+        const opt = document.createElement("option");
+        opt.value = c.name;
+        opt.textContent = c.status ? `${c.name} (${c.status})` : c.name;
+        group.appendChild(opt);
+      }
+      sel.appendChild(group);
+    }
+    if (flavors.length > 0) {
+      const group = document.createElement("optgroup");
+      group.label = "Flavors (latest chroot)";
+      for (const f of flavors) {
+        const opt = document.createElement("option");
+        opt.value = f;
+        opt.textContent = f;
+        group.appendChild(opt);
+      }
+      sel.appendChild(group);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    syncStage0Controls();
+  }
+
+  async function refreshChrootCache() {
+    if (!goApp() || !goApp().ListChroots) return;
+    const reqId = ++chrootReqId;
+    try {
+      const list = await goApp().ListChroots($("cacheDir").value.trim());
+      if (reqId !== chrootReqId) return;
+      cachedChroots = Array.isArray(list) ? list : [];
+      renderChrootSelect();
+    } catch (_) {
+      // Keep existing chroot entries on error.
+    }
+  }
+
   function renderFlavors(flavors, selectedList) {
     const container = $("flavors");
-    if (!container || !Array.isArray(flavors) || flavors.length === 0) return;
-    const selected = new Set(selectedList || []);
+    if (!container) return;
     container.textContent = "";
-    for (const f of flavors) {
+    const list = Array.isArray(flavors) && flavors.length > 0
+      ? flavors
+      : Array.from(new Set((Array.isArray(selectedList) ? selectedList : []).filter(Boolean)));
+    knownFlavors = list;
+    if (list.length === 0) {
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      hint.textContent = "No flavors discovered (select a Local Repo Path or load a config)";
+      container.appendChild(hint);
+      renderChrootSelect();
+      syncStageFlags();
+      return;
+    }
+    const selected = new Set(selectedList || []);
+    for (const f of list) {
       const label = document.createElement("label");
       label.className = "chip";
       const input = document.createElement("input");
@@ -146,6 +278,7 @@
       label.appendChild(document.createTextNode(" " + f));
       container.appendChild(label);
     }
+    renderChrootSelect();
     syncStageFlags();
   }
 
@@ -159,6 +292,27 @@
     } catch (_) {
       // Keep existing flavor chips on discovery error.
     }
+  }
+
+  function populateSelectOptions(id, values, defaultLabel) {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = "";
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = defaultLabel;
+    sel.appendChild(defOpt);
+    if (Array.isArray(values)) {
+      for (const v of values) {
+        if (!v) continue;
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = v;
+        sel.appendChild(opt);
+      }
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
   }
 
   function applyForm(cfg) {
@@ -177,9 +331,9 @@
     $("localRepoPath").value = cfg.localRepoPath || "";
     $("privateKeysDir").value = cfg.privateKeysDir || "";
     $("enableGpg").checked = !!cfg.enableGpg;
-    $("bootloader").value = cfg.bootloader || "systemd-boot";
-    $("bootFilesystemType").value = cfg.bootFilesystemType || "vfat";
-    $("imageSize").value = cfg.imageSize || "32G";
+    $("bootloader").value = cfg.bootloader || "";
+    $("bootFilesystemType").value = cfg.bootFilesystemType || "";
+    $("imageSize").value = cfg.imageSize || "";
     $("createQcow2").checked = !!cfg.createQcow2;
     $("imageTests").checked = !!cfg.imageTests;
     $("encryption").checked = !!cfg.encryption;
@@ -191,6 +345,7 @@
     $("useKVM").checked = cfg.useKVM !== false;
     $("cacheDir").value = cfg.cacheDir || "";
     $("outputDir").value = cfg.outputDir || "";
+    syncOutputDirLabels();
     syncStageFlags();
   }
 
@@ -221,14 +376,53 @@
     }
   }
 
+  function selectedCleanTargets() {
+    return Array.from(document.querySelectorAll(".clean-target:checked")).map((el) => el.value);
+  }
+
+  function syncStage0Controls() {
+    const busy = buildRunning || cleanRunning;
+    $("btn-build").disabled = busy;
+    $("btn-check").disabled = busy;
+    $("btn-stop").disabled = !buildRunning;
+    $("btn-clean-stop").disabled = !cleanRunning;
+    $("btn-wipe-cache").disabled = busy;
+    $("btn-chroot-refresh").disabled = busy;
+    const chrootVal = $("chrootSelect") ? $("chrootSelect").value : "";
+    const allowShell = !cleanRunning && (!buildRunning || stage0Action === "build") && chrootVal !== "";
+    $("btn-open-shell").disabled = !allowShell;
+    for (const el of document.querySelectorAll(".clean-target")) el.disabled = busy;
+    $("btn-clean-select-ws").disabled = busy;
+    $("btn-clean-clear-sel").disabled = busy;
+    $("btn-clean-start").disabled = busy || selectedCleanTargets().length === 0;
+  }
+
   function setBuildRunning(running, action) {
-    buildRunning = running;
-    $("btn-build").disabled = running;
-    $("btn-check").disabled = running;
-    $("btn-clean-chroots").disabled = running;
-    $("btn-wipe-cache").disabled = running;
-    $("btn-stop").disabled = !running;
-    $("run-state").textContent = running ? `Running: ${action}` : "Idle";
+    if (action === "clean") {
+      buildRunning = false;
+      cleanRunning = running;
+      stage0Action = running ? "clean" : "";
+      $("run-state").textContent = running ? "Busy (Cleanup)" : "Idle";
+      $("clean-state").textContent = running ? "Cleaning..." : "Idle";
+    } else {
+      buildRunning = running;
+      stage0Action = running ? action : "";
+      if (!running) cleanRunning = false;
+      $("run-state").textContent = running ? `Running: ${action}` : "Idle";
+      $("clean-state").textContent = running ? `Busy (${action})` : "Idle";
+    }
+    syncStage0Controls();
+  }
+
+  function setCleanRunning(running) {
+    cleanRunning = running;
+    if (running) stage0Action = "clean";
+    else if (!buildRunning) stage0Action = "";
+    $("clean-state").textContent = running ? "Cleaning..." : "Idle";
+    if (!buildRunning) {
+      $("run-state").textContent = running ? "Busy (Cleanup)" : "Idle";
+    }
+    syncStage0Controls();
   }
 
   function setBootRunning(running) {
@@ -287,22 +481,91 @@
     if (res.error) addLine(res.error);
     if (res.logFile) addLine("Log: ", res.logFile);
     if (res.outputDir) addLine("Output: ", res.outputDir);
+    if (res.outputDir || res.logFile) {
+      const actions = document.createElement("div");
+      actions.className = "summary-actions";
+      if (res.outputDir) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "btn btn-small";
+        openBtn.textContent = "Open Output Folder";
+        openBtn.addEventListener("click", () => openOutputDir($("terminal"), res.outputDir));
+        actions.appendChild(openBtn);
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn btn-small";
+        copyBtn.textContent = "Copy Output Path";
+        copyBtn.addEventListener("click", () => copyText(res.outputDir, $("terminal"), "Output path"));
+        actions.appendChild(copyBtn);
+      }
+      if (res.logFile) {
+        const logBtn = document.createElement("button");
+        logBtn.type = "button";
+        logBtn.className = "btn btn-small";
+        logBtn.textContent = "Open Log";
+        logBtn.addEventListener("click", () => openLogFile($("terminal"), res.logFile));
+        actions.appendChild(logBtn);
+      }
+      body.appendChild(actions);
+    }
     if (res.artifacts && res.artifacts.length > 0) {
       const ul = document.createElement("ul");
       ul.className = "artifact-list";
       for (const a of res.artifacts) {
         const li = document.createElement("li");
         const nameSpan = document.createElement("span");
+        nameSpan.className = "artifact-name";
         nameSpan.textContent = a.name;
+        nameSpan.title = a.path || a.name;
         const sizeSpan = document.createElement("span");
+        sizeSpan.className = "artifact-size";
         sizeSpan.textContent = formatBytes(a.size);
         li.appendChild(nameSpan);
         li.appendChild(sizeSpan);
+        if (a.path && (isBootableArtifact(a.name) || isFlashableArtifact(a.name))) {
+          const itemActions = document.createElement("span");
+          itemActions.className = "artifact-actions";
+          if (isBootableArtifact(a.name)) {
+            const bootBtn = document.createElement("button");
+            bootBtn.type = "button";
+            bootBtn.className = "btn btn-small";
+            bootBtn.textContent = "Boot";
+            bootBtn.addEventListener("click", () => {
+              if (!bootRunning) {
+                pickedBootPath = a.path;
+                addPickedImage("bootImageSelect", a.path);
+                syncBootSnapshotControl();
+              }
+              switchTab("boot");
+            });
+            itemActions.appendChild(bootBtn);
+          }
+          if (isFlashableArtifact(a.name)) {
+            const flashBtn = document.createElement("button");
+            flashBtn.type = "button";
+            flashBtn.className = "btn btn-small";
+            flashBtn.textContent = "Flash";
+            flashBtn.addEventListener("click", () => {
+              if (!flashRunning) {
+                pickedFlashPath = a.path;
+                addPickedImage("flashImageSelect", a.path);
+                updateFlashButton();
+              }
+              switchTab("flash");
+            });
+            itemActions.appendChild(flashBtn);
+          }
+          li.appendChild(itemActions);
+        }
         ul.appendChild(li);
       }
       body.appendChild(ul);
     }
-    if (res.success) refreshOutputImages();
+    if (res.success) {
+      refreshOutputImages();
+      refreshCleanupUsage();
+      refreshChrootCache();
+    }
   }
 
   function isCompressedBootImage(path) {
@@ -519,6 +782,71 @@
     $("btn-flash-start").disabled = !ready;
   }
 
+  async function refreshCleanupUsage() {
+    if (!goApp() || !goApp().GetCleanupUsage) return;
+    const reqId = ++usageReqId;
+    const cacheDir = $("cacheDir").value.trim();
+    const outDir = $("outputDir").value.trim();
+    try {
+      const u = await goApp().GetCleanupUsage(cacheDir, outDir);
+      if (reqId !== usageReqId || !u) return;
+      if (u.workspaceExists) {
+        $("usage-workspace").textContent = formatBytes(u.workspaceAllocated || 0);
+        $("usage-workspace-sub").textContent = `allocated (${formatBytes(u.workspaceVirtual || 0)} virtual)`;
+      } else {
+        $("usage-workspace").textContent = "None";
+        $("usage-workspace-sub").textContent = "workspace.img not created";
+      }
+      $("usage-images").textContent = formatBytes(u.hostImagesBytes || 0);
+      $("usage-images-sub").textContent = `${u.hostImagesCount || 0} file(s) in Output Dir`;
+      $("usage-logs").textContent = formatBytes(u.hostLogsBytes || 0);
+      $("usage-logs-sub").textContent = `${u.hostLogsCount || 0} log file(s)`;
+    } catch (err) {
+      if (reqId !== usageReqId) return;
+      appendLineTo($("clean-terminal"), `[error] Failed to inspect storage usage: ${err}`);
+    }
+  }
+
+  function showCleanSummary(res) {
+    const card = $("clean-summary");
+    card.hidden = false;
+    card.className = "card summary-card " + (res.success ? "ok" : "err");
+    $("clean-summary-title").textContent = res.success ? "Cleanup complete" : "Cleanup failed";
+    $("clean-summary-meta").textContent = res.duration || "";
+    const body = $("clean-summary-body");
+    body.textContent = "";
+    const addLine = (label, codeText) => {
+      const div = document.createElement("div");
+      if (codeText !== undefined) {
+        div.appendChild(document.createTextNode(label));
+        const code = document.createElement("code");
+        code.textContent = codeText;
+        div.appendChild(code);
+      } else {
+        div.textContent = label;
+      }
+      body.appendChild(div);
+    };
+    if (res.error) addLine(res.error);
+    if (res.targets && res.targets.length > 0) addLine("Targets: ", res.targets.join(", "));
+    if (res.removedFiles > 0) addLine(`Removed ${res.removedFiles} host file(s) (${formatBytes(res.freedBytes || 0)}).`);
+    if (res.logFile) {
+      addLine("Log: ", res.logFile);
+      const actions = document.createElement("div");
+      actions.className = "summary-actions";
+      const logBtn = document.createElement("button");
+      logBtn.type = "button";
+      logBtn.className = "btn btn-small";
+      logBtn.textContent = "Open Log";
+      logBtn.addEventListener("click", () => openLogFile($("clean-terminal"), res.logFile));
+      actions.appendChild(logBtn);
+      body.appendChild(actions);
+    }
+    refreshCleanupUsage();
+    refreshOutputImages();
+    refreshChrootCache();
+  }
+
   function switchTab(name) {
     for (const btn of document.querySelectorAll(".tab")) {
       const active = btn.dataset.tab === name;
@@ -530,6 +858,7 @@
     }
     if (name === "boot" || name === "flash") refreshOutputImages();
     if (name === "flash") refreshUSBDevices();
+    if (name === "cleanup") refreshCleanupUsage();
   }
 
   function bindEvents() {
@@ -566,13 +895,24 @@
         $("flashConfirm").checked = false;
         updateFlashButton();
       });
+
+      rt().EventsOn("clean:line", (l) => appendLineTo($("clean-terminal"), l));
+      rt().EventsOn("clean:status", setCleanRunning);
+      rt().EventsOn("clean:complete", showCleanSummary);
     }
 
     $("subcommand").addEventListener("change", syncStageFlags);
     $("encryption").addEventListener("change", () => {
       $("encKeyField").hidden = !$("encryption").checked;
     });
-    $("outputDir").addEventListener("change", refreshOutputImages);
+    $("outputDir").addEventListener("input", syncOutputDirLabels);
+    $("outputDir").addEventListener("change", () => { syncOutputDirLabels(); refreshOutputImages(); refreshCleanupUsage(); });
+    $("btn-open-output-sidebar").addEventListener("click", () => openOutputDir($("terminal")));
+    $("btn-open-output-build").addEventListener("click", () => openOutputDir($("terminal")));
+    $("btn-boot-open-output").addEventListener("click", () => openOutputDir($("boot-terminal")));
+    $("btn-flash-open-output").addEventListener("click", () => openOutputDir($("flash-terminal")));
+    $("cacheDir").addEventListener("change", () => { refreshCleanupUsage(); refreshChrootCache(); });
+    $("chrootSelect").addEventListener("change", syncStage0Controls);
     $("localRepoPath").addEventListener("change", () => refreshFlavors($("localRepoPath").value.trim()));
     $("flashConfirm").addEventListener("change", updateFlashButton);
     $("flashImageSelect").addEventListener("change", updateFlashButton);
@@ -585,7 +925,8 @@
           const picked = await goApp().BrowseDirectory("Select directory", $(target).value);
           if (picked) {
             $(target).value = picked;
-            if (target === "outputDir") refreshOutputImages();
+            if (target === "outputDir") { syncOutputDirLabels(); refreshOutputImages(); refreshCleanupUsage(); }
+            if (target === "cacheDir") { refreshCleanupUsage(); refreshChrootCache(); }
             if (target === "localRepoPath") refreshFlavors(picked);
           }
         } catch (err) {
@@ -602,6 +943,8 @@
           applyForm(res.config);
           appendLineTo($("terminal"), `[ui] Loaded configuration profile: ${res.path}`);
           refreshOutputImages();
+          refreshCleanupUsage();
+          refreshChrootCache();
         }
       } catch (err) {
         appendLineTo($("terminal"), `[error] Load failed: ${err}`);
@@ -618,7 +961,7 @@
     });
 
     const startStage0 = async (action, fn) => {
-      if (buildRunning) return;
+      if (buildRunning || cleanRunning) return;
       const cfg = readForm();
       if (action === "build" && cfg.subcommand !== "images" && cfg.flavors.length === 0) {
         appendLineTo($("terminal"), "[error] Select at least one flavor.");
@@ -636,35 +979,78 @@
 
     $("btn-build").addEventListener("click", () => startStage0("build", (cfg) => goApp().StartBuild(cfg)));
     $("btn-check").addEventListener("click", () => startStage0("check", (cfg) => goApp().RunEnvCheck(cfg)));
-    $("btn-clean-chroots").addEventListener("click", () => startStage0("clean-chroots", (cfg) => goApp().CleanChroots(cfg)));
+    $("btn-chroot-refresh").addEventListener("click", async () => {
+      if (buildRunning || cleanRunning) return;
+      const reqId = ++chrootReqId;
+      appendLineTo($("terminal"), "[ui] Refreshing chroots from workspace.img...");
+      try {
+        const list = await goApp().RefreshChroots(readForm());
+        if (reqId !== chrootReqId) return;
+        cachedChroots = Array.isArray(list) ? list : [];
+        renderChrootSelect();
+        appendLineTo($("terminal"), `[ui] Found ${cachedChroots.length} workspace chroot(s).`);
+      } catch (err) {
+        appendLineTo($("terminal"), `[error] Refresh chroots failed: ${err}`);
+      }
+    });
+    $("btn-open-shell").addEventListener("click", async () => {
+      const target = $("chrootSelect").value;
+      if (!target) return;
+      try {
+        await goApp().OpenChrootShell(readForm(), target);
+        appendLineTo($("terminal"), `[ui] Opened interactive chroot shell for ${target}.`);
+      } catch (err) {
+        appendLineTo($("terminal"), `[error] Open shell failed: ${err}`);
+      }
+    });
+    for (const el of document.querySelectorAll(".clean-target")) {
+      el.addEventListener("change", syncStage0Controls);
+    }
+    $("btn-clean-refresh").addEventListener("click", refreshCleanupUsage);
+    $("btn-clean-select-ws").addEventListener("click", () => {
+      for (const el of document.querySelectorAll('.clean-target[data-scope="workspace"]')) el.checked = true;
+      syncStage0Controls();
+    });
+    $("btn-clean-clear-sel").addEventListener("click", () => {
+      for (const el of document.querySelectorAll(".clean-target")) el.checked = false;
+      syncStage0Controls();
+    });
+    $("btn-clean-start").addEventListener("click", async () => {
+      if (buildRunning || cleanRunning) return;
+      const targets = selectedCleanTargets();
+      if (targets.length === 0) return;
+      if (!confirm(`Clean selected target(s): ${targets.join(", ")}?\n\nHost binpkgs, distfiles, and downloads will be preserved.`)) return;
+      if (buildRunning || cleanRunning) return;
+      $("clean-summary").hidden = true;
+      setCleanRunning(true);
+      try {
+        await goApp().StartClean({ config: readForm(), targets });
+      } catch (err) {
+        if (!buildRunning) setCleanRunning(false);
+        appendLineTo($("clean-terminal"), `[error] ${err}`);
+      }
+    });
+    $("btn-clean-stop").addEventListener("click", () => goApp().StopBuild());
+    $("btn-clean-clear").addEventListener("click", () => { $("clean-terminal").textContent = ""; });
     $("btn-wipe-cache").addEventListener("click", async () => {
       const dir = $("cacheDir").value.trim();
       if (!dir) {
-        appendLineTo($("terminal"), "[error] Cache Dir is empty.");
+        appendLineTo($("clean-terminal"), "[error] Cache Dir is empty.");
         return;
       }
       if (!confirm(`Delete workspace.img inside ${dir}?`)) return;
       try {
         await goApp().WipeWorkspaceCache(dir);
-        appendLineTo($("terminal"), `[ui] Removed workspace.img from ${dir}`);
+        appendLineTo($("clean-terminal"), `[ui] Removed workspace.img from ${dir}`);
+        refreshCleanupUsage();
+        refreshChrootCache();
       } catch (err) {
-        appendLineTo($("terminal"), `[error] ${err}`);
+        appendLineTo($("clean-terminal"), `[error] ${err}`);
       }
     });
     $("btn-stop").addEventListener("click", () => goApp().StopBuild());
     $("btn-clear").addEventListener("click", () => { $("terminal").textContent = ""; });
-    $("btn-copy").addEventListener("click", async () => {
-      try {
-        if (rt() && rt().ClipboardSetText) {
-          await rt().ClipboardSetText($("terminal").innerText);
-        } else {
-          await navigator.clipboard.writeText($("terminal").innerText);
-        }
-        appendLineTo($("terminal"), "[ui] Console output copied to clipboard.");
-      } catch (err) {
-        appendLineTo($("terminal"), `[error] Copy failed: ${err}`);
-      }
-    });
+    $("btn-copy").addEventListener("click", () => copyText($("terminal").innerText, $("terminal"), "Console output"));
 
     $("bootImageSelect").addEventListener("change", syncBootSnapshotControl);
     $("btn-boot-refresh").addEventListener("click", refreshOutputImages);
@@ -743,17 +1129,24 @@
     }
     bindEvents();
     try {
-      const [cfg, pf, status] = await Promise.all([
+      const [cfg, pf, status, imgOpts] = await Promise.all([
         goApp().DefaultConfig(),
         goApp().Preflight(),
         goApp().GetStatus(),
+        goApp().GetImagerOptions ? goApp().GetImagerOptions() : Promise.resolve(null),
       ]);
+      if (imgOpts) {
+        populateSelectOptions("bootloader", imgOpts.bootloaders, "Default (from matrixos.conf)");
+        populateSelectOptions("bootFilesystemType", imgOpts.bootFilesystems, "Default (from matrixos.conf)");
+      }
       await refreshFlavors(cfg.localRepoPath, cfg.flavors);
       applyForm(cfg);
       renderPreflight(pf);
       setBuildRunning(status.running, status.action);
       refreshOutputImages();
       refreshUSBDevices();
+      refreshCleanupUsage();
+      refreshChrootCache();
     } catch (err) {
       appendLineTo($("terminal"), `[error] Initialization failed: ${err}`);
     }

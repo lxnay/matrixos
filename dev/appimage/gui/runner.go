@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"matrixos/vector/lib/filesystems"
 )
 
@@ -73,9 +75,14 @@ type QemuOptions struct {
 	OutputShare   string
 	LocalRepoDir  string
 	PrivateDir    string
+	BinpkgsDir    string
+	DistfilesDir  string
+	DownloadsDir  string
 	MemoryGiB     int
 	CPUs          int
 	UseKVM        bool
+	Interactive   bool
+	ShellSocket   string
 }
 
 // ResolveAssets locates Stage 0 images and QEMU from env, APPDIR, or exe path.
@@ -210,9 +217,183 @@ func escapeQemuOpt(s string) string {
 	return strings.ReplaceAll(s, ",", ",,")
 }
 
+// supportsUserXattr reports whether dir supports writing user.* xattrs
+// (required for QEMU 9p security_model=mapped-xattr; false on tmpfs, etc.).
+func supportsUserXattr(dir string) bool {
+	f, err := os.CreateTemp(dir, ".matrixos-xattr-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(name)
+	}()
+	return unix.Fsetxattr(int(f.Fd()), "user.matrixos_probe", []byte("1"), 0) == nil
+}
+
+func isSensitiveRepoRel(rel string) (string, bool) {
+	top := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+	if top == ".git" || top == "private" {
+		return top, true
+	}
+	return "", false
+}
+
+// validateInRepoPath ensures raw stays strictly inside absRepo (rejecting /,
+// control chars, .., .git, symlink escapes, and private when blockSensitive is true).
+func validateInRepoPath(key, raw, absRepo string, blockSensitive bool) (string, error) {
+	if hasControlChars(raw) {
+		return "", fmt.Errorf("%s contains forbidden control character", key)
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s path %q: %w", key, raw, err)
+	}
+	abs = filepath.Clean(abs)
+	if abs == "/" || abs == absRepo {
+		return "", fmt.Errorf("unsafe %s path %q", key, raw)
+	}
+	rel, err := filepath.Rel(absRepo, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s path %q escapes local repo %q", key, raw, absRepo)
+	}
+	if top, bad := isSensitiveRepoRel(rel); bad && (blockSensitive || top == ".git") {
+		return "", fmt.Errorf("%s path %q must not target %s inside local repo", key, raw, top)
+	}
+	realRepo, err := filepath.EvalSymlinks(absRepo)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("cannot resolve local repo %q: %w", absRepo, err)
+		}
+		return abs, nil
+	}
+	probe := abs
+	for {
+		realPath, err := filepath.EvalSymlinks(probe)
+		if err == nil {
+			realRel, rerr := filepath.Rel(realRepo, realPath)
+			if rerr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) || (realRel == "." && probe != absRepo) {
+				return "", fmt.Errorf("%s path %q resolves outside or to local repo %q", key, raw, absRepo)
+			}
+			if top, bad := isSensitiveRepoRel(realRel); bad && (blockSensitive || top == ".git") {
+				return "", fmt.Errorf("%s path %q resolves to %s inside local repo", key, raw, top)
+			}
+			break
+		}
+		if fi, lerr := os.Lstat(probe); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s path %q traverses dangling symlink %q", key, raw, probe)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("cannot resolve %s path %q: %w", key, raw, err)
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	return abs, nil
+}
+
+// validateCachePath ensures a resolved cache path from conf/matrixos.conf stays
+// strictly inside absRepo (rejecting /, control chars, .., .git/private, and symlink escapes).
+func validateCachePath(key, raw, absRepo string) (string, error) {
+	return validateInRepoPath(key, raw, absRepo, true)
+}
+
+// resolveHostSeederCaches resolves host binpkgs, distfiles, and downloads
+// directories from the local repo's conf/matrixos.conf (confined strictly to
+// LocalRepoPath), or under CacheDir for standalone AppImage runs.
+// Host binpkgs is only shared when PrivateKeysDir is set so throwaway-key runs
+// never mix into a real-key binpkgs cache; distfiles and downloads remain shared.
+func resolveHostSeederCaches(cfg BuilderConfig) (binpkgs, distfiles, downloads string, err error) {
+	shareBinpkgs := strings.TrimSpace(cfg.PrivateKeysDir) != ""
+	if repo := strings.TrimSpace(cfg.LocalRepoPath); repo != "" {
+		absRepo, err := filepath.Abs(repo)
+		if err != nil {
+			return "", "", "", fmt.Errorf("invalid localRepoPath %q: %w", repo, err)
+		}
+		absRepo = filepath.Clean(absRepo)
+		type cacheSpec struct {
+			key  string
+			name string
+			dst  *string
+		}
+		var specs []cacheSpec
+		if shareBinpkgs {
+			specs = append(specs, cacheSpec{"Seeder.BinpkgsDir", "binpkgs", &binpkgs})
+		}
+		specs = append(specs,
+			cacheSpec{"Seeder.DistfilesDir", "distfiles", &distfiles},
+			cacheSpec{"Seeder.DownloadsDir", "downloads", &downloads},
+		)
+		// Require .matrixos directly inside absRepo so FindMarkerDir cannot walk up
+		// to an unrelated parent checkout's conf/matrixos.conf.
+		if filesystems.FileExists(filepath.Join(absRepo, ".matrixos")) {
+			if ini, _ := loadMatrixConfigFromDir(absRepo); ini != nil {
+				for _, spec := range specs {
+					v, gerr := ini.GetItem(spec.key)
+					if gerr != nil || v == "" {
+						continue
+					}
+					clean, verr := validateCachePath(spec.key, v, absRepo)
+					if verr != nil {
+						return "", "", "", verr
+					}
+					*spec.dst = clean
+				}
+			}
+		}
+		for _, spec := range specs {
+			if *spec.dst == "" {
+				clean, verr := validateCachePath(spec.key, filepath.Join(absRepo, "out", "seeder", spec.name), absRepo)
+				if verr != nil {
+					return "", "", "", verr
+				}
+				*spec.dst = clean
+			}
+		}
+		return binpkgs, distfiles, downloads, nil
+	}
+	absCache, err := filepath.Abs(cfg.CacheDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("invalid cacheDir %q: %w", cfg.CacheDir, err)
+	}
+	base := filepath.Join(filepath.Clean(absCache), "seeder")
+	if shareBinpkgs {
+		binpkgs = filepath.Join(base, "binpkgs")
+	}
+	return binpkgs, filepath.Join(base, "distfiles"), filepath.Join(base, "downloads"), nil
+}
+
+// appendStage0CacheOverrides pins Seeder cache dirs inside Stage 0's ephemeral
+// 99-appimage.conf so vector always hits the 9p shares regardless of custom
+// ArtifactsRoot or Seeder.*Dir values in conf/matrixos.conf.
+func appendStage0CacheOverrides(dropIn, binpkgs, distfiles, downloads string) string {
+	var lines []string
+	if binpkgs != "" {
+		lines = append(lines, "BinpkgsDir=/workspace/matrixos/out/seeder/binpkgs")
+	}
+	if distfiles != "" {
+		lines = append(lines, "DistfilesDir=/workspace/matrixos/out/seeder/distfiles")
+	}
+	if downloads != "" {
+		lines = append(lines, "DownloadsDir=/workspace/matrixos/out/seeder/downloads")
+	}
+	if len(lines) == 0 {
+		return dropIn
+	}
+	return dropIn + "\n[Seeder]\n" + strings.Join(lines, "\n") + "\n"
+}
+
 // append9pShare appends a QEMU virtio-9p-pci share with comma-escaped path.
-func append9pShare(args []string, id, tag, path string, readOnly bool) []string {
-	fsdev := fmt.Sprintf("local,id=%s,path=%s,security_model=none", id, escapeQemuOpt(path))
+func append9pShare(args []string, id, tag, path string, readOnly, mappedXattr bool) []string {
+	secModel := "security_model=none"
+	if !readOnly && mappedXattr {
+		secModel = "security_model=mapped-xattr,fmode=0644,dmode=0755"
+	}
+	fsdev := fmt.Sprintf("local,id=%s,path=%s,%s", id, escapeQemuOpt(path), secModel)
 	if readOnly {
 		fsdev += ",readonly=on"
 	}
@@ -257,7 +438,6 @@ func BuildQemuArgs(opts QemuOptions) ([]string, error) {
 		"-m", fmt.Sprintf("%dG", opts.MemoryGiB),
 		"-smp", strconv.Itoa(opts.CPUs),
 		"-display", "none",
-		"-serial", "stdio",
 		"-monitor", "none",
 		"-no-reboot",
 		"-kernel", opts.Assets.Kernel,
@@ -269,8 +449,21 @@ func BuildQemuArgs(opts QemuOptions) ([]string, error) {
 		"-device", "virtio-net-pci,netdev=net0",
 		"-device", "virtio-rng-pci",
 	}
-	args = append9pShare(args, "fs_cfg", "hostcfg", opts.ConfigShare, true)
-	args = append9pShare(args, "fs_out", "hostout", opts.OutputShare, false)
+	args = append9pShare(args, "fs_cfg", "hostcfg", opts.ConfigShare, true, false)
+	args = append9pShare(args, "fs_out", "hostout", opts.OutputShare, false, false)
+
+	if opts.Interactive {
+		args = append(args, "-chardev", "stdio,id=char0,signal=off", "-serial", "chardev:char0")
+	} else {
+		args = append(args, "-serial", "stdio")
+	}
+	if opts.ShellSocket != "" {
+		args = append(args,
+			"-chardev", fmt.Sprintf("socket,id=shell0,path=%s,server=on,wait=off", escapeQemuOpt(opts.ShellSocket)),
+			"-device", "virtio-serial-pci",
+			"-device", "virtconsole,chardev=shell0,name=shell0",
+		)
+	}
 
 	if opts.UseKVM {
 		args = append([]string{"-accel", "kvm", "-cpu", "host"}, args...)
@@ -279,10 +472,28 @@ func BuildQemuArgs(opts QemuOptions) ([]string, error) {
 	}
 
 	if opts.LocalRepoDir != "" {
-		args = append9pShare(args, "fs_repo", "hostrepo", opts.LocalRepoDir, true)
+		args = append9pShare(args, "fs_repo", "hostrepo", opts.LocalRepoDir, true, false)
 	}
 	if opts.PrivateDir != "" {
-		args = append9pShare(args, "fs_priv", "hostpriv", opts.PrivateDir, true)
+		args = append9pShare(args, "fs_priv", "hostpriv", opts.PrivateDir, true, false)
+	}
+	for _, cache := range []struct {
+		id  string
+		tag string
+		dir string
+	}{
+		{"fs_binpkgs", "hostbinpkgs", opts.BinpkgsDir},
+		{"fs_distfiles", "hostdistfiles", opts.DistfilesDir},
+		{"fs_downloads", "hostdownloads", opts.DownloadsDir},
+	} {
+		if cache.dir == "" {
+			continue
+		}
+		abs := cache.dir
+		if a, err := filepath.Abs(cache.dir); err == nil {
+			abs = a
+		}
+		args = append9pShare(args, cache.id, cache.tag, abs, false, supportsUserXattr(abs))
 	}
 	return args, nil
 }
@@ -382,24 +593,52 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 	if trimmed == "" {
 		return errors.New("cacheDir cannot be empty")
 	}
+	cleanDir, exists, err := validateSafeHostDir(trimmed)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.running {
-		return errors.New("cannot wipe workspace cache while a build is running")
+		return errors.New("cannot wipe workspace cache while a Stage 0 operation is running")
 	}
-	ws := filepath.Join(trimmed, "workspace.img")
-	if err := os.Remove(ws); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if !exists {
+		return nil
+	}
+	wsLock, err := acquireWorkspaceLock(cleanDir)
+	if err != nil {
 		return err
+	}
+	defer func() { _ = wsLock.Close() }()
+	ws := filepath.Join(cleanDir, "workspace.img")
+	info, err := os.Lstat(ws)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to remove non-regular workspace path: %s", ws)
+	}
+	if err := os.Remove(ws); err != nil {
+		return err
+	}
+	chrootsCache := filepath.Join(cleanDir, "chroots.json")
+	if cinfo, cerr := os.Lstat(chrootsCache); cerr == nil && cinfo.Mode().IsRegular() {
+		_ = os.Remove(chrootsCache)
 	}
 	return nil
 }
 
 type preparedRun struct {
-	logPath  string
-	logF     *os.File
-	cfgShare string
-	qemuArgs []string
-	useKVM   bool
+	logPath   string
+	logF      *os.File
+	cfgShare  string
+	wsLock    *os.File
+	shellSock string
+	qemuArgs  []string
+	useKVM    bool
 }
 
 func (p *preparedRun) close() {
@@ -408,6 +647,14 @@ func (p *preparedRun) close() {
 	}
 	if p.cfgShare != "" {
 		_ = os.RemoveAll(p.cfgShare)
+	}
+	if p.shellSock != "" {
+		if info, err := os.Lstat(p.shellSock); err == nil && info.Mode()&os.ModeSocket != 0 {
+			_ = os.Remove(p.shellSock)
+		}
+	}
+	if p.wsLock != nil {
+		_ = p.wsLock.Close()
 	}
 }
 
@@ -422,24 +669,34 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create output dir: %w", err)
 	}
-	logsDir := filepath.Join(cfg.CacheDir, "logs")
-	if err := os.MkdirAll(logsDir, 0o755); err != nil {
-		return nil, fmt.Errorf("failed to create logs dir: %w", err)
+	wsLock, err := acquireWorkspaceLock(cfg.CacheDir)
+	if err != nil {
+		return nil, err
 	}
-	wsDisk := filepath.Join(cfg.CacheDir, "workspace.img")
-	if err := EnsureWorkspaceDisk(wsDisk, cfg.DiskSizeGiB); err != nil {
-		return nil, fmt.Errorf("failed to prepare workspace disk: %w", err)
+	p := &preparedRun{
+		useKVM: cfg.UseKVM && pf.KVMAvailable,
+		wsLock: wsLock,
 	}
 
-	p := &preparedRun{
-		useKVM:  cfg.UseKVM && pf.KVMAvailable,
-		logPath: filepath.Join(logsDir, fmt.Sprintf("%s-%s.log", action, start.Format("20060102-150405"))),
+	wsDisk := filepath.Join(cfg.CacheDir, "workspace.img")
+	if err := EnsureWorkspaceDisk(wsDisk, cfg.DiskSizeGiB); err != nil {
+		p.close()
+		return nil, fmt.Errorf("failed to prepare workspace disk: %w", err)
 	}
-	logF, err := os.OpenFile(p.logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create log file: %w", err)
+	if action != "enter" {
+		logsDir := filepath.Join(cfg.CacheDir, "logs")
+		if err := os.MkdirAll(logsDir, 0o755); err != nil {
+			p.close()
+			return nil, fmt.Errorf("failed to create logs dir: %w", err)
+		}
+		p.logPath = filepath.Join(logsDir, fmt.Sprintf("%s-%s.log", action, start.Format("20060102-150405")))
+		logF, err := os.OpenFile(p.logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			p.close()
+			return nil, fmt.Errorf("failed to create log file: %w", err)
+		}
+		p.logF = logF
 	}
-	p.logF = logF
 
 	cfgShare, err := os.MkdirTemp("", "matrixos-stage0-cfg-*")
 	if err != nil {
@@ -457,16 +714,74 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		p.close()
 		return nil, fmt.Errorf("failed to write run.env: %w", err)
 	}
-	if action == "build" || action == "check" {
+	var binpkgsDir, distfilesDir, downloadsDir string
+	if action == "build" || action == "check" || action == "enter" {
+		b, dist, dl, err := resolveHostSeederCaches(cfg)
+		if err != nil {
+			p.close()
+			return nil, err
+		}
+		if action == "build" {
+			for _, d := range []string{b, dist, dl} {
+				if d == "" {
+					continue
+				}
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					p.close()
+					return nil, fmt.Errorf("failed to create host cache dir %s: %w", d, err)
+				}
+			}
+			binpkgsDir, distfilesDir, downloadsDir = b, dist, dl
+		} else {
+			for _, pair := range []struct {
+				src string
+				dst *string
+			}{
+				{b, &binpkgsDir},
+				{dist, &distfilesDir},
+				{dl, &downloadsDir},
+			} {
+				if pair.src == "" {
+					continue
+				}
+				if st, err := os.Stat(pair.src); err == nil && st.IsDir() {
+					*pair.dst = pair.src
+				}
+			}
+		}
+
 		dropIn, err := RenderDropInConf(cfg)
 		if err != nil {
 			p.close()
 			return nil, err
 		}
+		dropIn = appendStage0CacheOverrides(dropIn, binpkgsDir, distfilesDir, downloadsDir)
 		if err := os.WriteFile(filepath.Join(cfgShare, "99-appimage.conf"), []byte(dropIn), 0o600); err != nil {
 			p.close()
 			return nil, fmt.Errorf("failed to write 99-appimage.conf: %w", err)
 		}
+	}
+
+	var localRepoDir, privateDir, shellSock string
+	if action == "build" || action == "check" || action == "enter" {
+		localRepoDir = cfg.LocalRepoPath
+		privateDir = strings.TrimSpace(cfg.PrivateKeysDir)
+	}
+	if action == "build" {
+		runDir, err := stage0RunDir(cfg.CacheDir)
+		if err != nil {
+			p.close()
+			return nil, err
+		}
+		shellSock = filepath.Join(runDir, "stage0-shell.sock")
+		if info, err := os.Lstat(shellSock); err == nil {
+			if info.Mode()&os.ModeSocket == 0 {
+				p.close()
+				return nil, fmt.Errorf("refusing non-socket path at %s", shellSock)
+			}
+			_ = os.Remove(shellSock)
+		}
+		p.shellSock = shellSock
 	}
 
 	qemuArgs, err := BuildQemuArgs(QemuOptions{
@@ -474,11 +789,16 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		WorkspaceDisk: wsDisk,
 		ConfigShare:   cfgShare,
 		OutputShare:   cfg.OutputDir,
-		LocalRepoDir:  cfg.LocalRepoPath,
-		PrivateDir:    cfg.PrivateKeysDir,
+		LocalRepoDir:  localRepoDir,
+		PrivateDir:    privateDir,
+		BinpkgsDir:    binpkgsDir,
+		DistfilesDir:  distfilesDir,
+		DownloadsDir:  downloadsDir,
 		MemoryGiB:     cfg.VMMemoryGiB,
 		CPUs:          cfg.VMCPUs,
 		UseKVM:        p.useKVM,
+		Interactive:   action == "enter",
+		ShellSocket:   shellSock,
 	})
 	if err != nil {
 		p.close()
@@ -488,7 +808,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	return p, nil
 }
 
-func execStage0Qemu(ctx context.Context, qemuBin string, args []string, writeLine func(string)) (gotSentinel bool, code int, waitErr error) {
+func execStage0Qemu(ctx context.Context, qemuBin string, args []string, writeLine func(string), onChroots func([]ChrootEntry)) (gotSentinel bool, code int, waitErr error) {
 	cmd := exec.CommandContext(ctx, qemuBin, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
@@ -517,6 +837,10 @@ func execStage0Qemu(ctx context.Context, qemuBin string, args []string, writeLin
 					sentinelMu.Lock()
 					gotSentinel, code = true, parsed
 					sentinelMu.Unlock()
+				} else if entries, ok := parseChrootsSentinel(trimmed); ok {
+					if onChroots != nil {
+						onChroots(entries)
+					}
 				} else {
 					writeLine(trimmed)
 				}
@@ -580,7 +904,9 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 	writeLine(fmt.Sprintf("[host] Starting Stage 0 MicroVM (action=%s, kvm=%t, mem=%dG, cpus=%d)", action, prep.useKVM, cfg.VMMemoryGiB, cfg.VMCPUs))
 	writeLine(fmt.Sprintf("[host] Log file: %s", prep.logPath))
 
-	gotSentinel, code, waitErr := execStage0Qemu(runCtx, r.assets.QemuBin, prep.qemuArgs, writeLine)
+	gotSentinel, code, waitErr := execStage0Qemu(runCtx, r.assets.QemuBin, prep.qemuArgs, writeLine, func(entries []ChrootEntry) {
+		_ = SaveChrootsCache(cfg.CacheDir, entries)
+	})
 	finalizeRunResult(&result, start, cfg.OutputDir, runCtx.Err() != nil, gotSentinel, code, waitErr)
 	return result
 }
@@ -593,4 +919,83 @@ func (r *Stage0Runner) Run(ctx context.Context, action string, cfg BuilderConfig
 	}
 	defer r.finish(cancel)
 	return r.runWithCtx(runCtx, action, cfg, onLine)
+}
+
+func (r *Stage0Runner) runCleanWithCtx(runCtx context.Context, cfg BuilderConfig, targets []string, onLine func(string)) (res CleanResult) {
+	start := time.Now()
+	defer func() {
+		res.Duration = time.Since(start).Round(time.Second).String()
+	}()
+	s0Targets, hostTargets, err := SplitCleanTargets(targets)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	res.Targets = append(append([]string(nil), s0Targets...), hostTargets...)
+
+	if len(s0Targets) > 0 {
+		s0Cfg := cfg
+		s0Cfg.CleanTargets = append([]string(nil), s0Targets...)
+		if verr := s0Cfg.Validate("clean"); verr != nil {
+			res.Error = verr.Error()
+			return res
+		}
+		cleanCache, exists, verr := validateSafeHostDir(cfg.CacheDir)
+		if verr != nil {
+			res.Error = verr.Error()
+			return res
+		}
+		bootVM := false
+		if exists {
+			wsPath := filepath.Join(cleanCache, "workspace.img")
+			info, serr := os.Lstat(wsPath)
+			if serr == nil {
+				if !info.Mode().IsRegular() {
+					res.Error = fmt.Sprintf("refusing non-regular workspace path: %s", wsPath)
+					return res
+				}
+				bootVM = true
+			} else if !errors.Is(serr, os.ErrNotExist) {
+				res.Error = fmt.Sprintf("cannot stat workspace disk: %v", serr)
+				return res
+			}
+		}
+		if !bootVM {
+			emitCleanLine(onLine, "[host] No workspace.img found; Stage 0 workspace is already clean.")
+		} else {
+			runRes := r.runWithCtx(runCtx, "clean", s0Cfg, onLine)
+			res.LogFile = runRes.LogFile
+			if !runRes.Success {
+				res.Error = runRes.Error
+				return res
+			}
+		}
+	}
+
+	if len(hostTargets) > 0 {
+		if runCtx.Err() != nil {
+			res.Error = "operation cancelled"
+			return res
+		}
+		removed, freed, cerr := CleanHostTargets(cfg.CacheDir, cfg.OutputDir, hostTargets, res.LogFile, onLine)
+		res.RemovedFiles = removed
+		res.FreedBytes = freed
+		if cerr != nil {
+			res.Error = cerr.Error()
+			return res
+		}
+	}
+
+	res.Success = true
+	return res
+}
+
+// RunClean executes selective Stage 0 and/or host cleanup synchronously.
+func (r *Stage0Runner) RunClean(ctx context.Context, cfg BuilderConfig, targets []string, onLine func(string)) CleanResult {
+	runCtx, cancel, ok := r.tryStart(ctx, "clean")
+	if !ok {
+		return CleanResult{Targets: append([]string(nil), targets...), Error: "a Stage 0 operation is already running"}
+	}
+	defer r.finish(cancel)
+	return r.runCleanWithCtx(runCtx, cfg, targets, onLine)
 }

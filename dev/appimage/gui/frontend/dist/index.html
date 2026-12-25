@@ -37,12 +37,7 @@
         </label>
         <div class="field">
           <span>Flavors</span>
-          <div class="chips" id="flavors">
-            <label class="chip"><input type="checkbox" value="00-bedrock" checked> 00-bedrock</label>
-            <label class="chip"><input type="checkbox" value="10-server" checked> 10-server</label>
-            <label class="chip"><input type="checkbox" value="20-gnome" checked> 20-gnome</label>
-            <label class="chip"><input type="checkbox" value="21-cosmic" checked> 21-cosmic</label>
-          </div>
+          <div class="chips" id="flavors"></div>
         </div>
         <div class="checks-grid">
           <label><input type="checkbox" id="resume"> Resume seeders</label>
@@ -57,7 +52,7 @@
         <h2>Repository &amp; Keys</h2>
         <label class="field">
           <span>Git Repo URL</span>
-          <input type="text" id="gitRepo" placeholder="https://github.com/lxnay/matrixos.git">
+          <input type="text" id="gitRepo" placeholder="Git repository URL">
         </label>
         <label class="field">
           <span>Git Branch (optional)</span>
@@ -86,25 +81,23 @@
           <label class="field">
             <span>Bootloader</span>
             <select id="bootloader">
-              <option value="systemd-boot">systemd-boot</option>
-              <option value="grub">grub</option>
+              <option value="">Default (from matrixos.conf)</option>
             </select>
           </label>
           <label class="field">
             <span>Boot FS</span>
             <select id="bootFilesystemType">
-              <option value="vfat">vfat</option>
-              <option value="btrfs">btrfs</option>
+              <option value="">Default (from matrixos.conf)</option>
             </select>
           </label>
         </div>
         <div class="two-col">
           <label class="field">
             <span>Image Size</span>
-            <input type="text" id="imageSize" value="32G">
+            <input type="text" id="imageSize" placeholder="from matrixos.conf">
           </label>
           <div class="checks-stack">
-            <label><input type="checkbox" id="createQcow2" checked> Create QCOW2</label>
+            <label><input type="checkbox" id="createQcow2"> Create QCOW2</label>
             <label><input type="checkbox" id="imageTests"> VM Smoke Tests</label>
           </div>
         </div>
@@ -144,12 +137,9 @@
           <div class="input-row">
             <input type="text" id="outputDir">
             <button type="button" class="btn btn-small" data-browse="outputDir">Browse</button>
+            <button type="button" id="btn-open-output-sidebar" class="btn btn-small">Open</button>
           </div>
         </label>
-        <div class="maintenance-row">
-          <button type="button" id="btn-clean-chroots" class="btn btn-small">Clean Chroots</button>
-          <button type="button" id="btn-wipe-cache" class="btn btn-small btn-danger-outline">Wipe Cache Disk</button>
-        </div>
       </div>
     </section>
 
@@ -158,6 +148,7 @@
         <button type="button" role="tab" aria-selected="true" class="tab active" data-tab="build">Build</button>
         <button type="button" role="tab" aria-selected="false" class="tab" data-tab="boot">Boot &amp; Test</button>
         <button type="button" role="tab" aria-selected="false" class="tab" data-tab="flash">Flash USB</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" data-tab="cleanup">Cleanup</button>
       </nav>
 
       <!-- TAB 1: BUILD -->
@@ -166,7 +157,15 @@
           <button id="btn-build" class="btn btn-primary">Start Build</button>
           <button id="btn-check" class="btn btn-secondary">Check Environment</button>
           <button id="btn-stop" class="btn btn-danger" disabled>Stop</button>
+          <button type="button" id="btn-open-output-build" class="btn btn-secondary">Open Output Folder</button>
           <span id="run-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="shell-bar">
+          <span class="shell-label">Chroot Shell</span>
+          <select id="chrootSelect"><option value="">No chroots discovered</option></select>
+          <button type="button" id="btn-chroot-refresh" class="btn btn-small">Refresh</button>
+          <button type="button" id="btn-open-shell" class="btn btn-secondary" disabled>Open Shell</button>
         </div>
 
         <div id="warnings-box" class="warnings" hidden></div>
@@ -197,6 +196,11 @@
         <div class="card">
           <h2>Boot Image or USB/EFI Drive</h2>
           <p class="hint">Boots via bundled OVMF UEFI firmware. With RAM snapshot checked (default), writes stay in memory and the original image or drive hash is never modified. Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack transparently to a temporary sparse file cleaned up on exit.</p>
+          <div class="output-dir-bar">
+            <span>Output folder:</span>
+            <code id="boot-output-dir"></code>
+            <button type="button" id="btn-boot-open-output" class="btn btn-small">Open Folder</button>
+          </div>
           <label class="field">
             <span>Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</span>
             <div class="input-row">
@@ -264,7 +268,12 @@
       <div id="tab-flash" class="tab-pane">
         <div class="card">
           <h2>Flash Image to Removable USB Stick</h2>
-          <p class="hint">Only removable USB whole disks that are not backing <code>/</code>, <code>/boot</code>, <code>/home</code>, or <code>/efi</code> are listed. Mounted drives/partitions on the target stick are unmounted before flashing. Decompression runs unprivileged; <code>pkexec</code> is requested only if needed to unmount or write the block device.</p>
+          <p class="hint">Only removable USB whole disks that are not backing <code>/</code>, <code>/boot</code>, <code>/home</code>, or <code>/efi</code> are listed. Mounted drives/partitions on the target stick are unmounted before flashing. <code>UDisks2</code> opens the block device exclusively before decompression starts (falling back to <code>pkexec dd</code> if <code>UDisks2</code> is unavailable).</p>
+          <div class="output-dir-bar">
+            <span>Output folder:</span>
+            <code id="flash-output-dir"></code>
+            <button type="button" id="btn-flash-open-output" class="btn btn-small">Open Folder</button>
+          </div>
           <label class="field">
             <span>Image File (<code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</span>
             <div class="input-row">
@@ -307,6 +316,82 @@
             <span id="flash-summary-meta" class="summary-meta"></span>
           </div>
           <div id="flash-summary-body" class="summary-body"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: CLEANUP -->
+      <div id="tab-cleanup" class="tab-pane">
+        <div class="card">
+          <div class="card-head-row">
+            <h2>Storage Overview</h2>
+            <button type="button" id="btn-clean-refresh" class="btn btn-small">Refresh</button>
+          </div>
+          <div class="usage-grid">
+            <div class="usage-item">
+              <span class="usage-label">Stage 0 Workspace Disk</span>
+              <strong id="usage-workspace">—</strong>
+              <span id="usage-workspace-sub" class="usage-sub">workspace.img</span>
+            </div>
+            <div class="usage-item">
+              <span class="usage-label">Exported Host Images</span>
+              <strong id="usage-images">—</strong>
+              <span id="usage-images-sub" class="usage-sub">Output Dir</span>
+            </div>
+            <div class="usage-item">
+              <span class="usage-label">Stage 0 Host Logs</span>
+              <strong id="usage-logs">—</strong>
+              <span id="usage-logs-sub" class="usage-sub">Cache Dir / logs</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h2>Selective Cleanup</h2>
+            <div class="terminal-tools">
+              <button type="button" id="btn-clean-select-ws" class="btn btn-small">Select Workspace</button>
+              <button type="button" id="btn-clean-clear-sel" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <p class="hint">Select exactly what to remove. Host Portage caches (<code>binpkgs</code>, <code>distfiles</code>, <code>downloads</code>) and unrelated files in Output Dir are always preserved.</p>
+          <div class="two-col cleanup-groups">
+            <div class="cleanup-group">
+              <span class="cleanup-group-title">Stage 0 Workspace (inside workspace.img)</span>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="chroots" data-scope="workspace"> Seed chroots (<code>out/seeder/chroots</code>)</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="releases" data-scope="workspace"> Release staging (<code>*.ostree_rootfs</code>)</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="ostree" data-scope="workspace"> OSTree repo &amp; GPG home</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="images" data-scope="workspace"> Stage 0 image staging (<code>out/images</code>)</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="logs" data-scope="workspace"> Stage 0 build logs (<code>logs/</code>)</label>
+            </div>
+            <div class="cleanup-group">
+              <span class="cleanup-group-title">Host Output &amp; Logs</span>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-images" data-scope="host"> Exported images in Output Dir (<code>.img*</code>, <code>.qcow2</code>, checksums/sigs)</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-logs" data-scope="host"> Stage 0 run logs (<code>Cache Dir/logs/*.log</code>)</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="run-bar">
+          <button type="button" id="btn-clean-start" class="btn btn-danger" disabled>Clean Selected</button>
+          <button type="button" id="btn-clean-stop" class="btn btn-secondary" disabled>Stop</button>
+          <button type="button" id="btn-wipe-cache" class="btn btn-danger-outline">Wipe Workspace Disk</button>
+          <span id="clean-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>Cleanup Log</span>
+            <button type="button" id="btn-clean-clear" class="btn btn-small">Clear</button>
+          </div>
+          <pre id="clean-terminal" class="terminal"></pre>
+        </div>
+
+        <div id="clean-summary" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="clean-summary-title">Cleanup Complete</h2>
+            <span id="clean-summary-meta" class="summary-meta"></span>
+          </div>
+          <div id="clean-summary-body" class="summary-body"></div>
         </div>
       </div>
     </section>
