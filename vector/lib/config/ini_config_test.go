@@ -1262,3 +1262,75 @@ func TestIniConfig_AddOverlay_Multiple(t *testing.T) {
 		t.Errorf("Expected 3 history entries, got %d: %v", len(all), all)
 	}
 }
+
+func TestFindMarkerDir(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "dev", "appimage", "gui")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, MarkerFileName), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := FindMarkerDir(nested)
+	if err != nil {
+		t.Fatalf("FindMarkerDir(%s) failed: %v", nested, err)
+	}
+	if got != root {
+		t.Fatalf("FindMarkerDir got %q, want %q", got, root)
+	}
+
+	// File path should walk up from its parent directory rather than fail ENOTDIR.
+	markerFile := filepath.Join(root, MarkerFileName)
+	if gotFile, err := FindMarkerDir(markerFile); err != nil || gotFile != root {
+		t.Fatalf("FindMarkerDir(file) got (%q, %v), want (%q, nil)", gotFile, err, root)
+	}
+
+	empty := t.TempDir()
+	if _, err := FindMarkerDir(empty); err == nil {
+		t.Fatalf("expected error when %s is absent", MarkerFileName)
+	}
+}
+
+func TestNewIniConfigFromDir(t *testing.T) {
+	root := t.TempDir()
+	confDir := filepath.Join(root, "conf")
+	nested := filepath.Join(root, "out", "appimage")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, MarkerFileName), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := "[matrixOS]\nRoot=./\nArtifactsRoot=out/\n\n[Imager]\nImagesDir=images/\n"
+	if err := os.WriteFile(filepath.Join(confDir, BaseConfigFileName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"", ".", "..", "/", "../evil.conf", "sub/a.conf"} {
+		if _, err := NewIniConfigFromDir(bad, nested); err == nil {
+			t.Fatalf("expected error for invalid configName %q", bad)
+		}
+	}
+
+	cfg, err := NewIniConfigFromDir(BaseConfigFileName, nested)
+	if err != nil {
+		t.Fatalf("NewIniConfigFromDir failed: %v", err)
+	}
+	if err := cfg.Load(); err != nil {
+		t.Fatalf("cfg.Load failed: %v", err)
+	}
+
+	wantArtifacts := filepath.Join(root, "out")
+	if got, err := cfg.GetItem("matrixOS.ArtifactsRoot"); err != nil || got != wantArtifacts {
+		t.Fatalf("ArtifactsRoot got (%q, %v), want %q", got, err, wantArtifacts)
+	}
+	wantImages := filepath.Join(root, "out", "images")
+	if got, err := cfg.GetItem("Imager.ImagesDir"); err != nil || got != wantImages {
+		t.Fatalf("ImagesDir got (%q, %v), want %q", got, err, wantImages)
+	}
+}

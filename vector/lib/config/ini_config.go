@@ -53,23 +53,34 @@ func smartRootify(path, defaultRoot string) (string, error) {
 	return filepath.Abs(rootPath)
 }
 
-func findMarkerDir() (string, error) {
-	cwd, err := os.Getwd()
+// FindMarkerDir walks upward from startDir (or CWD when empty) looking for MarkerFileName.
+func FindMarkerDir(startDir string) (string, error) {
+	var dir string
+	var err error
+	if startDir == "" {
+		dir, err = os.Getwd()
+	} else {
+		dir, err = filepath.Abs(startDir)
+	}
 	if err != nil {
 		return "", err
 	}
+	if st, statErr := os.Stat(dir); statErr == nil && !st.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	start := dir
 
 	goUp := func() bool {
-		parent := filepath.Dir(cwd)
-		if parent == cwd {
+		parent := filepath.Dir(dir)
+		if parent == dir {
 			return false
 		}
-		cwd = parent
+		dir = parent
 		return true
 	}
 
 	for {
-		dotMatrixosPath := filepath.Join(cwd, MarkerFileName)
+		dotMatrixosPath := filepath.Join(dir, MarkerFileName)
 		if _, err := os.Stat(dotMatrixosPath); err != nil {
 			if os.IsNotExist(err) {
 				if !goUp() {
@@ -81,10 +92,14 @@ func findMarkerDir() (string, error) {
 			return "", err
 		}
 
-		return cwd, nil
+		return dir, nil
 	}
 
-	return "", fmt.Errorf("marker path not found in any parent directories of %s", cwd)
+	return "", fmt.Errorf("marker path not found in any parent directories of %s", start)
+}
+
+func findMarkerDir() (string, error) {
+	return FindMarkerDir("")
 }
 
 // SystemSearchPathEnabled controls whether the fallback system-level
@@ -93,19 +108,23 @@ func findMarkerDir() (string, error) {
 // configuration.
 var SystemSearchPathEnabled = true
 
+func markerSearchPath(cfgName, markerDir string) searchPath {
+	return searchPath{
+		fileName:      cfgName,
+		dirPath:       filepath.Join(markerDir, "conf"),
+		confRoot:      markerDir,
+		artifactsRoot: markerDir,
+		defaultRoot:   markerDir,
+	}
+}
+
 func searchPaths(cfgName string) []searchPath {
 	// Navigate CWD up until we find a .matrixos file.
 	var sps []searchPath
 
 	markerDir, err := findMarkerDir()
 	if err == nil && markerDir != "" {
-		sps = append(sps, searchPath{
-			fileName:      cfgName,
-			dirPath:       filepath.Join(markerDir, "conf"),
-			confRoot:      markerDir,
-			artifactsRoot: markerDir,
-			defaultRoot:   markerDir,
-		})
+		sps = append(sps, markerSearchPath(cfgName, markerDir))
 	}
 
 	if SystemSearchPathEnabled {
@@ -151,6 +170,28 @@ func NewBaseConfig() (*IniConfig, error) {
 // NewClientConfig creates a new IniConfig instance for the client configuration.
 func NewClientConfig() (*IniConfig, error) {
 	return NewIniConfig(ClientConfigFileName)
+}
+
+// NewIniConfigFromDir locates configName relative to the matrixOS marker dir found from startDir.
+func NewIniConfigFromDir(configName, startDir string) (*IniConfig, error) {
+	if configName == "" || configName == "." || configName == ".." || strings.ContainsRune(configName, filepath.Separator) {
+		return nil, fmt.Errorf("invalid config file name %q", configName)
+	}
+	markerDir, err := FindMarkerDir(startDir)
+	if err != nil {
+		return nil, err
+	}
+	sp := markerSearchPath(configName, markerDir)
+	st, err := os.Stat(sp.ConfigPath())
+	if err != nil {
+		return nil, fmt.Errorf("config file not found at %s: %w", sp.ConfigPath(), err)
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("config path %s is a directory", sp.ConfigPath())
+	}
+	return &IniConfig{
+		sp: &sp,
+	}, nil
 }
 
 // NewIniConfig creates a new IniConfig instance.
