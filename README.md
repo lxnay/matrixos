@@ -308,7 +308,10 @@ docker compose -f dev/docker/compose.yml build
 
 #### Alternative: Desktop AppImage Builder (`dev/appimage/`)
 
-For a portable click-to-run desktop experience with **zero host edits** (no `/etc/subuid`/`/etc/subgid`, no `dockerd`, no `sudo`, no AppArmor or cgroup changes), see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md). It bundles a Wails v2 GUI (dark/light theme, config load/save, embedded console), an ephemeral Stage 0 Debian Trixie MicroVM, non-destructive RAM-snapshot **Boot & Test** (`.qcow2`, `.img`, `.img.xz`, `.img.gz`, `.img.bz2`), and removable-only **Flash USB**.
+For a portable click-to-run desktop experience with **zero host edits** (no `/etc/subuid`/`/etc/subgid`, no `dockerd`, no `sudo`, no AppArmor or cgroup changes), see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md). It bundles a Wails v2 GUI (dark/light theme, config load/save, embedded console, **Cleanup**, and interactive **Chroot Shell**), an ephemeral Stage 0 Debian Trixie MicroVM, non-destructive RAM-snapshot **Boot & Test** (`.qcow2`, `.img`, `.img.xz`, `.img.gz`, `.img.bz2`), and removable-only **Flash USB**.
+
+- **Pre-built AppImage**: https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage ([`.sha256`](https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256))
+- **Or build locally**:
 
 ```shell
 ./dev/appimage/build.sh

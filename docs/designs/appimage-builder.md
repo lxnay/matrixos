@@ -50,6 +50,8 @@ Host AppImage (Wails v2 GUI + embedded ANSI terminal + bundled QEMU)
   │           • 9p hostout  (rw): exported artifacts & check logs
   │           • 9p hostrepo (ro, optional): user's local matrixos git repo
   │           • 9p hostpriv (ro, optional): user's local private/ signing keys
+  │           • 9p hostdistfiles/hostdownloads (rw): shared host seeder caches
+  │           • 9p hostbinpkgs (rw, only when PrivateKeysDir is set)
   │           • PID 1: stage0-init.sh (cgroup v2, networking, exit sentinel)
   │
   ▼  Stage 1: ./dev/build.sh inside Stage 0 (no dockerd)
@@ -58,7 +60,7 @@ Host AppImage (Wails v2 GUI + embedded ANSI terminal + bundled QEMU)
   │
   ▼  Stage 2: Standard vector unshare/chroot pipeline
               • Seeders → Releaser → Imager (optional nested KVM smoke tests)
-              • Exports .img.xz, .qcow2, .sha256, .asc, .packages.txt to hostout
+              • Exports .img*, .qcow2, .sha256, .asc, .packages.txt to hostout
 ```
 
 ## Storage & 9p Sharing Layout
@@ -66,14 +68,61 @@ Host AppImage (Wails v2 GUI + embedded ANSI terminal + bundled QEMU)
 | Guest Mount | Backing | Mode | Purpose |
 | --- | --- | --- | --- |
 | `/` | `/dev/vdb` (`rootfs.squashfs`) + `tmpfs` overlay | ro lower / rw tmpfs | Ephemeral Debian Trixie build tools |
-| `/workspace` | `/dev/vda` (`workspace.img`, sparse btrfs) | rw | Persistent git clone, chroots, binpkgs, distfiles, OSTree repo, temp images |
+| `/workspace` | `/dev/vda` (`workspace.img`, sparse btrfs) | rw | Persistent git clone, chroots, OSTree repo, Go caches, temp images, and isolated unsigned binpkgs |
 | `/mnt/host-cfg` | 9p tag `hostcfg` | ro | Per-run `run.env` and `99-appimage.conf` drop-in |
 | `/mnt/host-out` | 9p tag `hostout` | rw | Exported final images, checksums, signatures, and check markers |
 | `/mnt/host-repo` | 9p tag `hostrepo` (optional) | ro | Local matrixOS git repository (cloned/fetched into `/workspace/matrixos`) |
 | `/mnt/host-priv` | 9p tag `hostpriv` (optional) | ro | Local `private/` signing keys (bind-mounted ro at `/workspace/matrixos/private`) |
+| `/workspace/matrixos/out/seeder/binpkgs` | 9p tag `hostbinpkgs` (optional, only when `PrivateKeysDir` is set) | rw | `<LocalRepoPath>/out/seeder/binpkgs` (or `Seeder.BinpkgsDir`) when `LocalRepoPath` is set, else `<CacheDir>/seeder/binpkgs`; omitted on unsigned/throwaway-key runs |
+| `/workspace/matrixos/out/seeder/distfiles` | 9p tag `hostdistfiles` (optional) | rw | `<LocalRepoPath>/out/seeder/distfiles` (or `Seeder.DistfilesDir`) when `LocalRepoPath` is set, else `<CacheDir>/seeder/distfiles` |
+| `/workspace/matrixos/out/seeder/downloads` | 9p tag `hostdownloads` (optional) | rw | `<LocalRepoPath>/out/seeder/downloads` (or `Seeder.DownloadsDir`) when `LocalRepoPath` is set, else `<CacheDir>/seeder/downloads` |
 
-All 9p shares use `security_model=none` so files created in `hostout` are
-owned directly by the host user running the AppImage.
+Read-only shares (`hostcfg`, `hostrepo`, `hostpriv`) and `hostout` use
+`security_model=none` so files created in `hostout` are owned directly by the
+host user running the AppImage. Writable seeder cache shares (`hostbinpkgs`,
+`hostdistfiles`, `hostdownloads`) use
+`security_model=mapped-xattr,fmode=0644,dmode=0755` when the host directory
+supports `user.*` xattrs, falling back to `security_model=none` otherwise (e.g.
+on `tmpfs`).
+
+## Reuse & Isolation Subtleties: AppImage vs Native / Docker Builds
+
+1. **Across AppImage (Stage 0) re-runs**:
+   - `<CacheDir>/workspace.img` (`out/appimage/cache/workspace.img`) persists
+     across runs. Finished seed chroots, release staging, the OSTree repo, and
+     Go build caches stay inside it until explicitly removed via the **Cleanup**
+     tab, `--action=clean`, `--action=clean-chroots`, or **Wipe Workspace Disk**.
+   - Re-running Stage 0 automatically finds and reuses matching completed
+     chroots already inside `workspace.img`.
+2. **Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)**:
+   - **Shared caches (when `LocalRepoPath` / `--local-repo` is set)**:
+     `DefaultConfig()` does *not* auto-populate `LocalRepoPath`. When
+     `LocalRepoPath` (or `--local-repo`) is explicitly set, Stage 0 mounts
+     that checkout's `out/seeder/{distfiles,downloads}` (or `Seeder.*Dir` from
+     its `conf/matrixos.conf`, confined to `LocalRepoPath`) directly via 9p,
+     and mounts its `out/seeder/binpkgs` whenever `PrivateKeysDir` is set
+     (local `private/` is auto-detected and mounted read-only by default). When
+     `LocalRepoPath` is empty, Stage 0 falls back to
+     `<CacheDir>/seeder/{distfiles,downloads}` (and
+     `<CacheDir>/seeder/binpkgs` when `PrivateKeysDir` is set). For
+     `--action=check`, only already-existing cache directories are attached.
+   - **Throwaway-key `binpkgs` isolation**: when `PrivateKeysDir` is empty (or
+     whitespace-only, e.g. `--private-keys=""`), `hostbinpkgs` is not attached
+     to QEMU at all, so throwaway-signed packages stay inside `workspace.img`
+     and can never mix into a real-key host `out/seeder/binpkgs` cache.
+   - **Host `out/seeder/chroots/` cannot be shared over 9p**: rootless
+     host/Docker chroots contain subuid-owned (`100000..165535`) directories
+     with restrictive modes (e.g. `0700` `polkit-1`, `nullmailer`, `dhcp`) that
+     an unprivileged host QEMU process cannot read or `chown` over 9p. Stage 0
+     therefore maintains its own multi-UID btrfs chroots and OSTree repo inside
+     `workspace.img`. Only the first build into an empty `workspace.img` unpacks
+     from shared host `binpkgs`; subsequent Stage 0 re-runs reuse those
+     finished chroots.
+   - **`vector dev enter` scope**: running `vector dev enter` directly on the
+     host targets host/Docker chroots (`out/seeder/chroots/`), not chroots
+     inside `workspace.img`. Use the GUI **Chroot Shell** bar,
+     `--headless --action=enter --chroot=<target>` (idle), or
+     `--attach --chroot=<target>` (active build) for Stage 0 chroots.
 
 ## Initramfs & PID 1 Lifecycle (`dev/appimage/stage0/`)
 
@@ -86,9 +135,10 @@ owned directly by the host user running the AppImage.
    `tmpfs`, and runs `exec switch_root /mnt/root /usr/local/sbin/stage0-init.sh`.
 3. `stage0-init.sh` runs as PID 1:
    - Installs an `EXIT` trap that prints `__MATRIXOS_STAGE0_EXIT=<code>__`,
-     syncs, unmounts `/workspace` and `/mnt/host-out`, and powers off cleanly
-     (`poweroff -f` with sysrq `o` fallback) so PID 1 never triggers a kernel
-     panic.
+     removes `conf/matrixos.conf.d/99-appimage.conf`, syncs, unmounts `private`
+     and `out/seeder/{binpkgs,distfiles,downloads}` before `/workspace` and
+     `/mnt/host-out`, and powers off cleanly (`poweroff -f` with sysrq `o`
+     fallback) so PID 1 never triggers a kernel panic.
    - Moves itself into `/sys/fs/cgroup/init.scope/cgroup.procs` before enabling
      `+cpu +cpuset +memory +pids` on `/sys/fs/cgroup/cgroup.subtree_control`.
    - Configures QEMU user-mode networking (`10.0.2.15/24`, gw `10.0.2.2`, DNS
@@ -96,17 +146,24 @@ owned directly by the host user running the AppImage.
    - Parses `/mnt/host-cfg/run.env` with a strict allowlisted `KEY=VALUE`
      parser (no `source` or `eval`).
    - Formats `/dev/vda` as btrfs on first boot, syncs `/workspace/matrixos`,
-     installs `99-appimage.conf`, optionally bind-mounts `/mnt/host-priv`
-     read-only, runs the requested action (`check`, `clean-chroots`, or
-     `build`), and copies image artifacts to `/mnt/host-out/`.
+     installs `99-appimage.conf`, mounts any attached host seeder cache 9p
+     shares, optionally bind-mounts `/mnt/host-priv` read-only, runs the
+     requested action (`check`, `clean`, `clean-chroots`, `list-chroots`,
+     `enter`, or `build`), and copies image artifacts from `Imager.ImagesDir`
+     (queried via `./vector/vector cfg get Imager.ImagesDir`, falling back to
+     `/workspace/matrixos/out/images`) to `/mnt/host-out/`. During `build`, it
+     also runs `_live_shell_loop` on `/dev/hvc0` (killing any active shell
+     child group on shutdown); during interactive `enter`, it suppresses the
+     `__MATRIXOS_STAGE0_EXIT=<code>__` sentinel so terminal output stays clean.
 
 ## Wails GUI & Config Contract (`dev/appimage/gui/`)
 
 - **Standalone Go module**: `dev/appimage/gui/go.mod` pins `go 1.27.0` and
   depends on `github.com/wailsapp/wails/v2` (built with
-  `-tags "desktop,production,webkit2_41"`), referencing the repo's
-  `matrixos/vector/lib/config` via `replace matrixos => ../../..` so root
-  `go.mod` stays completely untouched.
+  `-tags "desktop,production,webkit2_41"`), `github.com/godbus/dbus/v5`, and
+  `golang.org/x/sys`, referencing `matrixos/vector/lib/{config,filesystems,imager,seeder}`
+  via `replace matrixos => ../../..` so root `go.mod` stays completely
+  untouched.
 - **Zero-npm embedded frontend**: `frontend/dist/{index.html,style.css,app.js}`
   is embedded via `//go:embed all:frontend/dist` with no Node.js or bundler
   dependency. It provides:
@@ -120,34 +177,87 @@ owned directly by the host user running the AppImage.
   - System-aware Light & Dark theme via `color-scheme: light dark` and
     `@media (prefers-color-scheme: light)` so GTK/WebKit dark and light desktop
     settings render natively.
-  - Three-tab workflow in the main panel: **Build**, **Boot & Test**, and
-    **Flash USB**.
-  - Flavor checkboxes (`00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`),
-    pipeline stage, resume/force flags, repo/key pickers, bootloader/encryption
-    options, and Stage 0 VM RAM/CPU/disk controls.
+  - Four-tab workflow in the main panel: **Build**, **Boot & Test**,
+    **Flash USB**, and **Cleanup**.
+  - Flavor checkboxes discovered dynamically via `vector/lib/seeder` (falling
+    back to the loaded config's flavor list when no repo is found), bootloader
+    and boot filesystem choices loaded from `vector/lib/imager`
+    (`SupportedBootloaders` / `SupportedBootFilesystems`), pipeline stage,
+    resume/force flags, repo/key pickers (auto-detecting a non-empty local
+    `private/` dir), and Stage 0 VM RAM/CPU/disk controls.
   - Preflight status badges (KVM, QEMU, Stage 0 assets, host RAM/CPUs).
+  - Build-tab **Chroot Shell** bar (`#chrootSelect` with `Workspace Chroots` and
+    `Flavors (latest chroot)` groups, `Refresh`, and **Open Shell**) launching
+    the host terminal directly into `vector dev enter`.
   - Embedded ANSI terminal (SGR colors, `\r` line overwrite, auto-scroll,
-    copy/clear) and completion summary listing exported artifacts and sizes.
-- **Headless CLI mode**: `--headless --action=check|build|clean-chroots ...`
-  runs the exact same `Stage0Runner` without requiring X11/Wayland, enabling
-  automated CI and live smoke testing.
+    copy/clear), always-available **Open Output Folder** actions (sidebar, Build
+    tab, Boot & Test, and Flash USB with displayed folder path), and an
+    actionable completion summary (**Open Output Folder**, **Open Log**,
+    **Copy Output Path**, and per-artifact **Boot** / **Flash** quick actions).
+- **Headless & attach CLI modes**:
+  `--headless --action=check|build|clean|clean-chroots|list-chroots|enter ...`
+  (with `--clean-targets=<csv>` for `clean`, `--chroot=<target>` for `enter`,
+  and `--private-keys=""` to opt out of auto-detected local `private/`) plus
+  `--attach [--cache=<dir>] --chroot=<target>` run the exact same
+  `Stage0Runner` / live-socket backend without requiring X11/Wayland, enabling
+  automated CI, interactive terminal access, and live smoke testing.
+
+## Interactive Chroot Shell (`dev/appimage/gui/shell.go`)
+
+Provides direct interactive access to seeded chroots inside `workspace.img`
+using `./vector/vector dev enter` (preserving its enter/exit scripts, mounts,
+and environment) in both idle and active-build states:
+
+- **Idle interactive enter (`--headless --action=enter --chroot=<target>`)**:
+  acquires an exclusive non-blocking `flock` on
+  `<CacheDir>/run/workspace.lock`, boots QEMU with
+  `-chardev stdio,id=char0,signal=off -serial chardev:char0`, switches the host
+  TTY to raw mode with initial `TIOCGWINSZ` dimensions (`stty rows/cols`), and
+  runs `setsid --wait --ctty` executing `./vector/vector dev enter <target>`
+  with `TERM` (default `xterm-256color`) and `COLORTERM=truecolor`.
+- **Live attach during builds (`--attach [--cache=<dir>] --chroot=<target>`)**:
+  `build` attaches `virtio-serial-pci` + `virtconsole` (`name=shell0`) backed by
+  `<CacheDir>/run/stage0-shell.sock` inside a `0700` runtime directory. Each
+  attach sends a validated `ENTER <target> <term> <rows> <cols> <nonce>`
+  handshake with a random 16-byte hex nonce (32 hex chars). Inside Stage 0,
+  `_live_shell_loop` runs `setsid --wait --ctty` with
+  `./vector/vector dev enter --skiplock <target>`, emits
+  `__MATRIXOS_SHELL_EOF_<nonce>__` when the session exits, and terminates any
+  active shell process group on `SIGTERM`/`EXIT`. On the host,
+  `streamAttachOutput` uses longest-prefix buffering for zero-latency output
+  without leaking the session sentinel.
+- **Chroot discovery & terminal launcher**: `list-chroots`, `check`, `clean`,
+  and the end of `build` emit `__MATRIXOS_CHROOTS=<name>:<status>,...` (skipping
+  symlinks, `..`, invalid names, and `*.ostree_rootfs`), cached atomically
+  (`0600`) in `<CacheDir>/chroots.json`.
+  **Open Shell** launches the host terminal directly via argv (no shell
+  interpolation), checking `$TERMINAL` first and then `xdg-terminal-exec`,
+  `cosmic-term`, `kgx`, `gnome-terminal`, `konsole`, `alacritty`, `kitty`,
+  `wezterm`, `foot`, `xfce4-terminal`, `mate-terminal`, `terminator`, and
+  `xterm`.
 
 ## USB Image Flasher (`dev/appimage/gui/flash.go`)
 
 Flashes generated `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` images straight
 to removable USB sticks without leaving the AppImage:
 
-- **Strict removable-USB filtering**: enumerates `/sys/block` and `/proc/mounts`
-  in pure Go, keeping only whole disks where `size > 0`, `removable == 1`, the
-  resolved sysfs path contains `/usb`, and no partition on that disk backs `/`,
-  `/boot`, `/home`, or `/efi`. Rejects `.qcow2`, partitions, and non-USB disks.
+- **Strict removable-USB filtering**: enumerates `/sys/block` and
+  `/proc/self/mountinfo` (via `filesystems.ParseMountInfoFileStrict`), keeping
+  only whole disks where `size > 0`, `removable == 1`, the resolved sysfs path
+  contains `/usb`, no holder devices (LUKS/LVM/dm/RAID) exist, and neither the
+  disk nor any partition backs a protected mount root (`/`, `/boot`, `/efi`,
+  `/etc`, `/home`, `/nix`, `/opt`, `/ostree`, `/root`, `/srv`, `/sysroot`,
+  `/usr`, `/var`). Rejects `.qcow2`, partitions, and non-USB disks.
 - **Safe unmount & write**: requires explicit confirmation in the UI, attempts
-  `udisksctl unmount -b <part>` for any mounted partitions on the selected USB
-  disk, re-checks `/proc/mounts` (aborting if still mounted), and streams the
+  `udisksctl unmount -b <part>` for any mounted targets (retrying via
+  `umount -c` / `pkexec umount -c` if `udisksctl` fails or is absent),
+  re-checks `/proc/self/mountinfo` (aborting if still mounted), and streams the
   unprivileged `.img`, `xz -T0 -dc -- <imgPath>`, stdlib `compress/gzip`, or
-  stdlib `compress/bzip2` reader into either a direct block-device open (when
-  writable) or `pkexec <dd> of=<dev> bs=4M conv=fsync status=progress` (never
-  running decompression as root, never using `sh -c`).
+  stdlib `compress/bzip2` reader into a block device FD opened with `O_EXCL`
+  directly (or via `org.freedesktop.UDisks2.Block.OpenDevice` on
+  `os.ErrPermission`, falling back to `pkexec <dd> of=<dev> bs=4M conv=fsync
+  status=progress` only when `UDisks2` is unavailable; never running
+  decompression as root, never using `sh -c`).
 
 ## Non-Destructive Image Test-Boot (`dev/appimage/gui/testvm.go`)
 
@@ -167,16 +277,16 @@ verify images immediately without manually decompressing them:
   `OVMF_VARS.fd` are packaged under `usr/share/matrixos-builder/ovmf/`. Each
   boot copies `OVMF_VARS.fd` to a temp file cleaned up on exit.
 - **Non-destructive RAM `-snapshot` overlay**: defaults to QEMU `-snapshot`
-  backed by `filesystems.RamTmpDir(1 << 30)` (checking `/dev/shm` first and
-  falling back to a `/tmp/<subdir>` so upstream QEMU never rewrites literal
-  `TMPDIR=/tmp` to disk-backed `/var/tmp`). Guest writes are discarded on
-  shutdown and the original image's SHA-256 hash stays identical. Uncompressed
+  backed by `filesystems.QemuSnapshotTmpDir(1<<30, "")` (checking `/dev/shm`
+  first and falling back to a `/tmp/<subdir>` so upstream QEMU never rewrites
+  literal `TMPDIR=/tmp` to disk-backed `/var/tmp`). Guest writes are discarded
+  on shutdown and the original image's SHA-256 hash stays identical. Uncompressed
   `.qcow2`/`.img` images may opt into persistent writes (`PersistWrites`);
   compressed images lock snapshot mode on.
-- **Responsive serial console**: `streamSerialOutput` drains stdout
-  continuously, caps buffered partial lines at `64 KiB`, and flushes partial
-  prompt lines (such as `matrixos login: `) after 200 ms of idle time so
-  interactive prompts appear immediately.
+- **Responsive serial console**: `streamSerialOutput` drains merged
+  stdout/stderr continuously, caps buffered partial lines at `64 KiB`, and
+  flushes partial prompt lines (such as `matrixos login: `) after 200 ms of idle
+  time so interactive prompts appear immediately.
 - **USB & EFI physical drive booting**: enumerates non-OS whole disks that are
   USB-attached or contain an EFI System Partition (checked via udev
   `ID_PART_ENTRY_TYPE` GUID `c12a7328-f81f-11d2-ba4b-00a0c93ec93b` with
@@ -198,9 +308,31 @@ verify images immediately without manually decompressing them:
 - **Sensitive config permissions**: `SaveConfig` writes `0600` whenever
   `Imager.EncryptionKey` is non-empty (`0644` otherwise).
 - **Least-privilege host shares**: `hostcfg`, `hostrepo`, and `hostpriv` are
-  mounted read-only in both QEMU and the guest; only `hostout` is writable.
-- **Safe destructive cleanup**: `clean-chroots` validates the target path
-  before deleting inside `/workspace/matrixos/out/seeder/chroots/`.
+  mounted read-only in both QEMU and the guest. Host cache paths are confined
+  strictly inside `LocalRepoPath` (blocking `.git`, `private`, symlink escapes,
+  and dangling symlinks), and `hostbinpkgs` is omitted whenever
+  `PrivateKeysDir` is empty. `clean` and `clean-chroots` mount no host repo,
+  keys, or seeder caches.
+- **Safe destructive cleanup**: `clean` / `clean-chroots` validate targets
+  against strict allowlists, refuse symlinks/mountpoints/non-canonical paths
+  inside `/workspace`, protect `workspace.img` (via `os.SameFile`) and unrelated
+  files on the host, and synchronize `host-images` cleanup against active
+  **Boot & Test** and **Flash USB** sessions.
+- **Interactive shell isolation**: `<CacheDir>/run/` is enforced as a
+  non-symlink `0700` directory holding `workspace.lock` and
+  `stage0-shell.sock`. Go validates chroot targets (`isValidChrootTarget`),
+  sanitizes `TERM` (`<= 64` chars, defaulting to `xterm-256color`), clamps
+  terminal dimensions (`0–500` in `Validate("enter")`, clamping `<= 0` to
+  `24×80`), and generates a 16-byte `crypto/rand` hex nonce (32 chars). Inside
+  Stage 0, `stage0-init.sh` independently validates `target`, `TERM`
+  (`<= 64`), dimensions (`1–500`, rejecting leading zeros), and the live-attach
+  nonce (`^[a-f0-9]{16,64}$`). Host terminals are spawned directly via argv
+  without shell interpolation.
+- **Secret-leak prevention**: `dev/appimage/Dockerfile.dockerignore` is kept in
+  sync with all tracked `.gitignore` files (enforced by
+  `dev/appimage/build_test.bats`), `build.sh` validates `.dockerignore` before
+  uploading the build context, and `Dockerfile` + `test.sh --verify-appimage`
+  fail closed if forbidden paths appear in the embedded repo snapshot.
 
 ## Future Cross-Platform Reuse
 
@@ -217,14 +349,31 @@ packaging differ.
 
 ## Build, Packaging & Testing (`dev/appimage/`)
 
-- `dev/appimage/Dockerfile`: multi-stage Debian Trixie slim build exporting
-  `matrixOS-Builder-x86_64.AppImage` and `.sha256` via a `FROM scratch` stage.
-  `stage0-rootfs` installs the same build packages as `dev/docker/Dockerfile`
-  plus `linux-image-amd64`, `busybox-static`, and `iproute2`.
+- `dev/appimage/Dockerfile`: multi-stage Debian Trixie slim build pinning
+  `APPIMAGE_RUNTIME_VERSION=20251108` + SHA-256, embedding a clean repo
+  snapshot, and exporting `matrixOS-Builder-x86_64.AppImage` and `.sha256` via
+  a `FROM scratch` stage. `stage0-rootfs` installs the build packages plus
+  `linux-image-amd64`, `busybox-static`, and `iproute2`.
 - `dev/appimage/packaging/bundle-qemu.sh`: bundles headless
   `qemu-system-x86_64`, firmware files, and non-glibc shared libraries with a
   `matrixos-qemu` wrapper (with graceful fallback to host QEMU if needed).
-- `dev/appimage/build.sh`: thin wrapper invoking `docker build --output`.
+- `dev/appimage/build.sh`: validates `Dockerfile.dockerignore` and invokes
+  `docker build --output`.
 - `dev/appimage/test.sh`: runs `dev/appimage/gui` unit tests (`go vet`,
-  `go test -race`), BATS tests, and with `--live` runs an end-to-end headless
-  AppImage + Stage 0 KVM MicroVM check verifying `stage0-check-ok.txt`.
+  `go test -race`) and BATS tests; `--verify-appimage` adds strict SHA-256 and
+  embedded-repo leak checks; `--live` also runs headless Stage 0 KVM MicroVM
+  checks (base runtime, unsigned local-repo `binpkgs` isolation, local-repo +
+  dummy `private`, `list-chroots`, `clean-chroots` alias, and selective
+  `clean`).
+- `.github/workflows/release-appimage.yml`: triggers on `push` for `appimage-*`
+  tags (excluding `appimage-latest`) and on `workflow_dispatch` (which builds,
+  runs `--verify-appimage`, and uploads a 7-day workflow artifact without
+  publishing a release or modifying tags). On tag push, it builds and verifies
+  (`--verify-appimage`) the AppImage, publishes an immutable
+  `appimage-<version>` release (`make_latest: 'false'`), and force-updates the
+  rolling `appimage-latest` tag and release mirror backing the permanent
+  download URLs:
+  - `https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage`
+  - `https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256`
+  `.github/workflows/release-vendor.yml` skips `appimage-*` releases
+  (`!startsWith(github.event.release.tag_name, 'appimage-')`).

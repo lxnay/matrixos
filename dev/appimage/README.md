@@ -6,10 +6,34 @@ portable **Wails v2 GUI** + **Stage 0 Debian Trixie MicroVM** (QEMU/KVM).
 See [docs/designs/appimage-builder.md](../../docs/designs/appimage-builder.md)
 for architecture and security design details.
 
+## Download (Pre-Built AppImage)
+
+- **AppImage**: https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage
+- **SHA-256**: https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256
+
+```bash
+curl -fLO https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage
+curl -fLO https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256
+sha256sum -c matrixOS-Builder-x86_64.AppImage.sha256
+chmod +x matrixOS-Builder-x86_64.AppImage
+./matrixOS-Builder-x86_64.AppImage
+```
+
 ## Features
 
 - **Build**: runs the full matrixOS pipeline inside an isolated Stage 0 Debian
-  Trixie MicroVM with persistent btrfs cache and live embedded console.
+  Trixie MicroVM with persistent btrfs cache, live embedded console, one-click
+  **Open Output Folder** buttons, and an actionable completion summary
+  (**Open Output Folder**, **Open Log**, **Copy Output Path**, plus **Boot** /
+  **Flash** quick-jump actions on finished artifacts).
+- **Chroot Shell**: Build-tab chroot selector (`Workspace Chroots` +
+  `Flavors (latest chroot)`), `Refresh` (runs the Stage 0 `list-chroots`
+  action), and **Open Shell** button that launches your host terminal directly
+  into `./vector/vector dev enter` (sanitized `$TERM` defaulting to
+  `xterm-256color`, `COLORTERM=truecolor`, raw TTY, and job control) — booting
+  Stage 0 interactively when idle or live-attaching over a `virtconsole` UNIX
+  socket inside a `0700` runtime directory (`--skiplock`) while a build is
+  running.
 - **Boot & Test**: non-destructively boots generated `.qcow2`, `.img`,
   `.img.xz`, `.img.gz`, or `.img.bz2` images (transparently unpacking compressed
   images to a temporary sparse file cleaned up on exit) or non-OS USB/EFI
@@ -18,9 +42,16 @@ for architecture and security design details.
   preserving the original image/drive SHA-256 hash; optional persistent writes
   toggle for `.qcow2`/`.img`).
 - **Flash USB**: filters strictly to removable USB whole disks (excluding OS
-  mounts), unmounts partitions via `udisksctl`, and streams `.img`, `.img.xz`,
-  `.img.gz`, or `.img.bz2` via direct write or `pkexec dd` without running
-  decompression as root.
+  mounts via `/proc/self/mountinfo` and holder/protected disks), unmounts
+  partitions via `udisksctl` (falling back to `umount` / `pkexec umount`), opens
+  the block device directly with `O_EXCL` or via `UDisks2` D-Bus `OpenDevice`
+  (falling back to `pkexec dd` when `UDisks2` is unavailable), and streams
+  `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression unprivileged.
+- **Cleanup**: selective cleanup tab for Stage 0 workspace targets (`chroots`,
+  `releases`, `ostree`, `images`, `logs` with `fstrim` to reclaim sparse blocks)
+  and host targets (`host-images`, `host-logs`), plus **Wipe Workspace Disk**.
+  Host Portage caches (`binpkgs`, `distfiles`, `downloads`) and unrelated files
+  in Output Dir are always preserved.
 - **System Theme**: automatically adapts between dark and light mode via
   `prefers-color-scheme`.
 
@@ -50,9 +81,57 @@ When launched inside (or stored under) a matrixOS repository containing a
 
 - **Cache Dir**: `<ArtifactsRoot>/appimage/cache` (default `out/appimage/cache`)
 - **Output Dir**: `Imager.ImagesDir` (default `out/images`)
+- **Private Keys Dir**: auto-detected when a non-empty local `private/` repo
+  exists inside the checkout (inheriting `Ostree.Gpg` and mounted read-only
+  into Stage 0).
+- **Local Repo Path**: *not* auto-populated — set **Local Repo Path** (or pass
+  `--local-repo=<path>`) to build from your local checkout and share its
+  `out/seeder/{binpkgs,distfiles,downloads}` caches with Stage 0.
 
 When launched standalone outside any repository, defaults fall back to
 `~/matrixos/out/appimage/cache` and `~/matrixos/out/images`.
+
+## How AppImage Builds Differ from Native / Docker Builds (Caches & Reuse)
+
+### 1. Across AppImage (Stage 0) re-runs
+- Finished seed chroots, release staging, OSTree repo/commits, and Go build
+  caches persist inside `<CacheDir>/workspace.img`
+  (`out/appimage/cache/workspace.img`).
+- Re-running the AppImage automatically finds and reuses matching completed
+  chroots inside `workspace.img`; they are not deleted unless you explicitly
+  clean them via the **Cleanup** tab, `--action=clean`,
+  `--action=clean-chroots`, or **Wipe Workspace Disk**.
+
+### 2. Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)
+- **Shared caches (requires `Local Repo Path` / `--local-repo`)**: when
+  **Local Repo Path** (or `--local-repo`) is explicitly set, Stage 0 mounts
+  that checkout's `out/seeder/{distfiles,downloads}` (or `Seeder.*Dir` from its
+  `conf/matrixos.conf`, confined to `LocalRepoPath`) directly over 9p, and
+  mounts its `out/seeder/binpkgs` whenever **Private Keys Dir** is set (local
+  `private/` is auto-detected by default). When **Local Repo Path** is left
+  empty, Stage 0 instead uses `<CacheDir>/seeder/{distfiles,downloads}` (and
+  `<CacheDir>/seeder/binpkgs` when **Private Keys Dir** is set). For
+  `--action=check`, only already-existing cache directories are attached.
+- **Throwaway-key `binpkgs` isolation**: when running without
+  **Private Keys Dir** (unsigned/throwaway keys, e.g. `--private-keys=""`),
+  host `out/seeder/binpkgs` is *not* attached to QEMU so throwaway-signed
+  packages stay isolated inside `workspace.img` and can never mix into a
+  real-key host `binpkgs` cache (`distfiles` and `downloads` remain shared).
+- **Why chroots & OSTree are NOT shared with the host**: rootless host/Docker
+  chroots under `out/seeder/chroots/` contain subuid-owned (`100000..165535`)
+  directories with restrictive modes (for example `0700` `polkit-1`,
+  `nullmailer`, `dhcp`) that an unprivileged host QEMU process cannot read or
+  `chown` over 9p. Stage 0 therefore keeps its own multi-UID btrfs chroots and
+  OSTree repo inside `workspace.img`. You only pay the initial binary unpack
+  from shared host `binpkgs` the first time `workspace.img` is empty (or after
+  cleaning chroots); subsequent AppImage runs reuse the finished chroots inside
+  `workspace.img`.
+- **`vector dev enter` scope**: running `vector dev enter` directly on the host
+  operates on host/Docker chroots under `out/seeder/chroots/`, not chroots
+  stored inside `workspace.img`. To enter chroots inside `workspace.img`, use
+  the GUI **Chroot Shell** bar (`Refresh` / **Open Shell**), or run
+  `--headless --action=enter --chroot=<target>` (when idle) or
+  `--attach --chroot=<target>` (during an active build).
 
 ## Requirements (Runtime)
 
@@ -80,7 +159,10 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
 # Unit tests (Go + BATS):
 ./dev/appimage/test.sh
 
-# Include live headless Stage 0 KVM MicroVM check:
+# Include SHA-256 + embedded-repo leak check on the built AppImage (no KVM needed):
+./dev/appimage/test.sh --verify-appimage
+
+# Include live headless Stage 0 KVM MicroVM check (implies --verify-appimage):
 ./dev/appimage/test.sh --live
 ```
 
@@ -98,7 +180,61 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
     --action=build \
     --config=/path/to/matrixos-builder.conf \
     --out=/path/to/images
+
+# Selective cleanup (preserves host binpkgs/distfiles/downloads and unrelated files):
+./out/appimage/matrixOS-Builder-x86_64.AppImage --headless \
+    --action=clean \
+    --clean-targets=chroots,releases,ostree,images,logs,host-images,host-logs
+
+# CLI alias for cleaning only Stage 0 seed chroots:
+./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=clean-chroots
+
+# List chroots inside workspace.img (updates <CacheDir>/chroots.json):
+./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=list-chroots
+
+# Enter a chroot inside workspace.img interactively (when Stage 0 is idle):
+./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=enter --chroot=00-bedrock
+
+# Live-attach to a chroot during an active Stage 0 build (uses --skiplock):
+./out/appimage/matrixOS-Builder-x86_64.AppImage --attach [--cache=<dir>] --chroot=00-bedrock
 ```
+
+## Releasing a New AppImage
+
+Releases are automated by
+[`.github/workflows/release-appimage.yml`](../../.github/workflows/release-appimage.yml).
+
+1. **Tag and push a versioned `appimage-*` tag** (do **not** manually push
+   `appimage-latest` — the workflow excludes it as a trigger and updates it
+   automatically):
+
+   ```bash
+   git tag appimage-0.1.0 && git push origin appimage-0.1.0
+   ```
+
+2. **What CI does on `appimage-*` tag push**:
+   - Builds the AppImage with `./dev/appimage/build.sh`.
+   - Runs unit tests, SHA-256 verification, and the embedded-repo leak check
+     via `./dev/appimage/test.sh --verify-appimage`.
+   - Publishes an immutable `appimage-<version>` GitHub Release with generated
+     notes and `make_latest: 'false'` (so GitHub's repo-level "Latest" release
+     stays pointed at `vector`/OS releases).
+   - Force-updates the rolling `appimage-latest` tag (`git tag -f` /
+     `git push -f`) and updates the `appimage-latest` release mirror with the
+     new `.AppImage` and `.sha256` files, keeping the permanent download URLs
+     above current.
+   - [`.github/workflows/release-vendor.yml`](../../.github/workflows/release-vendor.yml)
+     ignores `appimage-*` tags (`!startsWith(github.event.release.tag_name, 'appimage-')`).
+
+3. **Manual dry-run (`workflow_dispatch`)**: builds, runs
+   `./dev/appimage/test.sh --verify-appimage`, and uploads the AppImage +
+   `.sha256` as a 7-day workflow artifact without publishing or modifying any
+   GitHub Release or tag.
+
+4. **GitHub repository settings**: ensure Actions allows the workflow job's
+   `contents: write` permission (not blocked by repo/org policy), and ensure
+   any tag protection rulesets do not block `GITHUB_TOKEN` from force-updating
+   `appimage-latest`.
 
 Note: existing root (`sudo ./dev/build.sh`), native rootless (`./dev/build.sh`),
 and Docker (`./dev/docker/build.sh`) workflows are completely unaffected.
