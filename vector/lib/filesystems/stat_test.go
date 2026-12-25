@@ -183,3 +183,38 @@ func TestIsUsableTmpfsAndRamTmpDir(t *testing.T) {
 		}
 	}
 }
+
+func TestQemuSnapshotTmpDir(t *testing.T) {
+	// Impossible size returns "" and non-nil noop cleanup.
+	dir, cleanup := QemuSnapshotTmpDir(1<<60, "")
+	if dir != "" {
+		cleanup()
+		t.Fatalf("expected empty dir for impossible minBytes, got %q", dir)
+	}
+	cleanup()
+
+	// Valid fallbackSubdir is accepted if RamTmpDir returns /tmp, never literal /tmp.
+	dir, cleanup = QemuSnapshotTmpDir(1<<20, "/tmp/matrixos-test-snap")
+	defer cleanup()
+	if dir == "/tmp" {
+		t.Fatalf("QemuSnapshotTmpDir returned literal /tmp (QEMU rewrites it to /var/tmp)")
+	}
+
+	// Non-/tmp fallbackSubdir (and traversal/prefix tricks) must never be returned.
+	for _, bad := range []string{"/var/tmp/disk-sub", "/tmp/../etc", "/tmp", "/tmp/", "/tmp2/foo"} {
+		dir2, cleanup2 := QemuSnapshotTmpDir(1<<20, bad)
+		if dir2 == bad || dir2 == "/tmp" || dir2 == "/etc" {
+			cleanup2()
+			t.Fatalf("QemuSnapshotTmpDir accepted unsafe fallback %q -> %q", bad, dir2)
+		}
+		cleanup2()
+	}
+
+	// Empty fallbackSubdir returns either a non-/tmp tmpfs dir or a freshly created /tmp/matrixos-snap-* subdir.
+	dir3, cleanup3 := QemuSnapshotTmpDir(1<<20, "")
+	if dir3 == "/tmp" {
+		cleanup3()
+		t.Fatalf("QemuSnapshotTmpDir returned literal /tmp when fallbackSubdir is empty")
+	}
+	cleanup3()
+}

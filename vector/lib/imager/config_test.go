@@ -3,6 +3,7 @@ package imager
 import (
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"matrixos/vector/lib/config"
@@ -12,6 +13,26 @@ import (
 )
 
 // --- Config Accessor Tests ---
+
+func TestSupportedImagerOptions(t *testing.T) {
+	bl := SupportedBootloaders()
+	if !reflect.DeepEqual(bl, []string{"systemd-boot", "grub"}) {
+		t.Fatalf("SupportedBootloaders() = %v", bl)
+	}
+	bl[0] = "mutated"
+	if SupportedBootloaders()[0] != "systemd-boot" {
+		t.Fatal("SupportedBootloaders() must return a fresh slice")
+	}
+
+	fs := SupportedBootFilesystems()
+	if !reflect.DeepEqual(fs, []string{"vfat", "btrfs"}) {
+		t.Fatalf("SupportedBootFilesystems() = %v", fs)
+	}
+	fs[0] = "mutated"
+	if SupportedBootFilesystems()[0] != "vfat" {
+		t.Fatal("SupportedBootFilesystems() must return a fresh slice")
+	}
+}
 
 func TestConfigAccessors(t *testing.T) {
 	cfg := baseImageConfig()

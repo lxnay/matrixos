@@ -1037,14 +1037,23 @@ func TestWriteLuksCredentialFile(t *testing.T) {
 }
 
 func TestQemuSnapshotEnv(t *testing.T) {
-	if got := snapshotOverlayDir(false, "/tmp/sub"); got != "" {
+	if got, cleanup := snapshotOverlayDir(false, "/tmp/sub"); got != "" {
+		cleanup()
 		t.Fatalf("expected empty dir when snapshot=false, got %q", got)
+	} else {
+		cleanup()
 	}
-	if got := snapshotOverlayDir(true, "/tmp/sub"); got == "/tmp" {
+	if got, cleanup := snapshotOverlayDir(true, "/tmp/sub"); got == "/tmp" {
+		cleanup()
 		t.Fatalf("snapshotOverlayDir returned literal /tmp (QEMU rewrites it to /var/tmp)")
+	} else {
+		cleanup()
 	}
-	if got := snapshotOverlayDir(true, "/var/tmp/disk-sub"); got == "/var/tmp/disk-sub" {
+	if got, cleanup := snapshotOverlayDir(true, "/var/tmp/disk-sub"); got == "/var/tmp/disk-sub" {
+		cleanup()
 		t.Fatalf("snapshotOverlayDir accepted non-/tmp fallback %q", got)
+	} else {
+		cleanup()
 	}
 	if env := qemuSnapshotEnv(""); env != nil {
 		t.Fatalf("expected nil env when snapshotDir is empty, got %v", env)

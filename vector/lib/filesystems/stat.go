@@ -5,6 +5,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -92,4 +93,30 @@ func RamTmpDir(minBytes uint64) string {
 		}
 	}
 	return ""
+}
+
+// QemuSnapshotTmpDir returns a RAM-backed tmpfs directory suitable for QEMU's
+// TMPDIR (-snapshot overlay) and a cleanup callback (always non-nil).
+// Because QEMU rewrites literal TMPDIR=/tmp to disk-backed /var/tmp, when
+// RamTmpDir returns /tmp it uses fallbackSubdir (if strictly under /tmp/) or,
+// when fallbackSubdir is empty, creates a temporary subdir under /tmp removed
+// by cleanup.
+func QemuSnapshotTmpDir(minBytes uint64, fallbackSubdir string) (string, func()) {
+	noop := func() {}
+	ramDir := RamTmpDir(minBytes)
+	if ramDir != "/tmp" {
+		return ramDir, noop
+	}
+	if fallbackSubdir != "" {
+		clean := filepath.Clean(fallbackSubdir)
+		if strings.HasPrefix(clean, "/tmp/") {
+			return clean, noop
+		}
+		return "", noop
+	}
+	snapDir, err := os.MkdirTemp("/tmp", "matrixos-snap-*")
+	if err != nil {
+		return "", noop
+	}
+	return snapDir, func() { _ = os.RemoveAll(snapDir) }
 }

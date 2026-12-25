@@ -558,7 +558,9 @@ func (c *VMCommand) run() error {
 		)
 	}
 
-	c.snapshotDir = snapshotOverlayDir(c.snapshot, tempDir)
+	var snapCleanup func()
+	c.snapshotDir, snapCleanup = snapshotOverlayDir(c.snapshot, tempDir)
+	defer snapCleanup()
 	if c.snapshot {
 		qemuArgs = append(qemuArgs, "-snapshot")
 		if c.snapshotDir != "" {
@@ -576,22 +578,11 @@ func (c *VMCommand) run() error {
 	}
 }
 
-func snapshotOverlayDir(snapshot bool, fallbackSubdir string) string {
+func snapshotOverlayDir(snapshot bool, fallbackSubdir string) (string, func()) {
 	if !snapshot {
-		return ""
+		return "", func() {}
 	}
-	ramDir := filesystems.RamTmpDir(1 << 30)
-	// QEMU rewrites literal TMPDIR=/tmp to disk-backed /var/tmp; only accept
-	// a fallback subdirectory that actually resides under /tmp/.
-	if ramDir == "/tmp" {
-		if fallbackSubdir != "" {
-			if clean := filepath.Clean(fallbackSubdir); strings.HasPrefix(clean, "/tmp/") {
-				return clean
-			}
-		}
-		return ""
-	}
-	return ramDir
+	return filesystems.QemuSnapshotTmpDir(1<<30, fallbackSubdir)
 }
 
 func qemuSnapshotEnv(snapshotDir string) []string {

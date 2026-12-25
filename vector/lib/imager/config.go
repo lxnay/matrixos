@@ -158,14 +158,25 @@ func (c *ImagerConfig) Parallelism() (int, error) {
 	return config.GetParallelism(c.cfg, "Imager.Parallelism")
 }
 
+// SupportedBootloaders returns the list of bootloader names accepted by NewImager.
+func SupportedBootloaders() []string {
+	return []string{"systemd-boot", "grub"}
+}
+
+// SupportedBootFilesystems returns the list of boot partition filesystem types
+// accepted by FormatBootfs.
+func SupportedBootFilesystems() []string {
+	return []string{"vfat", "btrfs"}
+}
+
 // BootFilesystemType returns the filesystem type for the boot partition.
-// Valid values are "btrfs" and "vfat".
+// Valid values are returned by SupportedBootFilesystems.
 func (c *ImagerConfig) BootFilesystemType() (string, error) {
 	return c.configItem("Imager.BootFilesystemType")
 }
 
 // Bootloader returns the bootloader to install in the generated image.
-// Valid values are "grub" and "systemd-boot".
+// Valid values are returned by SupportedBootloaders.
 func (c *ImagerConfig) Bootloader() (string, error) {
 	v, err := c.cfg.GetItem("Imager.Bootloader")
 	if err != nil || v == "" {

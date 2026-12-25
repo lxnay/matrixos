@@ -3,6 +3,7 @@ package filesystems
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -16,6 +17,7 @@ func ParseHumanSize(s string) (int64, error) {
 		return 0, errors.New("empty size string")
 	}
 
+	orig := s
 	multiplier := int64(1)
 	suffix := s[len(s)-1]
 	switch suffix {
@@ -35,7 +37,10 @@ func ParseHumanSize(s string) (int64, error) {
 
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid size %q: %w", s, err)
+		return 0, fmt.Errorf("invalid size %q: %w", orig, err)
+	}
+	if n < 0 || n > math.MaxInt64/multiplier {
+		return 0, fmt.Errorf("invalid size %q: out of range", orig)
 	}
 	return n * multiplier, nil
 }
