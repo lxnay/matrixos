@@ -298,12 +298,15 @@ func TestSeedsGpgImportError(t *testing.T) {
 	}
 	defer cleanup()
 
-	err = cmd.runSeeds()
+	err = cmd.Run()
 	if err == nil {
 		t.Fatal("Expected error, got nil")
 	}
 	if !strings.Contains(err.Error(), "GPG key import failed") {
 		t.Errorf("Unexpected error: %v", err)
+	}
+	if !sd.KillGpgDaemonsCalled {
+		t.Error("Expected KillGpgDaemons cleanup to run even when ImportGentooGpgKeys fails")
 	}
 }
 

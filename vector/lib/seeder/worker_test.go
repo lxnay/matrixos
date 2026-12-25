@@ -1645,10 +1645,12 @@ func TestImportGentooGpgKeys_GpgKeysDirError(t *testing.T) {
 }
 
 func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
+	disableRetryDelay(t)
+
 	tmp := t.TempDir()
 	gpgDir := filepath.Join(tmp, "gpg")
 
-	mr := runner.NewMockRunnerFailOnCall(0, fmt.Errorf("gpg failed"))
+	mr := &runner.MockRunner{FailOn: -1, Err: fmt.Errorf("gpg failed")}
 	cfg := workerTestConfig()
 	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
 
@@ -1666,6 +1668,102 @@ func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "gpg failed") {
 		t.Errorf("unexpected error: %v", err)
+	}
+	// Expected calls: gpgImportRetryAttempts WKD attempts + (gpgImportRetryAttempts - 1) gpgconf resets + 1 --list-keys check.
+	wantCalls := gpgImportRetryAttempts + (gpgImportRetryAttempts - 1) + 1
+	if len(mr.Calls) != wantCalls {
+		t.Errorf("total runner calls = %d, want %d", len(mr.Calls), wantCalls)
+	}
+}
+
+func TestImportGentooGpgKeys_RetriesTransientFailureAndResetsDaemons(t *testing.T) {
+	disableRetryDelay(t)
+
+	tmp := t.TempDir()
+	gpgDir := filepath.Join(tmp, "gpg")
+
+	var locateCalls, killCalls int
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner: func(cmd *runner.Cmd) error {
+			switch cmd.Name {
+			case "gpg":
+				locateCalls++
+				if locateCalls < 3 {
+					return fmt.Errorf("gpg: error retrieving 'releng@gentoo.org' via WKD: No data")
+				}
+				return nil
+			case "gpgconf":
+				killCalls++
+				return nil
+			default:
+				return fmt.Errorf("unexpected command: %s", cmd.Name)
+			}
+		},
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&bytes.Buffer{})
+
+	if err := sd.ImportGentooGpgKeys(); err != nil {
+		t.Fatalf("expected ImportGentooGpgKeys to succeed after retries, got: %v", err)
+	}
+	if locateCalls != 3 {
+		t.Errorf("locateCalls = %d, want 3", locateCalls)
+	}
+	if killCalls != 2 {
+		t.Errorf("killCalls = %d, want 2 (daemon reset before each retry)", killCalls)
+	}
+}
+
+func TestImportGentooGpgKeys_FallsBackToCachedKey(t *testing.T) {
+	disableRetryDelay(t)
+
+	tmp := t.TempDir()
+	gpgDir := filepath.Join(tmp, "gpg")
+
+	var locateCalls, listCalls int
+	var listArgs []string
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
+
+	var stderr bytes.Buffer
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner: func(cmd *runner.Cmd) error {
+			if cmd.Name == "gpgconf" {
+				return nil
+			}
+			for _, arg := range cmd.Args {
+				if arg == "--list-keys" {
+					listCalls++
+					listArgs = cmd.Args
+					return nil
+				}
+			}
+			locateCalls++
+			return fmt.Errorf("gpg: error retrieving 'releng@gentoo.org' via WKD: No data")
+		},
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&stderr)
+
+	if err := sd.ImportGentooGpgKeys(); err != nil {
+		t.Fatalf("expected fallback to cached key to succeed, got: %v", err)
+	}
+	if locateCalls != gpgImportRetryAttempts {
+		t.Errorf("locateCalls = %d, want %d", locateCalls, gpgImportRetryAttempts)
+	}
+	if listCalls != 1 {
+		t.Errorf("listCalls = %d, want 1", listCalls)
+	}
+	if len(listArgs) == 0 || listArgs[len(listArgs)-1] != "<releng@gentoo.org>" {
+		t.Errorf("listArgs = %v, want exact email matcher <releng@gentoo.org>", listArgs)
+	}
+	if !strings.Contains(stderr.String(), "WARNING") {
+		t.Errorf("expected warning on stderr when using cached key, got %q", stderr.String())
 	}
 }
 
