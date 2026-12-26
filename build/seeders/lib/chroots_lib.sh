@@ -510,6 +510,14 @@ chroots_lib.emerge_common_rebuild_args() {
     echo "${args[@]}" "${jobs_flags[@]}"
 }
 
+# chroots_lib._seeder_features returns Portage FEATURES scoped to ephemeral
+# seed chroot merges. Disabling merge-sync avoids per-package syncfs() stalls
+# and unnecessary SSD write amplification while keeping merge-sync enabled
+# in /etc/portage/make.conf for deployed/jailbroken systems.
+chroots_lib._seeder_features() {
+    echo "${FEATURES:+${FEATURES} }-merge-sync"
+}
+
 chroots_lib.generic_build() {
     if [ -z "${NO_ENV_UPDATE:-}" ]; then
         env-update
@@ -520,6 +528,7 @@ chroots_lib.generic_build() {
     read -ra common_args <<< "$(chroots_lib.emerge_common_args "${num_procs}")"
 
     echo ">> emerge" "${common_args[@]}" "${@}"
+    FEATURES="$(chroots_lib._seeder_features)" \
     MAKEOPTS="-j${num_procs} -l${num_procs}" \
     NINJAOPTS="-j${num_procs} -l${num_procs}" \
         emerge "${common_args[@]}" "${@}"
@@ -534,6 +543,7 @@ chroots_lib.generic_forced_rebuild() {
     read -ra common_args <<< "$(chroots_lib.emerge_common_rebuild_args "${num_procs}")"
 
     echo ">> emerge (forcing rebuild)" "${common_args[@]}" "${@}"
+    FEATURES="$(chroots_lib._seeder_features)" \
     MAKEOPTS="-j${num_procs} -l${num_procs}" \
     NINJAOPTS="-j${num_procs} -l${num_procs}" \
         emerge "${common_args[@]}" "${@}"
@@ -560,7 +570,8 @@ chroots_lib.detect_broken_packages() {
     # There are some cases where emerging binary files back, while building other packages, may
     # lead to undetected shared library breakages.
     echo ">> Running revdep-rebuild -i -v -- ${args[*]} ${common_args[*]}"
-    revdep-rebuild -i -v -- "${args[@]}" "${common_args[@]}"
+    FEATURES="$(chroots_lib._seeder_features)" \
+        revdep-rebuild -i -v -- "${args[@]}" "${common_args[@]}"
 }
 
 chroots_lib.clean_old_distfiles() {

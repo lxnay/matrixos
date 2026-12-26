@@ -282,12 +282,33 @@ EOF
     [ "$status" -eq 1 ]
 }
 
+# --- _seeder_features ---
+
+@test "_seeder_features disables merge-sync and preserves caller FEATURES" {
+    run env -u FEATURES bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "-merge-sync" ]
+
+    run env FEATURES="" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "-merge-sync" ]
+
+    run env FEATURES="keepwork" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "keepwork -merge-sync" ]
+
+    run env FEATURES="merge-sync" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "merge-sync -merge-sync" ]
+}
+
 # --- generic_build with stubbed emerge ---
 
 @test "generic_build calls emerge with common args" {
-    # Stub emerge to just echo its args.
+    # Stub emerge to just echo its args and FEATURES.
     cat > "${STUB_BIN}/emerge" << 'EOF'
 #!/bin/bash
+echo "FEATURES=${FEATURES:-}"
 echo "EMERGE_CALLED: $*"
 EOF
     chmod +x "${STUB_BIN}/emerge"
@@ -297,12 +318,17 @@ EOF
 exit 0' > "${STUB_BIN}/env-update"
     chmod +x "${STUB_BIN}/env-update"
 
-    run chroots_lib.generic_build --newuse dev-libs/foo
+    run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_build --newuse dev-libs/foo
     [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
     [[ "$output" == *"--buildpkg"* ]]
     [[ "$output" == *"--newuse"* ]]
     [[ "$output" == *"dev-libs/foo"* ]]
+
+    run env FEATURES="keepwork" bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_build dev-libs/foo
+    [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=keepwork -merge-sync"$'\n'* ]]
 }
 
 # --- generic_forced_rebuild with stubbed emerge ---
@@ -310,6 +336,7 @@ exit 0' > "${STUB_BIN}/env-update"
 @test "generic_forced_rebuild calls emerge with rebuild args" {
     cat > "${STUB_BIN}/emerge" << 'EOF'
 #!/bin/bash
+echo "FEATURES=${FEATURES:-}"
 echo "EMERGE_CALLED: $*"
 EOF
     chmod +x "${STUB_BIN}/emerge"
@@ -318,13 +345,34 @@ EOF
 exit 0' > "${STUB_BIN}/env-update"
     chmod +x "${STUB_BIN}/env-update"
 
-    run chroots_lib.generic_forced_rebuild --oneshot dev-libs/bar
+    run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_forced_rebuild --oneshot dev-libs/bar
     [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
     [[ "$output" == *"--oneshot"* ]]
     [[ "$output" == *"dev-libs/bar"* ]]
     # Should NOT contain --buildpkg (rebuild args, not common args).
     [[ "$output" != *"--buildpkg"* ]]
+}
+
+# --- detect_broken_packages with stubbed revdep-rebuild ---
+
+@test "detect_broken_packages disables merge-sync via FEATURES" {
+    cat > "${STUB_BIN}/revdep-rebuild" << 'EOF'
+#!/bin/bash
+echo "FEATURES=${FEATURES:-}"
+echo "REVDEP_CALLED: $*"
+EOF
+    chmod +x "${STUB_BIN}/revdep-rebuild"
+
+    echo '#!/bin/bash
+exit 0' > "${STUB_BIN}/env-update"
+    chmod +x "${STUB_BIN}/env-update"
+
+    run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.detect_broken_packages
+    [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
+    [[ "$output" == *"REVDEP_CALLED:"* ]]
 }
 
 # --- setup_zombie_reaper ---
