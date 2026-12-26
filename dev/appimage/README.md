@@ -166,7 +166,10 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
 # Include SHA-256 + embedded-repo leak check on the built AppImage (no KVM needed):
 ./dev/appimage/test.sh --verify-appimage
 
-# Include live headless Stage 0 KVM MicroVM check (implies --verify-appimage):
+# Run GUI loading integration test under Xvfb (native or cached Docker helper):
+./dev/appimage/test.sh --ui
+
+# Include live headless Stage 0 KVM MicroVM + UI loading checks (implies --verify-appimage):
 ./dev/appimage/test.sh --live
 ```
 

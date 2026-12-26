@@ -7,6 +7,8 @@ REPO_ROOT="$(realpath "${SCRIPT_DIR}/../..")"
 APPIMAGE="${REPO_ROOT}/out/appimage/matrixOS-Builder-x86_64.AppImage"
 VERIFY_APPIMAGE="false"
 LIVE="false"
+UI_TEST="false"
+SKIP_UNIT="false"
 
 while [[ "${#}" -gt 0 ]]; do
     case "${1}" in
@@ -16,6 +18,14 @@ while [[ "${#}" -gt 0 ]]; do
             ;;
         --live)
             LIVE="true"
+            shift
+            ;;
+        --ui)
+            UI_TEST="true"
+            shift
+            ;;
+        --skip-unit)
+            SKIP_UNIT="true"
             shift
             ;;
         --appimage)
@@ -31,7 +41,7 @@ while [[ "${#}" -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            echo "Usage: ${0} [--verify-appimage] [--live] [--appimage=<path>]"
+            echo "Usage: ${0} [--verify-appimage] [--live] [--ui] [--skip-unit] [--appimage=<path>]"
             exit 0
             ;;
         *)
@@ -106,20 +116,289 @@ _verify_appimage() {
     fi
 }
 
-echo "==> Go checks (dev/appimage/gui)"
+_setup_fake_seeder_repo() {
+    local fake_repo="${1}"
+    local fake_priv="${2}"
+    mkdir -p "${fake_repo}" "${fake_priv}"
+
+    # Snapshot tracked working-tree files so local uncommitted changes are tested
+    # without copying any .gitignore'd host state or secrets.
+    git -C "${REPO_ROOT}" ls-files -z \
+        | tar --null -C "${REPO_ROOT}" -T - -cf - \
+        | tar -C "${fake_repo}" -xf -
+
+    local seeder_dir="${fake_repo}/build/seeders/99-stage0test"
+    mkdir -p "${seeder_dir}"
+
+    cat > "${seeder_dir}/params.sh" <<'EOF'
+#!/bin/bash
+set -eu
+source "${MATRIXOS_DEV_DIR}"/build/seeders/common/params_lib.sh
+
+SEEDER_DEPENDS=""
+SEEDER_CHROOT_NAME="stage0test-$(params_lib.get_chroot_date)"
+SEEDER_CHROOTS_DIR="${MATRIXOS_DEV_DIR%/}/out/seeder/chroots"
+PREFERRED_SEEDER_CHROOT_DIR="${SEEDER_CHROOTS_DIR%/}/${SEEDER_CHROOT_NAME}"
+
+stage0test_params.find_latest_chroot_dir() {
+    local seeder_name="${1}"
+    (
+        source "${MATRIXOS_DEV_DIR}"/build/seeders/00-bedrock/params.sh
+        bedrock_params.find_latest_chroot_dir_for_derived_seeder "${seeder_name}" "stage0test"
+    )
+}
+
+stage0test_params.find_all_chroot_dirs() {
+    local seeder_name="${1}"
+    (
+        source "${MATRIXOS_DEV_DIR}"/build/seeders/00-bedrock/params.sh
+        bedrock_params._find_select_chroot_dirs_for_derived_seeder "${seeder_name}" "stage0test" "1"
+    )
+}
+
+stage0test_params.find_partial_chroot_dirs() {
+    local seeder_name="${1}"
+    (
+        source "${MATRIXOS_DEV_DIR}"/build/seeders/00-bedrock/params.sh
+        bedrock_params._find_select_chroot_dirs_for_derived_seeder "${seeder_name}" "stage0test" "1" "1"
+    )
+}
+EOF
+
+    cat > "${seeder_dir}/prepper.sh" <<'EOF'
+#!/bin/bash
+set -eu
+source "${MATRIXOS_DEV_DIR}"/build/seeders/lib/preppers_lib.sh
+
+preppers_lib.sanity_check_chroot_dir "${CHROOT_DIR}" "${CHROOT_RESUME}" "99-stage0test"
+
+if preppers_lib.is_prep_phase_done "${CHROOT_DIR}" "fake_rootfs"; then
+    exit 0
+fi
+
+busybox_bin="$(command -v busybox)"
+if [[ -z "${busybox_bin}" ]] || [[ ! -x "${busybox_bin}" ]]; then
+    echo "ERROR: busybox binary not found in Stage 0" >&2
+    exit 1
+fi
+mkdir -p \
+    "${CHROOT_DIR}/bin" \
+    "${CHROOT_DIR}/etc" \
+    "${CHROOT_DIR}/dev" \
+    "${CHROOT_DIR}/proc" \
+    "${CHROOT_DIR}/sys" \
+    "${CHROOT_DIR}/run/lock" \
+    "${CHROOT_DIR}/tmp" \
+    "${CHROOT_DIR}/var/cache/binpkgs" \
+    "${CHROOT_DIR}/var/cache/distfiles"
+cp -f -- "${busybox_bin}" "${CHROOT_DIR}/bin/busybox"
+chmod 0755 "${CHROOT_DIR}/bin/busybox"
+for applet in sh ls mkdir touch cat echo true test env dirname basename stat grep; do
+    ln -sf busybox "${CHROOT_DIR}/bin/${applet}"
+done
+preppers_lib.touch_done_prep_phase "${CHROOT_DIR}" "fake_rootfs"
+EOF
+
+    cat > "${seeder_dir}/chroot.sh" <<'EOF'
+#!/bin/sh
+set -eu
+test -L /dev/fd
+test -d /dev/fd
+test -c /dev/null
+test -d /var/cache/binpkgs
+test -d /var/cache/distfiles
+test -d "${DEFAULT_PRIVATE_GIT_REPO_PATH:-/etc/matrixos-private}"
+echo "stage0-fake-chroot-ok" > /etc/stage0-fake-chroot-ok
+EOF
+
+    cat > "${seeder_dir}/poster.sh" <<'EOF'
+#!/bin/sh
+set -eu
+test -f /etc/stage0-fake-chroot-ok
+echo "stage0-fake-poster-ok" > /etc/stage0-fake-poster-ok
+EOF
+
+    chmod 0755 "${seeder_dir}/params.sh" "${seeder_dir}/prepper.sh" "${seeder_dir}/chroot.sh" "${seeder_dir}/poster.sh"
+    git -C "${fake_repo}" init -q
+    git -C "${fake_repo}" add -A
+    git -C "${fake_repo}" -c user.name=stage0test -c user.email=stage0test@local commit -q -m "fake seeder repo"
+
+    git -C "${fake_priv}" init -q
+    touch "${fake_priv}/.built"
+    git -C "${fake_priv}" add .built
+    git -C "${fake_priv}" -c user.name=stage0test -c user.email=stage0test@local commit -q -m "dummy private repo"
+}
+
+_assert_chroots_json_contains() {
+    local json_file="${1}"
+    local needle="${2}"
+    if [[ ! -f "${json_file}" ]]; then
+        echo "ERROR: expected ${json_file} to exist." >&2
+        exit 1
+    fi
+    if ! grep -qF "${needle}" "${json_file}"; then
+        echo "ERROR: expected ${json_file} to contain '${needle}', got:" >&2
+        cat "${json_file}" >&2
+        exit 1
+    fi
+}
+
+_write_ui_smoke_script() {
+    local dst="${1}"
+    cat > "${dst}" <<'EOF'
+#!/bin/bash
+set -eu
+APPIMAGE_PATH="${1}"
+WORK_DIR="$(mktemp -d)"
+ERR_LOG="${WORK_DIR}/gui.err"
+trap 'rm -rf -- "${WORK_DIR}"' EXIT
+
+mkdir -p "${WORK_DIR}/home" "${WORK_DIR}/config" "${WORK_DIR}/cache" "${WORK_DIR}/data" "${WORK_DIR}/run" "${WORK_DIR}/extract"
+chmod 0700 "${WORK_DIR}/run"
 (
-    cd "${SCRIPT_DIR}/gui"
-    go vet -tags "desktop,production,webkit2_41" ./...
-    go test -race -count=2 ./...
+    cd "${WORK_DIR}/extract"
+    "${APPIMAGE_PATH}" --appimage-extract >/dev/null
 )
 
-echo "==> BATS checks (dev/appimage)"
-bats "${SCRIPT_DIR}/build_test.bats" "${SCRIPT_DIR}/stage0/stage0_init_test.bats"
+HOME="${WORK_DIR}/home" \
+    XDG_CONFIG_HOME="${WORK_DIR}/config" \
+    XDG_CACHE_HOME="${WORK_DIR}/cache" \
+    XDG_DATA_HOME="${WORK_DIR}/data" \
+    XDG_RUNTIME_DIR="${WORK_DIR}/run" \
+    WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+    xvfb-run -a -s "-screen 0 1280x820x24" \
+    dbus-run-session -- bash -c '
+        set -eu
+        app_run="$1"
+        err_log="$2"
+        unset JSC_SIGNAL_FOR_GC
+        "${app_run}" 2>"${err_log}" &
+        pid=$!
+        cleanup() {
+            kill "${pid}" 2>/dev/null || true
+            for _ in $(seq 1 20); do
+                if ! kill -0 "${pid}" 2>/dev/null; then
+                    break
+                fi
+                sleep 0.25
+            done
+            kill -9 "${pid}" 2>/dev/null || true
+            wait "${pid}" 2>/dev/null || true
+        }
+        trap cleanup EXIT
 
-if [[ "${VERIFY_APPIMAGE}" == "true" ]] || [[ "${LIVE}" == "true" ]]; then
+        win=""
+        for _ in $(seq 1 60); do
+            if ! kill -0 "${pid}" 2>/dev/null; then
+                echo "ERROR: matrixOS Builder GUI exited prematurely." >&2
+                cat "${err_log}" >&2 || true
+                exit 1
+            fi
+            win="$(xdotool search --name "matrixOS Builder" 2>/dev/null | head -n 1 || true)"
+            if [[ -n "${win}" ]]; then
+                break
+            fi
+            sleep 0.25
+        done
+        if [[ -z "${win}" ]]; then
+            echo "ERROR: timed out waiting for matrixOS Builder window." >&2
+            cat "${err_log}" >&2 || true
+            exit 1
+        fi
+        xdotool windowmove "${win}" 0 0 windowsize "${win}" 1280 820
+        sleep 1.2
+        # Navigate every tab and open the Bootable Target GTK3 select menu.
+        xdotool mousemove --window "${win}" 740 88 click 1
+        sleep 0.5
+        xdotool mousemove --window "${win}" 680 275 click 1
+        sleep 0.4
+        xdotool key --window "${win}" Escape
+        sleep 0.2
+        xdotool mousemove --window "${win}" 950 88 click 1
+        sleep 0.4
+        xdotool mousemove --window "${win}" 1160 88 click 1
+        sleep 0.4
+        xdotool mousemove --window "${win}" 530 88 click 1
+        sleep 0.3
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            echo "ERROR: matrixOS Builder GUI died during tab navigation." >&2
+            cat "${err_log}" >&2 || true
+            exit 1
+        fi
+    ' _ "${WORK_DIR}/extract/squashfs-root/AppRun" "${ERR_LOG}"
+
+bad_re='(Gtk-WARNING.*(Failed to set text from markup|error parsing markup)|Gtk-CRITICAL|GLib-CRITICAL|GLib-GObject-CRITICAL|Gdk-CRITICAL|WebKit.*CRITICAL|Overriding existing handler for signal|invalid option: JSC_SIGNAL_FOR_GC|panic:|fatal error:|SIGSEGV|SIGABRT)'
+if grep -qE "${bad_re}" "${ERR_LOG}"; then
+    echo "ERROR: forbidden GUI runtime warning/error detected:" >&2
+    grep -nE "${bad_re}" "${ERR_LOG}" >&2
+    exit 1
+fi
+echo "OK: UI loading integration test passed (zero GTK markup/critical or JSC signal warnings)."
+EOF
+    chmod 0755 "${dst}"
+}
+
+_test_ui_load() {
+    local smoke_script="${TMP_TEST}/ui-smoke.sh"
+    _write_ui_smoke_script "${smoke_script}"
+
+    if command -v xvfb-run >/dev/null 2>&1 \
+        && command -v xdotool >/dev/null 2>&1 \
+        && command -v dbus-run-session >/dev/null 2>&1; then
+        echo "==> UI loading integration test (native Xvfb)"
+        bash "${smoke_script}" "${APPIMAGE}"
+        return 0
+    fi
+
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        local ui_img="matrixos-appimage-ui-test:trixie"
+        if ! docker image inspect "${ui_img}" >/dev/null 2>&1; then
+            echo "==> Building cached UI test helper image (${ui_img})"
+            docker build -t "${ui_img}" - <<'EOF'
+FROM debian:trixie-slim
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        xvfb xauth xdotool dbus-x11 \
+        libgtk-3-0 libwebkit2gtk-4.1-0 fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+EOF
+        fi
+        echo "==> UI loading integration test (Docker Xvfb)"
+        docker run --rm \
+            -v "${APPIMAGE}:/app/matrixOS-Builder-x86_64.AppImage:ro" \
+            -v "${smoke_script}:/ui-smoke.sh:ro" \
+            "${ui_img}" bash /ui-smoke.sh /app/matrixOS-Builder-x86_64.AppImage
+        return 0
+    fi
+
+    if [[ "${UI_TEST}" == "true" ]]; then
+        echo "ERROR: UI test requires xvfb-run+xdotool+dbus-run-session or a reachable Docker daemon." >&2
+        exit 1
+    fi
+    echo "SKIP: UI loading integration test (neither Xvfb+xdotool+dbus-run-session nor Docker available)."
+}
+
+if [[ "${SKIP_UNIT}" != "true" ]]; then
+    echo "==> Go checks (dev/appimage/gui)"
+    (
+        cd "${SCRIPT_DIR}/gui"
+        go vet -tags "desktop,production,webkit2_41" ./...
+        go test -race -count=2 ./...
+    )
+
+    echo "==> BATS checks (dev/appimage)"
+    bats "${SCRIPT_DIR}/build_test.bats" "${SCRIPT_DIR}/stage0/stage0_init_test.bats"
+fi
+
+if [[ "${VERIFY_APPIMAGE}" == "true" ]] || [[ "${LIVE}" == "true" ]] || [[ "${UI_TEST}" == "true" ]]; then
     TMP_TEST="$(mktemp -d)"
     trap 'rm -rf -- "${TMP_TEST}"' EXIT
     _verify_appimage
+fi
+
+if [[ "${UI_TEST}" == "true" ]] || [[ "${LIVE}" == "true" ]]; then
+    _test_ui_load
 fi
 
 if [[ "${LIVE}" == "true" ]]; then
@@ -194,7 +473,33 @@ if [[ "${LIVE}" == "true" ]]; then
         fi
     fi
 
-    echo "==> Live headless Stage 0 list-chroots action check"
+    echo "==> Live headless Stage 0 initialization & fake chroot build integration test"
+    FAKE_REPO="${TMP_TEST}/fake-repo"
+    FAKE_PRIV="${TMP_TEST}/fake-private"
+    FAKE_CFG="${TMP_TEST}/fake-build.ini"
+    CHROOTS_JSON="${TMP_TEST}/cache/chroots.json"
+    _setup_fake_seeder_repo "${FAKE_REPO}" "${FAKE_PRIV}"
+    cat > "${FAKE_CFG}" <<'EOF'
+[AppImage]
+Subcommand=seeds
+Flavors=99-stage0test
+EOF
+    rm -f -- "${CHROOTS_JSON}"
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=build \
+        --config="${FAKE_CFG}" \
+        --local-repo="${FAKE_REPO}" \
+        --private-keys="${FAKE_PRIV}" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20
+    _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
+    _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
+
+    echo "==> Live headless Stage 0 list-chroots action check (populated workspace)"
+    rm -f -- "${CHROOTS_JSON}"
     "${APPIMAGE}" --appimage-extract-and-run --headless \
         --action=list-chroots \
         --private-keys="" \
@@ -203,6 +508,20 @@ if [[ "${LIVE}" == "true" ]]; then
         --mem=2 \
         --cpus=2 \
         --disk-gib=20
+    _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
+    _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
+
+    echo "==> Live headless Stage 0 clean chroots check (populated workspace)"
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=clean \
+        --clean-targets=chroots \
+        --private-keys="" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20
+    _assert_chroots_json_contains "${CHROOTS_JSON}" '[]'
 
     echo "==> Live headless Stage 0 clean-chroots action check (CLI alias)"
     "${APPIMAGE}" --appimage-extract-and-run --headless \
