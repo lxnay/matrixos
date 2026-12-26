@@ -210,7 +210,7 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
 # Selective cleanup (preserves host binpkgs/distfiles/downloads and unrelated files):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless \
     --action=clean \
-    --clean-targets=chroots,releases,ostree,images,logs,host-images,host-logs
+    --clean-targets=chroots,releases,ostree,images,logs,host-images,host-logs,boot-cache
 
 # CLI alias for cleaning only Stage 0 seed chroots:
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=clean-chroots
@@ -221,8 +221,12 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
 # Enter a chroot inside workspace.img interactively (when Stage 0 is idle):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=enter --chroot=00-bedrock
 
-# Live-attach to a chroot during an active Stage 0 build (uses --skiplock):
+# Open a login bash shell in Stage 0 for manual operations (when idle):
+./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=shell
+
+# Live-attach to a chroot (uses --skiplock) or Stage 0 shell during an active build:
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --attach [--cache=<dir>] --chroot=00-bedrock
+./out/appimage/matrixOS-Builder-x86_64.AppImage --attach [--cache=<dir>] --stage0
 ```
 
 ## Releasing a New AppImage

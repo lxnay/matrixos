@@ -88,7 +88,7 @@ matrixOS is a hobby project created for homelab setups. It is **not** intended f
 
 - **Graphics**: Latest Mesa and NVIDIA drivers out of the box.
 - **Cooling**: Includes `coolercontrold` and `liquidctl`.
-- **Filesystem**: `btrfs` on `/boot` and `/` with zstd compression, auto-resizing on first boot. Includes `ntfsplus` driver.
+- **Filesystem**: `vfat` on `/boot` (default with `systemd-boot`) and `btrfs` on `/` with zstd compression, auto-resizing on first boot. Includes `ntfsplus` driver.
 - **Security**: UEFI SecureBoot support with easy-to-install certificates.
 - **Apps**: Steam, Flatpak, Snap, AppImage, and Docker available immediately.
 
@@ -96,7 +96,7 @@ matrixOS is a hobby project created for homelab setups. It is **not** intended f
 
 **Hardware Requirements:**
 
-- **Architecture**: x86_64/amd64 with `x86-64-v3` support (AVX, AVX2, BMP1/2, FMA, etc.).
+- **Architecture**: x86_64/amd64 with `x86-64-v3` support (AVX, AVX2, BMI1/2, FMA, etc.).
 - **Storage**: At least 32GB (64GB recommended) on USB/SSD/NVMe.
 
 ## 🖥️ Available Desktops
@@ -140,7 +140,7 @@ There are two default users:
 - **matrix** (UID=1000): password `matrix`
 - **LUKS password** (if encrypted): `MatrixOS2026Enc`
 
-> **⚠️ Change these credentials immediately.** The defaults above are publicly documented and must not be left in place. Run `sudo vector setupOS` after first boot to set new passwords and a LUKS passphrase before connecting to any network.
+> **⚠️ Change these credentials immediately.** The defaults above are publicly documented and must not be left in place. Log in as `root` after first boot and run `vector setupOS` to set new passwords and a LUKS passphrase before connecting to any network.
 
 ### Option 2: Install from matrixOS
 
@@ -160,18 +160,19 @@ If you are partitioning manually, **strict adherence** to the following layout i
 
 ### Post-Installation Setup
 
-After your first boot, run the setup wizard to configure your system. Run this from a VT or Desktop terminal.
+After your first boot, log in as `root` (from a VT or Desktop terminal; `vector setupOS` requires `USER=root` because `usermod` moves the default user's home directory) and run the setup wizard:
 
 ```shell
-sudo vector setupOS
+vector setupOS
 ```
 
 This will:
 
-- Set the `root` password.
-- Set the user password.
 - Set the LUKS encryption password (if you used encryption).
-- Regenerate SSH host keys for security.
+- Optionally rename the default `matrix` user.
+- Set the user and `root` passwords.
+- Configure localization (locale, timezone, hostname, and keyboard mapping) and update AccountsService.
+- Detect Windows installations and register the matrixOS UEFI boot entry.
 
 To enable Docker: `systemctl enable --now docker`.
 
@@ -194,7 +195,7 @@ A quick reference of all user-facing `vector` commands:
 | --------- | ------------- |
 | `vector upgrade` | Pull and deploy the latest OS update. |
 | `vector flash` | Install matrixOS to a block device. |
-| `vector setupOS` | First-boot wizard (passwords, LUKS, SSH keys). |
+| `vector setupOS` | First-boot wizard (LUKS, user/root passwords, localization, boot entry; run logged in as `root`). |
 | `vector readwrite` | Temporarily make the OS mutable (until next upgrade). |
 | `vector jailbreak` | Permanently convert to a standard mutable Gentoo system. |
 | `vector branch show` | Show the currently booted deployment. |
@@ -308,7 +309,7 @@ docker compose -f dev/docker/compose.yml build
 
 #### Alternative: Desktop AppImage Builder (`dev/appimage/`)
 
-For a portable click-to-run desktop experience with **zero host edits** (no `/etc/subuid`/`/etc/subgid`, no `dockerd`, no `sudo`, no AppArmor or cgroup changes), see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md). It bundles a Wails v2 GUI (dark/light theme, config load/save, embedded console, **Cleanup**, and interactive **Chroot Shell**), an ephemeral Stage 0 Debian Trixie MicroVM, non-destructive RAM-snapshot **Boot & Test** (`.qcow2`, `.img`, `.img.xz`, `.img.gz`, `.img.bz2`), and removable-only **Flash USB**.
+For a portable click-to-run desktop experience with **zero host edits** (no `/etc/subuid`/`/etc/subgid`, no `dockerd`, no `sudo`, no AppArmor or cgroup changes), see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md). It bundles a Wails v2 GUI (dark/light theme, config load/save, embedded console, `workspace.img` free-space reporting, selective **Cleanup** across Stage 0 and host targets including per-item `chroots`/`images` pickers and `boot-cache`, and interactive **Chroot & Stage 0 Shell**), an ephemeral Stage 0 Debian Trixie MicroVM, non-destructive RAM-snapshot **Boot & Test** (Graphical Window default with cached sparse decompression for `.img.xz`, `.img.gz`, and `.img.bz2`), and removable-only **Flash USB**.
 
 - **Pre-built AppImage**: https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage ([`.sha256`](https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256))
 - **Or build locally**:
@@ -385,7 +386,7 @@ The current focus is on **User Friendliness (Milestone 3)** and **New Technologi
 
 ### Milestone 4 (Future)
 
-- [x] Rewrite core tooling in Go (`vector`) — in progress, most user-facing commands migrated.
+- [x] Rewrite core tooling in Go (`vector`) — completed (user-facing and build/dev commands migrated).
 - [x] Implement proper CI/CD pipelines and testing.
 - [ ] Migrate to `bootc` or wrapper on top of `ostree` + UKI support, moving away from direct `ostree` usage.
 

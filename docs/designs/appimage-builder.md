@@ -1,7 +1,7 @@
 # AppImage Builder Design (Wails + Stage 0 MicroVM)
 
 Status: Implemented & Verified
-Date: 2026-12-25
+Date: 2026-12-26
 Related: [rootless-build.md](rootless-build.md)
 
 ## Goal
@@ -129,9 +129,11 @@ on `tmpfs`).
      finished chroots.
    - **`vector dev enter` scope**: running `vector dev enter` directly on the
      host targets host/Docker chroots (`out/seeder/chroots/`), not chroots
-     inside `workspace.img`. Use the GUI **Chroot Shell** bar,
-     `--headless --action=enter --chroot=<target>` (idle), or
-     `--attach --chroot=<target>` (active build) for Stage 0 chroots.
+     inside `workspace.img`. Use the GUI **Chroot Shell** bar (**Open Chroot**
+     and **Stage 0 Shell**), `--headless --action=enter --chroot=<target>` /
+     `--headless --action=shell` (idle), or `--attach --chroot=<target>` /
+     `--attach --stage0` (active build) for Stage 0 chroots and manual Stage 0
+     operations.
 
 ## Initramfs & PID 1 Lifecycle (`dev/appimage/stage0/`)
 
@@ -143,8 +145,9 @@ on `tmpfs`).
    for `/dev/vdb`, mounts `rootfs.squashfs` under an `overlayfs` backed by
    `tmpfs`, and runs `exec switch_root /mnt/root /usr/local/sbin/stage0-init.sh`.
 3. `stage0-init.sh` runs as PID 1:
-   - Installs an `EXIT` trap that prints `__MATRIXOS_STAGE0_EXIT=<code>__`,
-     removes `conf/matrixos.conf.d/99-appimage.conf`, syncs, unmounts `private`
+   - Installs an `EXIT` trap that prints `__MATRIXOS_STAGE0_EXIT=<code>__`
+     (suppressed during interactive `enter` and `shell`), removes
+     `conf/matrixos.conf.d/99-appimage.conf`, syncs, unmounts `private`
      and `out/seeder/{binpkgs,distfiles,downloads}` before `/workspace` and
      `/mnt/host-out`, and powers off cleanly (`poweroff -f` with sysrq `o`
      fallback) so PID 1 never triggers a kernel panic.
@@ -158,21 +161,28 @@ on `tmpfs`).
      installs `99-appimage.conf`, mounts any attached host seeder cache 9p
      shares, optionally bind-mounts `/mnt/host-priv` read-only, runs the
      requested action (`check`, `clean`, `clean-chroots`, `list-chroots`,
-     `enter`, or `build`), and copies image artifacts from `Imager.ImagesDir`
-     (queried via `./vector/vector cfg get Imager.ImagesDir`, falling back to
-     `/workspace/matrixos/out/images`) to `/mnt/host-out/`. During `build`, it
+     `enter`, `shell`, or `build`), and copies image artifacts from
+     `Imager.ImagesDir` (queried via `./vector/vector cfg get Imager.ImagesDir`,
+     falling back to `/workspace/matrixos/out/images`) to `/mnt/host-out/`.
+     Chroot discovery delegates to `./vector/vector dev enter --list` (never
+     direct directory globbing); Stage 0 emits `__MATRIXOS_CHROOTS`,
+     `__MATRIXOS_STAGE0_IMAGES`, and `__MATRIXOS_WORKSPACE_SPACE`, and supports
+     selective `CLEAN_CHROOTS` / `CLEAN_IMAGES` allowlists. During `build`, it
      also runs `_live_shell_loop` on `/dev/hvc0` (killing any active shell
-     child group on shutdown); during interactive `enter`, it suppresses the
-     `__MATRIXOS_STAGE0_EXIT=<code>__` sentinel so terminal output stays clean.
+     child group on shutdown); during interactive `enter` and `shell`, it
+     suppresses the `__MATRIXOS_STAGE0_EXIT=<code>__` sentinel so terminal
+     output stays clean.
 
 ## Wails GUI & Config Contract (`dev/appimage/gui/`)
 
 - **Standalone Go module**: `dev/appimage/gui/go.mod` pins `go 1.27.0` and
   depends on `github.com/wailsapp/wails/v2` (built with
   `-tags "desktop,production,webkit2_41"`), `github.com/godbus/dbus/v5`, and
-  `golang.org/x/sys`, referencing `matrixos/vector/lib/{config,filesystems,imager,seeder}`
+  `golang.org/x/sys`, referencing
+  `matrixos/vector/lib/{config,filesystems,imager,ostree,releaser,seeder}`
   via `replace matrixos => ../../..` so root `go.mod` stays completely
-  untouched.
+  untouched (`clean.go` reuses `ostree.GpgSignatureExt` and
+  `releaser.OstreeRootfsSuffix`).
 - **Zero-npm embedded frontend**: `frontend/dist/{index.html,style.css,app.js}`
   is embedded via `//go:embed all:frontend/dist` with no Node.js or bundler
   dependency. It provides:
@@ -195,55 +205,74 @@ on `tmpfs`).
     resume/force flags, repo/key pickers (auto-detecting a non-empty local
     `private/` dir), and Stage 0 VM RAM/CPU/disk controls.
   - Preflight status badges (KVM, QEMU, Stage 0 assets, host RAM/CPUs).
-  - Build-tab **Chroot Shell** bar (`#chrootSelect` with `Workspace Chroots` and
-    `Flavors (latest chroot)` groups, `Refresh`, and **Open Shell**) launching
-    the host terminal directly into `vector dev enter`.
+  - Default window size `1280×960`, `EnableDefaultContextMenu: true` (enabling
+    native right-click copy/paste in terminal and log panes), and
+    `releaseSIGUSR1ForWebKit()` (`dev/appimage/gui/main.go`) to prevent
+    WebKitGTK JavaScriptCore signal-override warnings.
+  - Build-tab **Chroot Shell** bar (`#chrootSelect` with `Workspace Chroots`,
+    plus `Flavors (live build)` shown only while a build is active, `Refresh`,
+    **Open Chroot**, and **Stage 0 Shell**) launching the host terminal
+    directly into `vector dev enter` or a Stage 0 login bash shell.
+  - Cleanup-tab selective checkboxes for Stage 0 `chroots` (from
+    `chroots.json`) and `images` (from `stage0-images.json`), plus host
+    `boot-cache` cleanup.
   - Embedded ANSI terminal (SGR colors, `\r` line overwrite, auto-scroll,
     copy/clear), always-available **Open Output Folder** actions (sidebar, Build
     tab, Boot & Test, and Flash USB with displayed folder path), and an
     actionable completion summary (**Open Output Folder**, **Open Log**,
     **Copy Output Path**, and per-artifact **Boot** / **Flash** quick actions).
 - **Headless & attach CLI modes**:
-  `--headless --action=check|build|clean|clean-chroots|list-chroots|enter ...`
-  (with `--clean-targets=<csv>` for `clean`, `--chroot=<target>` for `enter`,
-  and `--private-keys=""` to opt out of auto-detected local `private/`) plus
-  `--attach [--cache=<dir>] --chroot=<target>` run the exact same
-  `Stage0Runner` / live-socket backend without requiring X11/Wayland, enabling
-  automated CI, interactive terminal access, and live smoke testing.
+  `--headless --action=check|build|clean|clean-chroots|list-chroots|enter|shell ...`
+  (with `--clean-targets=<csv>` including `boot-cache`,
+  `--clean-chroots=<csv>`, and `--clean-images=<csv>` for `clean`,
+  `--chroot=<target>` for `enter`, and `--private-keys=""` to opt out of
+  auto-detected local `private/`) plus
+  `--attach [--cache=<dir>] (--chroot=<target> | --stage0)` run the exact
+  same `Stage0Runner` / live-socket backend without requiring X11/Wayland,
+  enabling automated CI, interactive terminal access, and live smoke testing.
 
-## Interactive Chroot Shell (`dev/appimage/gui/shell.go`)
+## Interactive Chroot & Stage 0 Shell (`dev/appimage/gui/shell.go`)
 
 Provides direct interactive access to seeded chroots inside `workspace.img`
 using `./vector/vector dev enter` (preserving its enter/exit scripts, mounts,
-and environment) in both idle and active-build states:
+and environment), as well as a login bash shell in the Stage 0 VM itself, in
+both idle and active-build states:
 
-- **Idle interactive enter (`--headless --action=enter --chroot=<target>`)**:
+- **Idle interactive enter / shell (`--headless --action=enter --chroot=<target>`, `--headless --action=shell`)**:
   acquires an exclusive non-blocking `flock` on
   `<CacheDir>/run/workspace.lock`, boots QEMU with
   `-chardev stdio,id=char0,signal=off -serial chardev:char0`, switches the host
   TTY to raw mode with initial `TIOCGWINSZ` dimensions (`stty rows/cols`), and
   runs `setsid --wait --ctty` executing `./vector/vector dev enter <target>`
-  with `TERM` (default `xterm-256color`) and `COLORTERM=truecolor`.
-- **Live attach during builds (`--attach [--cache=<dir>] --chroot=<target>`)**:
+  (or a Stage 0 login bash shell) with `TERM` (default `xterm-256color`) and
+  `COLORTERM=truecolor`.
+- **Live attach during builds (`--attach [--cache=<dir>] --chroot=<target>`, `--attach [--cache=<dir>] --stage0`)**:
   `build` attaches `virtio-serial-pci` + `virtconsole` (`name=shell0`) backed by
   `<CacheDir>/run/stage0-shell.sock` inside a `0700` runtime directory. Each
-  attach sends a validated `ENTER <target> <term> <rows> <cols> <nonce>`
-  handshake with a random 16-byte hex nonce (32 hex chars). Inside Stage 0,
-  `_live_shell_loop` runs `setsid --wait --ctty` with
-  `./vector/vector dev enter --skiplock <target>`, emits
-  `__MATRIXOS_SHELL_EOF_<nonce>__` when the session exits, and terminates any
-  active shell process group on `SIGTERM`/`EXIT`. On the host,
-  `streamAttachOutput` uses longest-prefix buffering for zero-latency output
-  without leaking the session sentinel.
-- **Chroot discovery & terminal launcher**: `list-chroots`, `check`, `clean`,
-  and the end of `build` emit `__MATRIXOS_CHROOTS=<name>:<status>,...` (skipping
-  symlinks, `..`, invalid names, and `*.ostree_rootfs`), cached atomically
-  (`0600`) in `<CacheDir>/chroots.json`.
-  **Open Shell** launches the host terminal directly via argv (no shell
-  interpolation), checking `$TERMINAL` first and then `xdg-terminal-exec`,
-  `cosmic-term`, `kgx`, `gnome-terminal`, `konsole`, `alacritty`, `kitty`,
-  `wezterm`, `foot`, `xfce4-terminal`, `mate-terminal`, `terminator`, and
-  `xterm`.
+  attach sends a validated `ENTER <target> <term> <rows> <cols> <nonce>` or
+  `SHELL - <term> <rows> <cols> <nonce>` handshake with a random 16-byte hex
+  nonce (32 hex chars). Inside Stage 0, `_live_shell_loop` runs
+  `setsid --wait --ctty` with `./vector/vector dev enter --skiplock <target>`
+  (or a login bash shell), emits `__MATRIXOS_SHELL_EOF_<nonce>__` when the
+  session exits, and terminates any active shell process group on
+  `SIGTERM`/`EXIT`. On the host, `streamAttachOutput` uses longest-prefix
+  buffering for zero-latency output without leaking the session sentinel.
+- **Chroot discovery, staged images & terminal launcher**: `list-chroots`,
+  `check`, `clean`, and the end of `build` delegate chroot listing to
+  `./vector/vector dev enter --list` (which selects directories from
+  `params.PartialChrootDirs`/`params.CompleteChrootDirs` and skips symlinks
+  and `.`/`..`/`/`, excluding `*.ostree_rootfs` via the `params.sh` regex) and
+  emit `__MATRIXOS_CHROOTS=<name>:<status>,...` (validated in `stage0-init.sh`
+  with `_validate_chroot_name`; `CLEAN_CHROOTS` uses `_validate_seed_chroot_name`
+  which explicitly rejects `*.ostree_rootfs`), cached atomically (`0600`) in
+  `<CacheDir>/chroots.json`. Stage 0 also scans staged image files to emit
+  `__MATRIXOS_STAGE0_IMAGES=...`, cached atomically (`0600`) in
+  `<CacheDir>/stage0-images.json`.
+  **Open Chroot** and **Stage 0 Shell** launch the host terminal directly via
+  argv (no shell interpolation), checking `$TERMINAL` first and then
+  `xdg-terminal-exec`, `cosmic-term`, `kgx`, `gnome-terminal`, `konsole`,
+  `alacritty`, `kitty`, `wezterm`, `foot`, `xfce4-terminal`, `mate-terminal`,
+  `terminator`, and `xterm`.
 
 ## USB Image Flasher (`dev/appimage/gui/flash.go`)
 
@@ -274,17 +303,23 @@ Boots generated or downloaded `.qcow2`, `.img`, `.img.xz`, `.img.gz`, or
 `.img.bz2` images directly on the host with QEMU and UEFI firmware so users can
 verify images immediately without manually decompressing them:
 
-- **Transparent compressed-image sparse unpacking**: streams `.img.xz`
-  (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib `compress/gzip`), or
-  `.img.bz2` (stdlib `compress/bzip2`) into a temporary sparse raw file under
-  `<cacheDir>/testvm-tmp/` (skipping all-zero 64 KiB blocks and preserving
-  trailing zeros via `Truncate` for backup GPT headers), reports progress in the
-  embedded console, supports cancellation, and deletes the temp directory
-  automatically when the VM exits.
+- **Cached compressed-image sparse unpacking (`<CacheDir>/boot-cache/`)**:
+  streams `.img.xz` (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib
+  `compress/gzip`), or `.img.bz2` (stdlib `compress/bzip2`) into a persistent
+  sparse raw file keyed by canonical source path (`<16hex>.img` + `0600`
+  `<16hex>.meta.json` recording source size and mtime), skipping all-zero
+  64 KiB blocks and preserving trailing zeros via `Truncate` for backup GPT
+  headers. Reports progress in the embedded console and supports cancellation;
+  unchanged images skip re-decompression on subsequent boots, while any change
+  to source mtime, size, or cached file size invalidates and re-unpacks
+  atomically. Removable via the **Cleanup** tab's `boot-cache` target (mutually
+  exclusive with active **Boot & Test** sessions).
 
 - **Bundled UEFI firmware**: `vector/tests/data/OVMF_CODE.fd` and
   `OVMF_VARS.fd` are packaged under `usr/share/matrixos-builder/ovmf/`. Each
-  boot copies `OVMF_VARS.fd` to a temp file cleaned up on exit.
+  boot copies `OVMF_VARS.fd` into a per-run temp directory (under
+  `<CacheDir>/testvm-tmp/` when `CacheDir` is set, else the system temp dir)
+  that is deleted automatically when the VM exits.
 - **Non-destructive RAM `-snapshot` overlay**: defaults to QEMU `-snapshot`
   backed by `filesystems.QemuSnapshotTmpDir(1<<30, "")` (checking `/dev/shm`
   first and falling back to a `/tmp/<subdir>` so upstream QEMU never rewrites
@@ -306,13 +341,6 @@ verify images immediately without manually decompressing them:
   host `qemu-system-x86_64` when available) and also supports `serial`
   (embedded console) and `vnc` (`127.0.0.1:5900` via bundled QEMU), plus
   optional localhost SSH port forwarding (`hostfwd=tcp:127.0.0.1:<port>-:22`).
-- **Cached decompression (`<CacheDir>/boot-cache/`)**: compressed `.img.xz`,
-  `.img.gz`, and `.img.bz2` images unpack once into a sparse file keyed by
-  canonical source path (`<16hex>.img` + `0600` `<16hex>.meta.json` recording
-  source size and mtime). Unchanged images skip re-decompression on subsequent
-  boots; any change to source mtime, size, or cached file size invalidates and
-  re-unpacks atomically. Removable via the **Cleanup** tab's `boot-cache`
-  target (mutually exclusive with active **Boot & Test** sessions).
 
 ## Security Model
 
@@ -376,11 +404,21 @@ packaging differ.
 - `dev/appimage/build.sh`: validates `Dockerfile.dockerignore` and invokes
   `docker build --output`.
 - `dev/appimage/test.sh`: runs `dev/appimage/gui` unit tests (`go vet`,
-  `go test -race`) and BATS tests; `--verify-appimage` adds strict SHA-256 and
-  embedded-repo leak checks; `--live` also runs headless Stage 0 KVM MicroVM
-  checks (base runtime, unsigned local-repo `binpkgs` isolation, local-repo +
-  dummy `private`, `list-chroots`, `clean-chroots` alias, and selective
-  `clean`).
+  `go test -race`) and BATS tests. Flags:
+  - `--verify-appimage`: adds strict SHA-256 and embedded-repo leak checks.
+  - `--ui`: runs the GUI loading integration test under Xvfb (native or cached
+    Docker helper), asserting zero GTK markup/critical and JSC signal-override
+    warnings.
+  - `--skip-unit`: skips Go and BATS unit tests (used by `./dev/test.sh`).
+  - `--appimage=<path>`: overrides the AppImage path under test.
+  - `--live`: implies `--verify-appimage` and runs headless Stage 0 KVM
+    MicroVM checks (base runtime, unsigned local-repo `binpkgs` isolation,
+    local-repo + dummy `private`, fake chroot build `99-stage0test`, populated
+    `list-chroots` + sparse disk grow `20G -> 24G`, selective `--clean-chroots`,
+    PTY interactive Stage 0 shell, selective `--clean-images`, `clean-chroots`
+    alias, selective `clean`), plus the `--ui` loading check when Xvfb/xdotool/dbus-run-session
+    or Docker is available (skipped gracefully under `--live` alone; required
+    under `--ui`).
 - `.github/workflows/release-appimage.yml`: triggers on `push` for `appimage-*`
   tags (excluding `appimage-latest`) and on `workflow_dispatch` (which builds,
   runs `--verify-appimage`, and uploads a 7-day workflow artifact without

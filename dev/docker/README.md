@@ -8,6 +8,8 @@ Minimal **Debian Trixie slim** container for running the **Seeder -> Releaser ->
 - [compose.yml](compose.yml) — Non-privileged Compose setup with `cgroup: private`, minimal capabilities dropped to zero via `setpriv --inh-caps=-all` before running `builder`, `/dev/kvm`, and a single `../..:/matrixos` bind mount.
 - [entrypoint.sh](entrypoint.sh) — Matches `builder` UID/GID to the mounted `/matrixos` checkout, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` before `exec`ing the command.
 - [build.sh](build.sh) — Thin wrapper around `docker compose run --rm matrixos-builder ./dev/build.sh`.
+- [entrypoint_test.bats](entrypoint_test.bats) — BATS unit tests for `entrypoint.sh` cgroup delegation (`_setup_cgroup_delegation`) and UID/GID resolution (`_resolve_builder_ids`).
+- [build_test.bats](build_test.bats) — BATS unit tests for `build.sh` argument forwarding and container invocation.
 
 ## Usage
 

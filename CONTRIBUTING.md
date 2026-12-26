@@ -8,10 +8,10 @@ The following areas do not require OSTree, the rootless build host setup, or sig
 
 - The `vector` CLI tool (`vector/` — requires Go to be installed)
 - Shell build scripts and their BATS tests (`dev/`)
-- Documentation (`README.md`, `SECURITY.md`, etc.)
+- Documentation (`README.md`, `build/README.md`, `docs/designs/`, etc.)
 - CI/CD workflows (`.github/workflows/`)
 
-Changes to the build layers (`build/seeders/`), release hooks (`release/`), or image creation (`image/`) require a Linux build host configured for rootless builds (one-time `sudo ./dev/install.sh` on a reflink-capable filesystem such as btrfs/XFS/bcachefs, tools verified by `./vector/vector dev check`, or the portable container under `dev/docker/`), OSTree, and significant disk and RAM. Please discuss these in an issue before starting work.
+Changes to the build layers (`build/seeders/`), release hooks (`release/`), or image creation (`image/`) require a Linux build host configured for rootless builds (one-time `sudo ./dev/install.sh` on a reflink-capable filesystem such as btrfs/XFS/bcachefs, tools verified by `./vector/vector dev check`), the portable container under `dev/docker/`, or the zero-host-edits Desktop AppImage under `dev/appimage/`, plus OSTree and significant disk and RAM. Please discuss these in an issue before starting work.
 
 ## Getting started
 
@@ -24,13 +24,13 @@ cd vector
 go build ./...
 ```
 
-**3. Run all tests** (Go unit tests + BATS shell tests):
+**3. Run all tests** (Go unit tests for `vector/` and `dev/appimage/gui/`, BATS shell tests, and AppImage live/UI tests when built):
 
 ```bash
 ./dev/test.sh
 ```
 
-`go` is required to build and test the vector CLI (steps 2 and 4). `bats` is needed for the shell tests but optional — `./dev/test.sh` skips them gracefully if `bats` is not installed.
+`go` is required to build and test the vector CLI (steps 2 and 4) and the standalone `dev/appimage/gui/` module (`go -C dev/appimage/gui build/vet/test`). `bats` is needed for the shell tests but optional — `./dev/test.sh` skips them gracefully if `bats` is not installed. If `out/appimage/matrixOS-Builder-x86_64.AppImage` exists, `./dev/test.sh` automatically runs its live Stage 0 and UI loading integration tests; pass `--no-live` to skip them or `--live` to require them.
 
 **4. Run Go checks:**
 
