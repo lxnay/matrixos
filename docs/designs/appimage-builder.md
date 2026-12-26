@@ -2,7 +2,7 @@
 
 Status: Implemented & Verified
 Date: 2026-12-25
-Related: [rootless-seeding.md](rootless-seeding.md), [rootless-releases.md](rootless-releases.md), [rootless-imager.md](rootless-imager.md)
+Related: [rootless-build.md](rootless-build.md)
 
 ## Goal
 

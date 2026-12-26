@@ -326,7 +326,7 @@ You can also run builds directly on a Linux host (useful for local development, 
 sudo ./dev/install.sh
 ```
 
-Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. `dev/install.sh` requires a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) and checks CPU virtualization / `/dev/kvm` access (warning with nested-virtualization hints for AMD Ryzen / Intel hosts when unavailable). See [docs/designs/rootless-seeding.md](docs/designs/rootless-seeding.md), [docs/designs/rootless-releases.md](docs/designs/rootless-releases.md), and [docs/designs/rootless-imager.md](docs/designs/rootless-imager.md) for architecture details.
+Verify prerequisites at any time as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. `dev/install.sh` requires a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) and checks CPU virtualization / `/dev/kvm` access (warning with nested-virtualization hints for AMD Ryzen / Intel hosts when unavailable). See [docs/designs/rootless-build.md](docs/designs/rootless-build.md) for architecture details.
 
 - **Rootless seeding**: `./dev/build.sh seeds` (or `./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose`)
 - **Rootless releases**: `./dev/build.sh releases` (or `./dev/build.sh releases --only-seeders=00-bedrock,10-server --verbose`)

@@ -14,7 +14,7 @@ The heart of the build system is the `vector build seeds` command (located at `v
 
 ### Usage
 
-Seeders run **rootless** (no `sudo` required) after running the one-time host setup script `sudo ./dev/install.sh`. Verify prerequisites with `./dev/install.sh --check`. See [docs/designs/rootless-seeding.md](../docs/designs/rootless-seeding.md) for how multi-UID user namespaces, synthetic `/dev`, pristine `/sys`, reflinks, and rootless cgroups v2 work.
+Seeders run **rootless** (no `sudo` required) after running the one-time host setup script `sudo ./dev/install.sh`. Verify prerequisites with `./dev/install.sh --check`. See [docs/designs/rootless-build.md](../docs/designs/rootless-build.md) for how multi-UID user namespaces, synthetic `/dev`, pristine `/sys`, reflinks, and rootless cgroups v2 work.
 
 While typically invoked via `./dev/build.sh seeds`, `vector build seeds` can be run manually for debugging or specific build tasks:
 

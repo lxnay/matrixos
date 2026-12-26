@@ -11,7 +11,7 @@ description: >-
 
 Use this workflow to build matrixOS seed chroots directly on a Linux host without root privileges via multi-UID user namespaces, delegated systemd user cgroups v2, pristine `/sys`, synthetic `/dev`, and btrfs/XFS reflinks. For portable containerized builds (the recommended primary workflow), use the [matrixos-docker-build](../matrixos-docker-build/SKILL.md) skill instead.
 
-Design reference: [docs/designs/rootless-seeding.md](../../../docs/designs/rootless-seeding.md).
+Design reference: [docs/designs/rootless-build.md](../../../docs/designs/rootless-build.md).
 
 ## Step 1: Pre-Flight Verification
 
