@@ -699,7 +699,7 @@ func withFakeInstallRoot(t *testing.T) {
 		"chroot", "cryptsetup", "findmnt", "fstrim", "gpg",
 		"mkfs.vfat", "mkfs.btrfs", "openssl", "ostree", "partprobe",
 		"qemu-img", "qemu-system-x86_64", "sgdisk", "unshare",
-		"udevadm", "xz",
+		"udevadm", "xz", "zstd",
 	} {
 		if err := os.WriteFile(binDir+"/"+exe, nil, 0o755); err != nil {
 			t.Fatal(err)

@@ -121,7 +121,7 @@ func TestConfigAccessors(t *testing.T) {
 		{"ImageSize", im.ImageSize, "32G"},
 		{"EfiPartitionSize", im.EfiPartitionSize, "200M"},
 		{"BootPartitionSize", im.BootPartitionSize, "1G"},
-		{"Compressor", im.Compressor, "xz -f -0 -T0 --check=crc32 --block-size=16MiB"},
+		{"Compressor", im.Compressor, "zstd -f --rm -T0 -3"},
 		{"EspPartitionType", im.EspPartitionType, "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"},
 		{"BootPartitionType", im.BootPartitionType, "BC13C2FF-59E6-4262-A352-B275FD6F7172"},
 		{"RootPartitionType", im.RootPartitionType, "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709"},

@@ -315,6 +315,7 @@ var imagerBaseExecutables = []string{
 	"udevadm",
 	"unshare",
 	"xz",
+	"zstd",
 }
 
 // VerifyDistroRootfsEnvironmentSetup checks the typical distro binaries and dirs

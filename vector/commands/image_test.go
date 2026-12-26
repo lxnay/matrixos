@@ -254,7 +254,7 @@ func requireImagerTools(t *testing.T) {
 		"chroot", "cryptsetup", "findmnt", "fstrim", "gpg", "mcopy",
 		"mkfs.btrfs", "mkfs.ext4", "mkfs.vfat", "openssl", "ostree",
 		"partprobe", "qemu-img", "qemu-system-x86_64", "sfdisk",
-		"sgdisk", "unshare", "udevadm", "xz",
+		"sgdisk", "unshare", "udevadm", "xz", "zstd",
 	} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("skipping: required tool %q not found in PATH", tool)

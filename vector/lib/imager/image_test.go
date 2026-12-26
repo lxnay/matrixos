@@ -20,7 +20,7 @@ func baseImageConfig() *config.MockConfig {
 			"Imager.ImageSize":                      {"32G"},
 			"Imager.EfiPartitionSize":               {"200M"},
 			"Imager.BootPartitionSize":              {"1G"},
-			"Imager.Compressor":                     {"xz -f -0 -T0 --check=crc32 --block-size=16MiB"},
+			"Imager.Compressor":                     {"zstd -f --rm -T0 -3"},
 			"Imager.EspPartitionType":               {"C12A7328-F81F-11D2-BA4B-00A0C93EC93B"},
 			"Imager.BootPartitionType":              {"BC13C2FF-59E6-4262-A352-B275FD6F7172"},
 			"Imager.RootPartitionType":              {"4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709"},

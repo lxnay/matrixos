@@ -117,11 +117,11 @@ func TestProductionizeImageBasic(t *testing.T) {
 	im.SetStdout(&stdout)
 	im.SetStderr(&bytes.Buffer{})
 
-	// Mock runner: simulate xz creating the compressed file.
+	// Mock runner: simulate zstd creating the compressed file.
 	im.runner = func(cmd *runner.Cmd) error {
 		for _, a := range cmd.Args {
 			if strings.HasSuffix(a, ".img") {
-				os.WriteFile(a+".xz", []byte("compressed"), 0644)
+				os.WriteFile(a+".zst", []byte("compressed"), 0644)
 			}
 		}
 		return nil
@@ -199,11 +199,11 @@ func TestProductionizeImageWithCompression(t *testing.T) {
 	im.SetStdout(&stdout)
 	im.SetStderr(&bytes.Buffer{})
 
-	// Mock runner that creates the compressed file xz would produce.
+	// Mock runner that creates the compressed file zstd would produce.
 	im.runner = func(cmd *runner.Cmd) error {
 		for _, a := range cmd.Args {
 			if strings.HasSuffix(a, ".img") {
-				os.WriteFile(a+".xz", []byte("compressed"), 0644)
+				os.WriteFile(a+".zst", []byte("compressed"), 0644)
 			}
 		}
 		return nil
@@ -221,7 +221,7 @@ func TestProductionizeImageWithCompression(t *testing.T) {
 
 	foundCompressed := false
 	for _, a := range artifacts {
-		if strings.HasSuffix(a, ".xz") || strings.HasSuffix(a, ".img") {
+		if strings.HasSuffix(a, ".zst") || strings.HasSuffix(a, ".img") {
 			foundCompressed = true
 			break
 		}
@@ -334,10 +334,10 @@ func TestProductionizeImageWithQcow2(t *testing.T) {
 				os.WriteFile(qcow2Path, []byte("qcow2 data"), 0644)
 			}
 		default:
-			// xz or other compressor: create compressed file.
+			// zstd or other compressor: create compressed file.
 			for _, a := range cmd.Args {
 				if strings.HasSuffix(a, ".img") {
-					os.WriteFile(a+".xz", []byte("compressed"), 0644)
+					os.WriteFile(a+".zst", []byte("compressed"), 0644)
 				}
 			}
 		}
@@ -781,7 +781,7 @@ func TestMaybeGenerateGpgSignatures(t *testing.T) {
 		os.WriteFile(pubKeyPath, []byte("fake-pubkey"), 0644)
 		imagePath := filepath.Join(tmpDir, "test.img")
 		os.WriteFile(imagePath, []byte("fake-image"), 0644)
-		compressedPath := imagePath + ".xz"
+		compressedPath := imagePath + ".zst"
 		os.WriteFile(compressedPath, []byte("compressed"), 0644)
 
 		cfg := baseImageConfig()
@@ -805,7 +805,7 @@ func TestMaybeGenerateGpgSignatures(t *testing.T) {
 		// Should have signed compressed image + pubkey artifacts.
 		foundSigned := false
 		for _, a := range artifacts {
-			if strings.HasSuffix(a, ".asc") && strings.Contains(a, ".xz") {
+			if strings.HasSuffix(a, ".asc") && strings.Contains(a, ".zst") {
 				foundSigned = true
 			}
 		}
@@ -978,7 +978,7 @@ func TestBuildSha256sumsCompressedImage(t *testing.T) {
 	tmpDir := t.TempDir()
 	imagePath := filepath.Join(tmpDir, "test.img")
 	os.WriteFile(imagePath, []byte("test data"), 0644)
-	compressedPath := imagePath + ".xz"
+	compressedPath := imagePath + ".zst"
 	os.WriteFile(compressedPath, []byte("compressed data"), 0644)
 
 	cfg := baseImageConfig()
@@ -996,8 +996,8 @@ func TestBuildSha256sumsCompressedImage(t *testing.T) {
 	if len(paths) != 1 {
 		t.Fatalf("expected 1 sha256 path, got %d", len(paths))
 	}
-	if !strings.HasSuffix(paths[0], ".xz.sha256") {
-		t.Errorf("expected .xz.sha256 suffix, got %s", paths[0])
+	if !strings.HasSuffix(paths[0], ".zst.sha256") {
+		t.Errorf("expected .zst.sha256 suffix, got %s", paths[0])
 	}
 }
 
@@ -1108,16 +1108,16 @@ func TestProductionizeImageWithImageTests(t *testing.T) {
 	im.SetStdout(&stdout)
 	im.SetStderr(&bytes.Buffer{})
 
+	// No test dir exists, so TestImage will be a no-op (no error).
 	im.runner = func(cmd *runner.Cmd) error {
 		for _, a := range cmd.Args {
 			if strings.HasSuffix(a, ".img") {
-				os.WriteFile(a+".xz", []byte("compressed"), 0644)
+				os.WriteFile(a+".zst", []byte("compressed"), 0644)
 			}
 		}
 		return nil
 	}
 
-	// No test dir exists, so TestImage will be a no-op (no error).
 	artifacts, err := im.productionizeImage("1.0.0", []string{"pkg1"})
 	if err != nil {
 		t.Fatalf("productionizeImage failed: %v", err)

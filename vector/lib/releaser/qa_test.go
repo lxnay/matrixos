@@ -327,7 +327,7 @@ func makeStubEnvironment(t *testing.T, imageDir string) {
 		"find", "findmnt", "fstrim", "gpg",
 		"mkfs.btrfs", "mkfs.vfat", "openssl", "ostree",
 		"partprobe", "qemu-img", "qemu-system-x86_64", "sgdisk",
-		"udevadm", "unshare", "wget", "xz",
+		"udevadm", "unshare", "wget", "xz", "zstd",
 	}
 
 	// Place all executables under <imageDir>/usr/bin/.

@@ -144,22 +144,45 @@ func (im *Imager) BuildImagePathWithReleaseVersion(releaseVersion string) (strin
 	return im.buildImagePath(suffix)
 }
 
+func compressorExtension(bin string) string {
+	switch filepath.Base(bin) {
+	case "zstd":
+		return ".zst"
+	case "xz":
+		return ".xz"
+	case "gzip":
+		return ".gz"
+	case "bzip2":
+		return ".bz2"
+	default:
+		return "." + filepath.Base(bin)
+	}
+}
+
+func (im *Imager) compressorParts() ([]string, error) {
+	compressor, err := im.Compressor()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get compressor: %w", err)
+	}
+	if compressor == "" {
+		return nil, errors.New("missing compressor parameter")
+	}
+	parts := strings.Fields(compressor)
+	if len(parts) == 0 {
+		return nil, errors.New("invalid compressor parameters: empty command")
+	}
+	return parts, nil
+}
+
 func (im *Imager) CompressedImagePath() (string, error) {
 	if err := im.validateImageModeForCreation(); err != nil {
 		return "", err
 	}
-	compressor, err := im.Compressor()
+	parts, err := im.compressorParts()
 	if err != nil {
-		return "", fmt.Errorf("failed to get compressor: %w", err)
+		return "", err
 	}
-	if compressor == "" {
-		return "", errors.New("missing compressor parameter")
-	}
-	parts := strings.Fields(compressor)
-	if len(parts) == 0 {
-		return "", errors.New("invalid compressor parameters: empty command")
-	}
-	return im.imagePath + "." + parts[0], nil
+	return im.imagePath + compressorExtension(parts[0]), nil
 }
 
 func (im *Imager) CompressImage() error {
@@ -167,11 +190,10 @@ func (im *Imager) CompressImage() error {
 	if err != nil {
 		return err
 	}
-	compressor, err := im.Compressor()
+	parts, err := im.compressorParts()
 	if err != nil {
-		return fmt.Errorf("failed to get compressor: %w", err)
+		return err
 	}
-	parts := strings.Fields(compressor)
 
 	args := append(parts[1:], im.imagePath)
 	cmd := &runner.Cmd{
@@ -192,11 +214,22 @@ func (im *Imager) CompressImage() error {
 
 // CompressedRawImageExts returns the supported compressed raw image extensions.
 func CompressedRawImageExts() []string {
-	return []string{".img.xz", ".img.gz", ".img.bz2"}
+	return []string{".img.zst", ".img.zstd", ".img.xz", ".img.gz", ".img.bz2"}
+}
+
+func formatSupportedRawExts(includeQcow2 bool) string {
+	exts := CompressedRawImageExts()
+	parts := make([]string, 0, len(exts)+2)
+	if includeQcow2 {
+		parts = append(parts, ".qcow2")
+	}
+	parts = append(parts, ".img")
+	parts = append(parts, exts...)
+	return strings.Join(parts, ", ")
 }
 
 // Qcow2OutputName returns the canonical .img.qcow2 basename for a raw or
-// compressed raw image filename (.img, .img.xz, .img.gz, .img.bz2).
+// compressed raw image filename (.img, .img.zst, .img.zstd, .img.xz, .img.gz, .img.bz2).
 func Qcow2OutputName(srcName string) (string, error) {
 	if srcName == "" || strings.ContainsAny(srcName, `/\`) {
 		return "", fmt.Errorf("invalid image filename %q", srcName)
@@ -209,7 +242,7 @@ func Qcow2OutputName(srcName string) (string, error) {
 		}
 	}
 	if !strings.HasSuffix(base, ".img") || len(base) <= len(".img") {
-		return "", fmt.Errorf("unsupported image format %q: expected .img, .img.xz, .img.gz, or .img.bz2", srcName)
+		return "", fmt.Errorf("unsupported image format %q: expected %s", srcName, formatSupportedRawExts(false))
 	}
 	return base + ".qcow2", nil
 }
@@ -312,22 +345,31 @@ func (im *Imager) ShowImageTestInfo(artifacts []string) error {
 
 	vmImage := im.imagePath
 	flashImage := im.imagePath
-	compressed := false
+	decompressCmd := ""
 	for _, a := range artifacts {
 		switch {
 		case strings.HasSuffix(a, ".img.qcow2"):
 			vmImage = a
+		case strings.HasSuffix(a, ".img.zst"), strings.HasSuffix(a, ".img.zstd"):
+			flashImage = a
+			decompressCmd = "zstd -dc"
 		case strings.HasSuffix(a, ".img.xz"):
 			flashImage = a
-			compressed = true
+			decompressCmd = "xz -dc"
+		case strings.HasSuffix(a, ".img.gz"):
+			flashImage = a
+			decompressCmd = "gzip -dc"
+		case strings.HasSuffix(a, ".img.bz2"):
+			flashImage = a
+			decompressCmd = "bzip2 -dc"
 		}
 	}
 
 	im.Print("How to test:\n")
 	im.Print("    # vector dev vm -image %s -memory 8G -interactive\n", vmImage)
 	im.Print("To move to a USB stick:\n")
-	if compressed {
-		im.Print("    xz -dc %s | dd of=/dev/sdX bs=4M conv=fsync status=progress\n", flashImage)
+	if decompressCmd != "" {
+		im.Print("    %s %s | dd of=/dev/sdX bs=4M conv=fsync status=progress\n", decompressCmd, flashImage)
 	} else {
 		im.Print("    dd if=%s of=/dev/sdX bs=4M conv=fsync status=progress\n", flashImage)
 	}

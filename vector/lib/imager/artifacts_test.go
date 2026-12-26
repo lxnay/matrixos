@@ -123,7 +123,7 @@ func TestBuildImagePathWithReleaseVersion(t *testing.T) {
 // --- CompressedImagePath Tests ---
 
 func TestCompressedImagePath(t *testing.T) {
-	t.Run("XZ", func(t *testing.T) {
+	t.Run("ZstdDefault", func(t *testing.T) {
 		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
 		im.imagePath = "/tmp/test.img"
 		im.mode = ModeCreateImageFile
@@ -131,24 +131,36 @@ func TestCompressedImagePath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("error: %v", err)
 		}
-		// Default compressor is "xz -f -0 -T0 --check=crc32 --block-size=16MiB", so extension should be .xz
-		if result != "/tmp/test.img.xz" {
-			t.Errorf("got %q, want /tmp/test.img.xz", result)
+		// Default compressor is "zstd -f --rm -T0 -3", so extension should be .zst
+		if result != "/tmp/test.img.zst" {
+			t.Errorf("got %q, want /tmp/test.img.zst", result)
 		}
 	})
 
-	t.Run("Zstd", func(t *testing.T) {
-		cfg := baseImageConfig()
-		cfg.Items["Imager.Compressor"] = []string{"zstd -3"}
-		im := newTestImager(cfg, &ostree.MockOstree{})
-		im.imagePath = "/tmp/test.img"
-		im.mode = ModeCreateImageFile
-		result, err := im.CompressedImagePath()
-		if err != nil {
-			t.Fatalf("error: %v", err)
+	t.Run("CompressorExtensions", func(t *testing.T) {
+		cases := []struct {
+			cmd  string
+			want string
+		}{
+			{"/usr/bin/zstd -f --rm -T0 -3", "/tmp/test.img.zst"},
+			{"xz -f -0 -T0", "/tmp/test.img.xz"},
+			{"gzip -6", "/tmp/test.img.gz"},
+			{"bzip2 -9", "/tmp/test.img.bz2"},
+			{"lz4 -1", "/tmp/test.img.lz4"},
 		}
-		if result != "/tmp/test.img.zstd" {
-			t.Errorf("got %q, want /tmp/test.img.zstd", result)
+		for _, tc := range cases {
+			cfg := baseImageConfig()
+			cfg.Items["Imager.Compressor"] = []string{tc.cmd}
+			im := newTestImager(cfg, &ostree.MockOstree{})
+			im.imagePath = "/tmp/test.img"
+			im.mode = ModeCreateImageFile
+			result, err := im.CompressedImagePath()
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", tc.cmd, err)
+			}
+			if result != tc.want {
+				t.Errorf("%q: got %q, want %q", tc.cmd, result, tc.want)
+			}
 		}
 	})
 
@@ -215,7 +227,9 @@ func TestCompressImage(t *testing.T) {
 		tmpDir := t.TempDir()
 		imgPath := filepath.Join(tmpDir, "test.img")
 		// Create the expected output file so the existence check passes.
-		os.WriteFile(imgPath+".xz", []byte("compressed"), 0644)
+		if err := os.WriteFile(imgPath+".zst", []byte("compressed"), 0644); err != nil {
+			t.Fatal(err)
+		}
 
 		runner := runner.NewMockRunner()
 		im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, runner)
@@ -226,14 +240,14 @@ func TestCompressImage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CompressImage() error: %v", err)
 		}
-		if len(runner.Calls) < 1 {
-			t.Fatal("expected at least 1 runner call")
+		if len(runner.Calls) != 1 {
+			t.Fatalf("expected 1 runner call, got %d", len(runner.Calls))
 		}
-		if runner.Calls[0].Name != "xz" {
-			t.Errorf("expected xz command, got %q", runner.Calls[0].Name)
+		if runner.Calls[0].Name != "zstd" {
+			t.Errorf("expected zstd command, got %q", runner.Calls[0].Name)
 		}
 		args := runner.Calls[0].Args
-		wantArgs := []string{"-f", "-0", "-T0", "--check=crc32", "--block-size=16MiB", imgPath}
+		wantArgs := []string{"-f", "--rm", "-T0", "-3", imgPath}
 		if !slices.Equal(args, wantArgs) {
 			t.Fatalf("got args %v, want %v", args, wantArgs)
 		}
@@ -368,10 +382,12 @@ func TestCreateQcow2Image(t *testing.T) {
 func TestQcow2Helpers(t *testing.T) {
 	t.Run("OutputName", func(t *testing.T) {
 		valid := map[string]string{
-			"matrixos.img":     "matrixos.img.qcow2",
-			"matrixos.img.xz":  "matrixos.img.qcow2",
-			"matrixos.img.gz":  "matrixos.img.qcow2",
-			"matrixos.img.bz2": "matrixos.img.qcow2",
+			"matrixos.img":      "matrixos.img.qcow2",
+			"matrixos.img.zst":  "matrixos.img.qcow2",
+			"matrixos.img.zstd": "matrixos.img.qcow2",
+			"matrixos.img.xz":   "matrixos.img.qcow2",
+			"matrixos.img.gz":   "matrixos.img.qcow2",
+			"matrixos.img.bz2":  "matrixos.img.qcow2",
 		}
 		for in, want := range valid {
 			got, err := Qcow2OutputName(in)
@@ -382,7 +398,7 @@ func TestQcow2Helpers(t *testing.T) {
 				t.Errorf("Qcow2OutputName(%q) = %q, want %q", in, got, want)
 			}
 		}
-		invalid := []string{"", ".img", ".img.xz", "matrixos.qcow2", "matrixos.img.qcow2", "matrixos.img.zstd", "dir/matrixos.img", `dir\matrixos.img`, "matrixos.iso"}
+		invalid := []string{"", ".img", ".img.zst", ".img.zstd", ".img.xz", "matrixos.qcow2", "matrixos.img.qcow2", "dir/matrixos.img", `dir\matrixos.img`, "matrixos.iso"}
 		for _, in := range invalid {
 			if _, err := Qcow2OutputName(in); err == nil {
 				t.Errorf("Qcow2OutputName(%q) expected error, got nil", in)
@@ -502,25 +518,39 @@ func TestShowImageTestInfo(t *testing.T) {
 	im.mode = ModeCreateImageFile
 	im.SetStdout(&out)
 
-	if err := im.ShowImageTestInfo([]string{"/tmp/test.img.qcow2", "/tmp/test.img.xz"}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	got := out.String()
-	if !strings.Contains(got, "vector dev vm -image /tmp/test.img.qcow2") {
-		t.Errorf("expected qcow2 VM hint, got:\n%s", got)
-	}
-	if !strings.Contains(got, "xz -dc /tmp/test.img.xz | dd of=/dev/sdX bs=4M conv=fsync status=progress") {
-		t.Errorf("expected xz flash hint with conv=fsync, got:\n%s", got)
-	}
-	if strings.Contains(got, "sparse") {
-		t.Errorf("compressed flash hint must not recommend sparse writes, got:\n%s", got)
+	for _, tc := range []struct {
+		ext string
+		cmd string
+	}{
+		{".img.zst", "zstd -dc"},
+		{".img.zstd", "zstd -dc"},
+		{".img.xz", "xz -dc"},
+		{".img.gz", "gzip -dc"},
+		{".img.bz2", "bzip2 -dc"},
+	} {
+		out.Reset()
+		art := "/tmp/test" + tc.ext
+		if err := im.ShowImageTestInfo([]string{"/tmp/test.img.qcow2", art}); err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.ext, err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "vector dev vm -image /tmp/test.img.qcow2") {
+			t.Errorf("%s: expected qcow2 VM hint, got:\n%s", tc.ext, got)
+		}
+		wantFlash := tc.cmd + " " + art + " | dd of=/dev/sdX bs=4M conv=fsync status=progress"
+		if !strings.Contains(got, wantFlash) {
+			t.Errorf("%s: expected flash hint %q, got:\n%s", tc.ext, wantFlash, got)
+		}
+		if strings.Contains(got, "sparse") {
+			t.Errorf("%s: compressed flash hint must not recommend sparse writes, got:\n%s", tc.ext, got)
+		}
 	}
 
 	out.Reset()
 	if err := im.ShowImageTestInfo(nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	got = out.String()
+	got := out.String()
 	if !strings.Contains(got, "vector dev vm -image /tmp/test.img") {
 		t.Errorf("expected raw VM hint, got:\n%s", got)
 	}

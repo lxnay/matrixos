@@ -220,6 +220,10 @@ func TestImageFileNamePattern(t *testing.T) {
 		"matrixos_amd64_dev_server-20260302.img.pubkey.asc",
 		// bare .img
 		"matrixos_amd64_dev_server-20260320.img",
+		// .img.zst variants
+		"matrixos_amd64_dev_server-20260320.img.zst",
+		"matrixos_amd64_dev_server-20260320.img.zst.asc",
+		"matrixos_amd64_dev_server-20260320.img.zst.sha256",
 		// .img.zstd variants
 		"matrixos_amd64_dev_server-20260320.img.zstd",
 		"matrixos_amd64_dev_server-20260320.img.zstd.asc",

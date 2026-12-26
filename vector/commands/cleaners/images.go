@@ -15,7 +15,7 @@ import (
 const (
 
 	// ImageFileNamePattern defines a regexp string to match for matrixOS image file names.
-	ImageFileNamePattern = "(matrixos.*)-([0-9]{8}).img(.xz|.zstd|.gz|.bz2|.qcow2|)(.pubkey.asc|.asc|.sha256|.packages.txt|)"
+	ImageFileNamePattern = "(matrixos.*)-([0-9]{8}).img(.zstd|.zst|.xz|.gz|.bz2|.qcow2|)(.pubkey.asc|.asc|.sha256|.packages.txt|)"
 )
 
 type ImagesCleaner struct {
@@ -74,8 +74,8 @@ func filterEntry(regex *regexp.Regexp, path string, entry os.DirEntry, stdout, s
 func buildBuckets(candidates []string, regex *regexp.Regexp, stdout, stderr io.Writer) map[string]map[string][]string {
 	// This looks like:
 	// "matrixos_amd64_dev_gnome" -> 20260125 -> [
-	// 		.../matrixos_amd64_dev_gnome-20260125.img.xz,
-	// 		.../matrixos_amd64_dev_gnome-20260125.img.xz.asc,
+	// 		.../matrixos_amd64_dev_gnome-20260125.img.zst,
+	// 		.../matrixos_amd64_dev_gnome-20260125.img.zst.asc,
 	//      ...,
 	// ]
 	buckets := make(map[string]map[string][]string)
