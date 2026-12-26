@@ -242,6 +242,49 @@ func TestWipeWorkspaceCacheRejectsEmptyDir(t *testing.T) {
 	}
 }
 
+func TestParseMeminfoGiB(t *testing.T) {
+	total, avail, hasAvail := parseMeminfoGiB("MemTotal:       32852992 kB\nMemFree:         2000000 kB\nMemAvailable:   25165824 kB\n")
+	if total != 31 || avail != 24 || !hasAvail {
+		t.Fatalf("parseMeminfoGiB = (%d, %d, %t), want (31, 24, true)", total, avail, hasAvail)
+	}
+	// Sub-1-GiB MemAvailable must preserve hasAvail=true with avail=0.
+	total, avail, hasAvail = parseMeminfoGiB("MemTotal:       32852992 kB\nMemAvailable:     900000 kB\n")
+	if total != 31 || avail != 0 || !hasAvail {
+		t.Fatalf("parseMeminfoGiB <1 GiB = (%d, %d, %t), want (31, 0, true)", total, avail, hasAvail)
+	}
+	// MemAvailable > MemTotal is clamped to MemTotal.
+	total, avail, hasAvail = parseMeminfoGiB("MemTotal:       16777216 kB\nMemAvailable:   33554432 kB\n")
+	if total != 16 || avail != 16 || !hasAvail {
+		t.Fatalf("parseMeminfoGiB clamped = (%d, %d, %t), want (16, 16, true)", total, avail, hasAvail)
+	}
+	// Missing MemAvailable reports hasAvail=false.
+	total, avail, hasAvail = parseMeminfoGiB("MemTotal:       16777216 kB\n")
+	if total != 16 || avail != 0 || hasAvail {
+		t.Fatalf("parseMeminfoGiB without MemAvailable = (%d, %d, %t), want (16, 0, false)", total, avail, hasAvail)
+	}
+	// Malformed lines, wrong unit, or negative values are ignored.
+	total, avail, hasAvail = parseMeminfoGiB("MemTotal: bad\nMemAvailable: -5 kB\n")
+	if total != 0 || avail != 0 || hasAvail {
+		t.Fatalf("parseMeminfoGiB malformed = (%d, %d, %t), want (0, 0, false)", total, avail, hasAvail)
+	}
+	total, avail, hasAvail = parseMeminfoGiB("MemTotal: 16777216 MB\nMemAvailable: 8388608 MB\n")
+	if total != 0 || avail != 0 || hasAvail {
+		t.Fatalf("parseMeminfoGiB wrong unit = (%d, %d, %t), want (0, 0, false)", total, avail, hasAvail)
+	}
+	total, avail, hasAvail = parseMeminfoGiB("MemTotal: 16777216\nMemAvailable: 8388608 kB extra\n")
+	if total != 0 || avail != 0 || hasAvail {
+		t.Fatalf("parseMeminfoGiB non-3-field = (%d, %d, %t), want (0, 0, false)", total, avail, hasAvail)
+	}
+
+	// BuildQemuArgs enforces canonical VM bounds.
+	if _, err := BuildQemuArgs(QemuOptions{MemoryGiB: maxVMMemoryGiB + 1, CPUs: 2}); err == nil {
+		t.Fatal("expected BuildQemuArgs to reject oversized MemoryGiB")
+	}
+	if _, err := BuildQemuArgs(QemuOptions{MemoryGiB: 4, CPUs: maxVMCPUs + 1}); err == nil {
+		t.Fatal("expected BuildQemuArgs to reject oversized CPUs")
+	}
+}
+
 func TestGrowWorkspaceDiskHelpers(t *testing.T) {
 	dir := t.TempDir()
 	// Missing workspace.img fails without creating workspace.img or run/workspace.lock.

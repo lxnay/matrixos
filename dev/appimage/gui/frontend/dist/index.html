@@ -110,21 +110,23 @@
 
       <div class="card">
         <h2>Stage 0 VM &amp; Storage</h2>
-        <div class="three-col">
-          <label class="field">
-            <span>RAM (GiB)</span>
-            <input type="number" id="vmMemoryGiB" min="2" max="256" value="8">
-          </label>
-          <label class="field">
-            <span>vCPUs</span>
-            <input type="number" id="vmCPUs" min="1" max="128" value="4">
-          </label>
-          <label class="field">
-            <span>Disk (GiB)</span>
-            <input type="number" id="diskSizeGiB" min="20" max="2048" value="300">
-          </label>
+        <div class="knob-row">
+          <label class="knob-label" for="vmMemoryRange">RAM (GiB)</label>
+          <input type="range" id="vmMemoryRange" min="2" max="256" step="1" value="8">
+          <input type="number" id="vmMemoryGiB" min="2" max="256" value="8" aria-label="Stage 0 VM RAM in GiB">
+          <span id="vm-ram-cap" class="knob-cap"></span>
         </div>
-        <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM hardware acceleration</label>
+        <div class="knob-row">
+          <label class="knob-label" for="vmCPUsRange">vCPUs</label>
+          <input type="range" id="vmCPUsRange" min="1" max="128" step="1" value="4">
+          <input type="number" id="vmCPUs" min="1" max="128" value="4" aria-label="Stage 0 VM vCPUs">
+          <span id="vm-cpu-cap" class="knob-cap"></span>
+        </div>
+        <div class="disk-kvm-row">
+          <label class="knob-label" for="diskSizeGiB">Disk (GiB)</label>
+          <input type="number" id="diskSizeGiB" class="disk-input" min="20" max="2048" value="300">
+          <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM acceleration</label>
+        </div>
         <div class="field">
           <label for="cacheDir">Cache Dir (sparse btrfs workspace.img)</label>
           <div class="input-row">

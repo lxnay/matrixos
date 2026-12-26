@@ -109,21 +109,21 @@ h2 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spac
   display: grid;
   grid-template-columns: 400px 1fr;
   gap: 12px;
-  padding: 12px;
+  padding: 8px 12px;
 }
 
 .panel { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
-.config-panel { overflow-y: auto; padding-right: 4px; gap: 8px; }
-.config-panel .card { padding: 9px 11px; }
-.config-panel h2 { margin-bottom: 6px; }
-.config-panel .field { gap: 3px; margin-bottom: 6px; }
+.config-panel { overflow-y: auto; padding-right: 4px; gap: 6px; }
+.config-panel .card { padding: 7px 10px; }
+.config-panel h2 { margin-bottom: 4px; }
+.config-panel .field { gap: 2px; margin-bottom: 4px; }
 .config-panel input[type="text"],
 .config-panel input[type="password"],
-.config-panel input[type="number"] { padding: 4px 8px; }
-.config-panel select { padding-top: 4px; padding-bottom: 4px; }
-.config-panel .inline-check { margin-top: 4px; }
-.config-panel .inline-check + .field { margin-top: 4px; }
-.config-panel .checks-grid { gap: 4px; margin-top: 4px; }
+.config-panel input[type="number"] { padding: 3px 7px; }
+.config-panel select { padding-top: 3px; padding-bottom: 3px; }
+.config-panel .inline-check { margin-top: 3px; }
+.config-panel .inline-check + .field { margin-top: 3px; }
+.config-panel .checks-grid { gap: 3px; margin-top: 3px; }
 
 .tabs {
   display: flex;
@@ -165,6 +165,15 @@ h2 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spac
 .workspace-space-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
 .workspace-space-row .field-hint { margin-top: 0; min-width: 0; }
 .workspace-space-row button { flex-shrink: 0; }
+.knob-row { display: grid; grid-template-columns: 60px 1fr 64px 76px; align-items: center; gap: 6px; margin-bottom: 4px; }
+.knob-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.knob-row input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; cursor: pointer; }
+.knob-row input[type="number"] { padding: 3px 6px; font-family: var(--mono); }
+.knob-cap { font-size: 11px; color: var(--muted); font-family: var(--mono); white-space: nowrap; text-align: right; min-width: 44px; }
+.knob-cap.low-space { color: var(--warn-text); }
+.disk-kvm-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.disk-kvm-row .disk-input { width: 78px; flex-shrink: 0; font-family: var(--mono); }
+.disk-kvm-row .inline-check { margin-top: 0; margin-left: auto; }
 
 input[type="text"],
 input[type="password"],

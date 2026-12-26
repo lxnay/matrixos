@@ -26,6 +26,18 @@
   let cacheEpoch = 0;
   let chrootReqId = 0;
   let defaultDiskSizeGiB = 300;
+  let defaultVMMemoryGiB = 8;
+  let defaultVMCPUs = 4;
+  let hostLimits = { ramGiB: 0, availRamGiB: 0, hasAvailRam: false, cpus: 0 };
+
+  function setHostLimits(pf) {
+    hostLimits = {
+      ramGiB: (pf && pf.hostRAMGiB) || 0,
+      availRamGiB: (pf && pf.hostAvailRAMGiB) || 0,
+      hasAvailRam: !!(pf && pf.hostHasAvailRAM),
+      cpus: (pf && pf.hostCPUs) || 0,
+    };
+  }
 
   function stripNonSgrEscapes(s) {
     return s
@@ -182,8 +194,14 @@
       imageTests: $("imageTests").checked,
       encryption: $("encryption").checked,
       encryptionKey: $("encryptionKey").value,
-      vmMemoryGiB: parseIntOr("vmMemoryGiB", 8),
-      vmCPUs: parseIntOr("vmCPUs", 4),
+      vmMemoryGiB: (() => {
+        const n = parseStrictInt($("vmMemoryGiB"));
+        return Number.isInteger(n) ? n : 0;
+      })(),
+      vmCPUs: (() => {
+        const n = parseStrictInt($("vmCPUs"));
+        return Number.isInteger(n) ? n : 0;
+      })(),
       diskSizeGiB: parseIntOr("diskSizeGiB", defaultDiskSizeGiB),
       useKVM: $("useKVM").checked,
       cacheDir: $("cacheDir").value.trim(),
@@ -426,6 +444,70 @@
     if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
   }
 
+  function readInputBounds(el, fbMin, fbMax) {
+    const min = parseInt(el && el.min, 10);
+    const max = parseInt(el && el.max, 10);
+    return {
+      min: Number.isNaN(min) ? fbMin : min,
+      max: Number.isNaN(max) ? fbMax : max,
+    };
+  }
+
+  function syncVMKnob(rangeId, numId, capId, fallback, hostMax, fmtCap, warnFn, shrinkMax = true) {
+    const rangeEl = $(rangeId);
+    const numEl = $(numId);
+    const capEl = $(capId);
+    if (!rangeEl || !numEl) return;
+    const { min: absMin, max: absMax } = readInputBounds(numEl, fallback, fallback);
+    const strictVal = parseStrictInt(numEl);
+    const invalidRaw = !Number.isInteger(strictVal) || strictVal < absMin || strictVal > absMax;
+    const val = Number.isInteger(strictVal)
+      ? Math.min(Math.max(strictVal, absMin), absMax)
+      : Math.min(Math.max(fallback, absMin), absMax);
+    const desiredMax = hostMax > 0 ? Math.min(Math.max(hostMax, val), absMax) : absMax;
+    const curMax = parseInt(rangeEl.max, 10) || desiredMax;
+    rangeEl.min = String(absMin);
+    rangeEl.max = String(shrinkMax ? desiredMax : Math.max(curMax, desiredMax));
+    rangeEl.value = String(val);
+    if (capEl) {
+      const capText = fmtCap();
+      const warn = invalidRaw
+        ? `Must be a whole number between ${absMin} and ${absMax}.`
+        : (warnFn ? warnFn(val) : "");
+      capEl.textContent = capText || (warn ? "!" : "");
+      capEl.classList.toggle("low-space", warn !== "");
+      capEl.title = warn;
+    }
+  }
+
+  function syncVMKnobs(shrinkMax = true) {
+    const ramBasis = hostLimits.hasAvailRam ? hostLimits.availRamGiB : hostLimits.ramGiB;
+    syncVMKnob(
+      "vmMemoryRange",
+      "vmMemoryGiB",
+      "vm-ram-cap",
+      defaultVMMemoryGiB,
+      hostLimits.ramGiB,
+      () => (hostLimits.hasAvailRam ? `/ ${hostLimits.availRamGiB}G free` : (hostLimits.ramGiB > 0 ? `/ ${hostLimits.ramGiB}G` : "")),
+      (val) => ((hostLimits.hasAvailRam || ramBasis > 0) && val > ramBasis
+        ? `Exceeds currently available host RAM (${ramBasis} GiB); host may swap or OOM.`
+        : ""),
+      shrinkMax,
+    );
+    syncVMKnob(
+      "vmCPUsRange",
+      "vmCPUs",
+      "vm-cpu-cap",
+      defaultVMCPUs,
+      hostLimits.cpus,
+      () => (hostLimits.cpus > 0 ? `/ ${hostLimits.cpus}` : ""),
+      (val) => (hostLimits.cpus > 0 && val > hostLimits.cpus
+        ? `Exceeds host CPU count (${hostLimits.cpus}).`
+        : ""),
+      shrinkMax,
+    );
+  }
+
   function applyForm(cfg) {
     $("subcommand").value = cfg.subcommand || "all";
     const selected = new Set(cfg.flavors || []);
@@ -450,12 +532,13 @@
     $("encryption").checked = !!cfg.encryption;
     $("encryptionKey").value = cfg.encryptionKey || "";
     $("encKeyField").hidden = !cfg.encryption;
-    $("vmMemoryGiB").value = cfg.vmMemoryGiB || 8;
-    $("vmCPUs").value = cfg.vmCPUs || 4;
+    $("vmMemoryGiB").value = cfg.vmMemoryGiB || defaultVMMemoryGiB;
+    $("vmCPUs").value = cfg.vmCPUs || defaultVMCPUs;
     $("diskSizeGiB").value = cfg.diskSizeGiB || defaultDiskSizeGiB;
     $("useKVM").checked = cfg.useKVM !== false;
     $("cacheDir").value = cfg.cacheDir || "";
     $("outputDir").value = cfg.outputDir || "";
+    syncVMKnobs();
     syncOutputDirLabels();
     syncStageFlags();
   }
@@ -472,7 +555,12 @@
     add(pf.kvmAvailable ? "KVM OK" : "KVM Off (TCG)", pf.kvmAvailable ? "ok" : "warn");
     add(pf.qemuFound ? "QEMU OK" : "QEMU Missing", pf.qemuFound ? "ok" : "err");
     add(pf.assetsReady ? "Stage 0 OK" : "Stage 0 Missing", pf.assetsReady ? "ok" : "err");
-    add(`${pf.hostCPUs} CPUs · ${pf.hostRAMGiB} GiB RAM`, "ok");
+    setHostLimits(pf);
+    const ramBadge = pf.hostRAMGiB > 0 && pf.hostHasAvailRAM
+      ? `${pf.hostAvailRAMGiB}/${pf.hostRAMGiB} GiB RAM`
+      : `${pf.hostRAMGiB} GiB RAM`;
+    add(`${pf.hostCPUs} CPUs · ${ramBadge}`, "ok");
+    syncVMKnobs();
 
     const warnBox = $("warnings-box");
     warnBox.textContent = "";
@@ -914,14 +1002,6 @@
     return !!(u && u.workspaceFreeExact && (u.workspaceVirtual || 0) > (u.workspaceTotal || 0) + GIB_BYTES);
   }
 
-  function diskSizeBounds() {
-    const el = $("diskSizeGiB");
-    return {
-      min: parseInt(el && el.min, 10) || 20,
-      max: parseInt(el && el.max, 10) || 2048,
-    };
-  }
-
   function parseStrictInt(el) {
     const raw = el ? el.value.trim() : "";
     if (!/^[0-9]+$/.test(raw)) return NaN;
@@ -932,7 +1012,7 @@
     const btn = $("btn-grow-workspace");
     if (!btn) return;
     const u = lastCleanupUsage;
-    const { min, max } = diskSizeBounds();
+    const { min, max } = readInputBounds($("diskSizeGiB"), 20, 2048);
     const diskGiB = parseStrictInt($("diskSizeGiB"));
     const busy = buildRunning || cleanRunning;
     if (!u || !u.workspaceExists) {
@@ -1008,7 +1088,7 @@
   function formatWorkspaceFree(u) {
     if (!u || !u.workspaceExists) {
       const diskGiB = parseIntOr("diskSizeGiB", defaultDiskSizeGiB);
-      return { exists: false, low: false, freeText: "None", subText: "workspace.img not created", hintText: `workspace.img: not created (sparse, up to ${diskGiB} GiB)` };
+      return { exists: false, low: false, freeText: "None", subText: "workspace.img not created", hintText: `workspace.img: none (max ${diskGiB} GiB)` };
     }
     const free = Math.max(u.workspaceFree || 0, 0);
     const alloc = u.workspaceAllocated || 0;
@@ -1159,12 +1239,26 @@
       refreshCleanupUsage();
       refreshWorkspaceCaches();
     });
+    const bindVMKnob = (rangeId, numId) => {
+      const rangeEl = $(rangeId);
+      const numEl = $(numId);
+      if (!rangeEl || !numEl) return;
+      rangeEl.addEventListener("input", () => {
+        numEl.value = rangeEl.value;
+        syncVMKnobs(false);
+      });
+      rangeEl.addEventListener("change", () => syncVMKnobs(true));
+      numEl.addEventListener("input", () => syncVMKnobs(true));
+      numEl.addEventListener("change", () => syncVMKnobs(true));
+    };
+    bindVMKnob("vmMemoryRange", "vmMemoryGiB");
+    bindVMKnob("vmCPUsRange", "vmCPUs");
     $("diskSizeGiB").addEventListener("input", updateGrowWorkspaceButton);
     $("diskSizeGiB").addEventListener("change", refreshCleanupUsage);
     $("btn-grow-workspace").addEventListener("click", async () => {
       if (buildRunning || cleanRunning) return;
       const diskGiB = parseStrictInt($("diskSizeGiB"));
-      const { min, max } = diskSizeBounds();
+      const { min, max } = readInputBounds($("diskSizeGiB"), 20, 2048);
       if (!Number.isInteger(diskGiB) || diskGiB < min || diskGiB > max) {
         appendLineTo($("terminal"), `[error] Disk (GiB) must be a whole number between ${min} and ${max}.`);
         return;
@@ -1496,7 +1590,10 @@
         populateSelectOptions("bootFilesystemType", imgOpts.bootFilesystems, "Default (from matrixos.conf)");
       }
       if (cfg && cfg.diskSizeGiB) defaultDiskSizeGiB = cfg.diskSizeGiB;
+      if (cfg && cfg.vmMemoryGiB) defaultVMMemoryGiB = cfg.vmMemoryGiB;
+      if (cfg && cfg.vmCPUs) defaultVMCPUs = cfg.vmCPUs;
       await refreshFlavors(cfg.localRepoPath, cfg.flavors);
+      setHostLimits(pf);
       applyForm(cfg);
       renderPreflight(pf);
       setBuildRunning(status.running, status.action);

@@ -38,15 +38,17 @@ type AssetPaths struct {
 
 // PreflightResult summarizes host readiness without requiring any host edits.
 type PreflightResult struct {
-	KVMAvailable bool     `json:"kvmAvailable"`
-	KVMDetail    string   `json:"kvmDetail"`
-	QemuFound    bool     `json:"qemuFound"`
-	QemuPath     string   `json:"qemuPath"`
-	AssetsReady  bool     `json:"assetsReady"`
-	AssetsDir    string   `json:"assetsDir"`
-	HostCPUs     int      `json:"hostCPUs"`
-	HostRAMGiB   int      `json:"hostRAMGiB"`
-	Warnings     []string `json:"warnings"`
+	KVMAvailable    bool     `json:"kvmAvailable"`
+	KVMDetail       string   `json:"kvmDetail"`
+	QemuFound       bool     `json:"qemuFound"`
+	QemuPath        string   `json:"qemuPath"`
+	AssetsReady     bool     `json:"assetsReady"`
+	AssetsDir       string   `json:"assetsDir"`
+	HostCPUs        int      `json:"hostCPUs"`
+	HostRAMGiB      int      `json:"hostRAMGiB"`
+	HostAvailRAMGiB int      `json:"hostAvailRAMGiB"`
+	HostHasAvailRAM bool     `json:"hostHasAvailRAM"`
+	Warnings        []string `json:"warnings"`
 }
 
 // ArtifactInfo describes an exported output file.
@@ -134,33 +136,57 @@ func ResolveAssets() AssetPaths {
 	}
 }
 
-func hostRAMGiB() int {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "MemTotal:") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				kb, err := strconv.ParseInt(fields[1], 10, 64)
-				if err == nil {
-					return int(kb / (1024 * 1024))
-				}
-			}
+func parseMeminfoGiB(data string) (totalGiB, availGiB int, hasAvail bool) {
+	for _, line := range strings.Split(data, "\n") {
+		var dst *int
+		isAvail := false
+		switch {
+		case strings.HasPrefix(line, "MemTotal:"):
+			dst = &totalGiB
+		case strings.HasPrefix(line, "MemAvailable:"):
+			dst = &availGiB
+			isAvail = true
+		default:
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[2] != "kB" {
+			continue
+		}
+		kb, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || kb < 0 || (kb == 0 && !isAvail) {
+			continue
+		}
+		*dst = int(kb / (1024 * 1024))
+		if isAvail {
+			hasAvail = true
 		}
 	}
-	return 0
+	if hasAvail && totalGiB > 0 && availGiB > totalGiB {
+		availGiB = totalGiB
+	}
+	return totalGiB, availGiB, hasAvail
+}
+
+func hostMemoryGiB() (totalGiB, availGiB int, hasAvail bool) {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0, false
+	}
+	return parseMeminfoGiB(string(data))
 }
 
 // PreflightCheck inspects KVM access, QEMU availability, and Stage 0 assets.
 func PreflightCheck(assets AssetPaths) PreflightResult {
+	totalRAM, availRAM, hasAvail := hostMemoryGiB()
 	res := PreflightResult{
-		QemuPath:   assets.QemuBin,
-		QemuFound:  assets.QemuBin != "",
-		AssetsDir:  assets.AssetsDir,
-		HostCPUs:   runtime.NumCPU(),
-		HostRAMGiB: hostRAMGiB(),
+		QemuPath:        assets.QemuBin,
+		QemuFound:       assets.QemuBin != "",
+		AssetsDir:       assets.AssetsDir,
+		HostCPUs:        runtime.NumCPU(),
+		HostRAMGiB:      totalRAM,
+		HostAvailRAMGiB: availRAM,
+		HostHasAvailRAM: hasAvail,
 	}
 
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -481,11 +507,8 @@ func append9pShare(args []string, id, tag, path string, readOnly, mappedXattr bo
 
 // BuildQemuArgs builds deterministic headless QEMU arguments for Stage 0.
 func BuildQemuArgs(opts QemuOptions) ([]string, error) {
-	if opts.MemoryGiB < 2 {
-		return nil, fmt.Errorf("memory must be >= 2 GiB")
-	}
-	if opts.CPUs < 1 {
-		return nil, fmt.Errorf("CPUs must be >= 1")
+	if err := validateVMResources(opts.MemoryGiB, opts.CPUs); err != nil {
+		return nil, err
 	}
 	for _, req := range [][2]string{
 		{"kernel", opts.Assets.Kernel},

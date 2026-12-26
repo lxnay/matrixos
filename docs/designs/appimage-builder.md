@@ -199,12 +199,17 @@ on `tmpfs`).
     settings render natively.
   - Four-tab workflow in the main panel: **Build**, **Boot & Test**,
     **Flash USB**, and **Cleanup**.
+  - Stage 0 VM RAM & vCPU graphical sliders paired with numeric inputs
+    (defaulting to `MemAvailable / 2` — falling back to `MemTotal / 2` — and
+    `runtime.NumCPU() / 2`, warning if set above available host RAM or host
+    CPUs, and persisted as `VMMemoryGiB` / `VMCPUs` under `[AppImage]` in
+    Load/Save `.ini` profiles).
   - Flavor checkboxes discovered dynamically via `vector/lib/seeder` (falling
     back to the loaded config's flavor list when no repo is found), bootloader
     and boot filesystem choices loaded from `vector/lib/imager`
     (`SupportedBootloaders` / `SupportedBootFilesystems`), pipeline stage,
     resume/force flags, repo/key pickers (auto-detecting a non-empty local
-    `private/` dir), and Stage 0 VM RAM/CPU/disk controls.
+    `private/` dir).
   - Preflight status badges (KVM, QEMU, Stage 0 assets, host RAM/CPUs).
   - Default window size `1280×960`, `EnableDefaultContextMenu: true` (enabling
     native right-click copy/paste in terminal and log panes), and

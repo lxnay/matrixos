@@ -7,6 +7,66 @@ import (
 	"testing"
 )
 
+func TestDefaultVMResourcesAndMissingINIKeys(t *testing.T) {
+	memCases := []struct {
+		avail    int
+		hasAvail bool
+		total    int
+		want     int
+	}{
+		{24, true, 30, 12},
+		{0, true, 32, minVMMemoryGiB}, // <1 GiB available must clamp to min, NOT fall back to total/2
+		{0, false, 30, 15},            // absent MemAvailable falls back to total/2
+		{3, true, 16, 2},
+		{0, false, 0, defaultFallbackVMMemoryGiB},
+		{0, false, -8, defaultFallbackVMMemoryGiB},
+		{600, true, 600, maxVMMemoryGiB},
+	}
+	for _, tc := range memCases {
+		if got := defaultVMMemoryGiB(tc.avail, tc.hasAvail, tc.total); got != tc.want {
+			t.Errorf("defaultVMMemoryGiB(%d, %t, %d) = %d, want %d", tc.avail, tc.hasAvail, tc.total, got, tc.want)
+		}
+	}
+	cpuCases := []struct {
+		host, want int
+	}{
+		{12, 6},
+		{1, 1},
+		{0, defaultFallbackVMCPUs},
+		{-4, defaultFallbackVMCPUs},
+		{512, maxVMCPUs},
+	}
+	for _, tc := range cpuCases {
+		if got := defaultVMCPUs(tc.host); got != tc.want {
+			t.Errorf("defaultVMCPUs(%d) = %d, want %d", tc.host, got, tc.want)
+		}
+	}
+
+	// Missing, zero, negative, or non-numeric [AppImage] VM keys fall back to valid defaults.
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"missing keys", "[Imager]\nBootloader=systemd-boot\n"},
+		{"zero and non-numeric", "[AppImage]\nVMMemoryGiB=0\nVMCPUs=bad\n"},
+		{"negative values", "[AppImage]\nVMMemoryGiB=-4\nVMCPUs=-2\n"},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(dir, tc.name+".conf")
+		if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("%s: LoadConfig failed: %v", tc.name, err)
+		}
+		if err := validateVMResources(loaded.VMMemoryGiB, loaded.VMCPUs); err != nil {
+			t.Fatalf("%s: loaded invalid VM resources (%d,%d): %v", tc.name, loaded.VMMemoryGiB, loaded.VMCPUs, err)
+		}
+	}
+}
+
 func TestConfigRoundTripAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "profile.conf")
@@ -125,6 +185,9 @@ func TestRenderRunEnvRejectsInjection(t *testing.T) {
 		{"invalid git repo flag", func(c *BuilderConfig) { c.GitRepo = "--upload-pack=evil" }, "build"},
 		{"encryption without key", func(c *BuilderConfig) { c.Encryption = true; c.EncryptionKey = "" }, "build"},
 		{"tiny vm ram", func(c *BuilderConfig) { c.VMMemoryGiB = 1 }, "build"},
+		{"oversized vm ram", func(c *BuilderConfig) { c.VMMemoryGiB = maxVMMemoryGiB + 1 }, "build"},
+		{"zero vm cpus", func(c *BuilderConfig) { c.VMCPUs = 0 }, "build"},
+		{"oversized vm cpus", func(c *BuilderConfig) { c.VMCPUs = maxVMCPUs + 1 }, "build"},
 		{"tiny disk", func(c *BuilderConfig) { c.DiskSizeGiB = 10 }, "build"},
 		{"oversized disk", func(c *BuilderConfig) { c.DiskSizeGiB = maxDiskSizeGiB + 1 }, "build"},
 	}

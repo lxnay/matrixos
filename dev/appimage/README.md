@@ -22,10 +22,12 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 ## Features
 
 - **Build**: runs the full matrixOS pipeline inside an isolated Stage 0 Debian
-  Trixie MicroVM with persistent btrfs cache, live embedded console, one-click
-  **Open Output Folder** buttons, and an actionable completion summary
-  (**Open Output Folder**, **Open Log**, **Copy Output Path**, plus **Boot** /
-  **Flash** quick-jump actions on finished artifacts).
+  Trixie MicroVM with persistent btrfs cache, graphical Stage 0 RAM & vCPU
+  sliders (defaulting to **1/2 of currently available host RAM** and **1/2 of
+  host CPUs**, saved/loaded in `[AppImage]` of your `.ini` profile), live
+  embedded console, one-click **Open Output Folder** buttons, and an actionable
+  completion summary (**Open Output Folder**, **Open Log**, **Copy Output
+  Path**, plus **Boot** / **Flash** quick-jump actions on finished artifacts).
 - **Chroot & Stage 0 Shell**: Build-tab chroot selector (built
   `Workspace Chroots`, plus `Flavors (live build)` while a build is active),
   `Refresh` (runs the Stage 0 `list-chroots` action), **Open Chroot**

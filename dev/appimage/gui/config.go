@@ -24,6 +24,14 @@ const (
 	defaultDiskSizeGiB = 300
 	maxDiskSizeGiB     = 2048
 	bytesPerGiB        = int64(1024 * 1024 * 1024)
+
+	minVMMemoryGiB             = 2
+	defaultFallbackVMMemoryGiB = 8
+	maxVMMemoryGiB             = 256
+
+	minVMCPUs             = 1
+	defaultFallbackVMCPUs = 4
+	maxVMCPUs             = 128
 )
 
 var (
@@ -229,17 +237,44 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 	}
 }
 
+func validateVMResources(memGiB, cpus int) error {
+	if memGiB < minVMMemoryGiB || memGiB > maxVMMemoryGiB {
+		return fmt.Errorf("vmMemoryGiB must be between %d and %d (got %d)", minVMMemoryGiB, maxVMMemoryGiB, memGiB)
+	}
+	if cpus < minVMCPUs || cpus > maxVMCPUs {
+		return fmt.Errorf("vmCPUs must be between %d and %d (got %d)", minVMCPUs, maxVMCPUs, cpus)
+	}
+	return nil
+}
+
+func defaultVMMemoryGiB(availGiB int, hasAvail bool, totalGiB int) int {
+	var basis int
+	switch {
+	case hasAvail:
+		basis = availGiB
+	case totalGiB > 0:
+		basis = totalGiB
+	default:
+		return defaultFallbackVMMemoryGiB
+	}
+	return min(max(basis/2, minVMMemoryGiB), maxVMMemoryGiB)
+}
+
+func defaultVMCPUs(hostCPUs int) int {
+	if hostCPUs <= 0 {
+		return defaultFallbackVMCPUs
+	}
+	return min(max(hostCPUs/2, minVMCPUs), maxVMCPUs)
+}
+
 // DefaultConfig returns defaults derived from the detected matrixOS root (or
 // the embedded repo snapshot) and conf/matrixos.conf.
 func DefaultConfig() BuilderConfig {
-	cpus := runtime.NumCPU()
-	if cpus < 2 {
-		cpus = 2
-	}
+	totalRAM, availRAM, hasAvail := hostMemoryGiB()
 	cfg := BuilderConfig{
 		Subcommand:  "all",
-		VMMemoryGiB: 8,
-		VMCPUs:      cpus,
+		VMMemoryGiB: defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
+		VMCPUs:      defaultVMCPUs(runtime.NumCPU()),
 		DiskSizeGiB: defaultDiskSizeGiB,
 		UseKVM:      true,
 	}
@@ -367,11 +402,8 @@ func (c BuilderConfig) Validate(action string) error {
 	if c.Encryption && strings.TrimSpace(c.EncryptionKey) == "" {
 		return fmt.Errorf("encryption is enabled but encryptionKey is empty")
 	}
-	if c.VMMemoryGiB < 2 {
-		return fmt.Errorf("vmMemoryGiB must be >= 2 (got %d)", c.VMMemoryGiB)
-	}
-	if c.VMCPUs < 1 {
-		return fmt.Errorf("vmCPUs must be >= 1 (got %d)", c.VMCPUs)
+	if err := validateVMResources(c.VMMemoryGiB, c.VMCPUs); err != nil {
+		return err
 	}
 	if _, err := validateDiskSizeGiB(c.DiskSizeGiB); err != nil {
 		return err
