@@ -219,6 +219,7 @@
       forceImages: $("forceImages").checked,
       skipImages: $("skipImages").checked,
       verbose: $("verbose").checked,
+      seederFsSync: $("seederFsSync").checked,
       gitRepo: $("gitRepo").value.trim(),
       gitBranch: $("gitBranch").value.trim(),
       localRepoPath: $("localRepoPath").value.trim(),
@@ -248,6 +249,7 @@
     const allowFlavors = sub !== "images";
     for (const el of document.querySelectorAll("#flavors input")) el.disabled = !allowFlavors;
     $("resume").disabled = sub !== "all" && sub !== "seeds";
+    $("seederFsSync").disabled = sub !== "all" && sub !== "seeds";
     $("forceRelease").disabled = sub !== "all";
     $("forceImages").disabled = sub !== "all";
     $("skipImages").disabled = sub !== "all";
@@ -585,6 +587,7 @@
     $("forceImages").checked = !!cfg.forceImages;
     $("skipImages").checked = !!cfg.skipImages;
     $("verbose").checked = !!cfg.verbose;
+    $("seederFsSync").checked = cfg.seederFsSync !== false;
     $("gitRepo").value = cfg.gitRepo || "";
     $("gitBranch").value = cfg.gitBranch || "";
     $("localRepoPath").value = cfg.localRepoPath || "";

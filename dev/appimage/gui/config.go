@@ -69,6 +69,7 @@ type BuilderConfig struct {
 	ForceImages  bool     `json:"forceImages"`
 	SkipImages   bool     `json:"skipImages"`
 	Verbose      bool     `json:"verbose"`
+	SeederFsSync bool     `json:"seederFsSync"`
 
 	// Repository & signing keys
 	GitRepo        string `json:"gitRepo"`
@@ -224,6 +225,9 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 		cfg.Flavors = flavors
 	}
 
+	if b, err := seeder.NewSeederConfig(base).FsSync(); err == nil {
+		cfg.SeederFsSync = b
+	}
 	if v, err := base.GetItem("matrixOS.GitRepo"); err == nil && v != "" {
 		cfg.GitRepo = v
 	}
@@ -317,6 +321,7 @@ func DefaultConfig() BuilderConfig {
 	hostCPUs := runtime.NumCPU()
 	cfg := BuilderConfig{
 		Subcommand:    "all",
+		SeederFsSync:  true,
 		VMMemoryGiB:   defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
 		VMCPUs:        defaultVMCPUs(hostCPUs),
 		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
@@ -580,9 +585,11 @@ func RenderDropInConf(c BuilderConfig) (string, error) {
 	if c.GitRepo != "" && c.LocalRepoPath == "" {
 		fmt.Fprintf(&b, "\n[matrixOS]\nGitRepo=%s\n", c.GitRepo)
 	}
+	b.WriteString("\n[Seeder]\n")
 	if c.LocalRepoPath != "" {
-		b.WriteString("\n[Seeder]\nUseLocalGitRepoInsideChroot=true\n")
+		b.WriteString("UseLocalGitRepoInsideChroot=true\n")
 	}
+	fmt.Fprintf(&b, "FsSync=%t\n", c.SeederFsSync)
 	b.WriteString("\n[Imager]\n")
 	if c.Bootloader != "" {
 		fmt.Fprintf(&b, "Bootloader=%s\n", c.Bootloader)
@@ -612,7 +619,9 @@ func LoadConfig(path string) (BuilderConfig, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("failed to read config %s: %w", path, err)
 	}
-	applyRawMatrixSections(&cfg, raw)
+	if err := applyRawMatrixSections(&cfg, raw); err != nil {
+		return cfg, fmt.Errorf("failed to parse config %s: %w", path, err)
+	}
 	applyAppImageSection(&cfg, raw["AppImage"])
 	return cfg, nil
 }
@@ -635,9 +644,18 @@ func setPosInt(dst *int, sec map[string]string, key string) {
 	}
 }
 
-func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string) {
+func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string) error {
 	if m := raw["matrixOS"]; m != nil {
 		setStr(&cfg.GitRepo, m, "GitRepo", false)
+	}
+	if sd := raw["Seeder"]; sd != nil {
+		if v, ok := sd["FsSync"]; ok && strings.TrimSpace(v) != "" {
+			b, err := seeder.ParseFsSync(v)
+			if err != nil {
+				return err
+			}
+			cfg.SeederFsSync = b
+		}
 	}
 	if im := raw["Imager"]; im != nil {
 		setStr(&cfg.Bootloader, im, "Bootloader", false)
@@ -655,6 +673,7 @@ func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string
 	if ot := raw["Ostree"]; ot != nil {
 		setBool(&cfg.EnableGpg, ot, "Gpg")
 	}
+	return nil
 }
 
 func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
