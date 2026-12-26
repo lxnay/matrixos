@@ -107,7 +107,7 @@ RUN --mount=type=bind,from=stage0-rootfs,source=/,target=/mnt/stage0-rootfs \
         -comp zstd -noappend -all-root -e proc sys dev tmp run stage0-boot
 COPY --chmod=0755 dev/appimage/packaging/AppRun /pkg/AppDir/AppRun
 COPY dev/appimage/packaging/matrixos-builder.desktop /pkg/AppDir/matrixos-builder.desktop
-COPY dev/appimage/packaging/matrixos-builder.svg /pkg/AppDir/matrixos-builder.svg
+COPY dev/appimage/gui/frontend/dist/logo.svg /pkg/AppDir/matrixos-builder.svg
 COPY --from=gui-builder /matrixos-builder-gui /pkg/AppDir/usr/bin/matrixos-builder-gui
 COPY --from=qemu-bundle /bundle/usr /pkg/AppDir/usr
 COPY vector/tests/data/OVMF_CODE.fd vector/tests/data/OVMF_VARS.fd /pkg/AppDir/usr/share/matrixos-builder/ovmf/

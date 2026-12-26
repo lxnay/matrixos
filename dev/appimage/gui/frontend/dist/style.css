@@ -73,15 +73,11 @@ body { display: flex; flex-direction: column; }
 
 .brand { display: flex; align-items: center; gap: 10px; }
 .logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #0ea5e9, #1d4ed8);
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  font-size: 17px;
-  color: #fff;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
 }
 
 h1 { margin: 0; font-size: 15px; }
