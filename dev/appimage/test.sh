@@ -505,7 +505,7 @@ data = json.load(open(sys.argv[1]))
 assert data["totalBytes"] > 0 and 0 < data["freeBytes"] <= data["totalBytes"], data
 EOF
 
-    echo "==> Live headless Stage 0 list-chroots action check (populated workspace + sparse grow 20G -> 24G)"
+    echo "==> Live headless Stage 0 list-chroots action check (populated workspace)"
     rm -f -- "${CHROOTS_JSON}" "${SPACE_JSON}"
     "${APPIMAGE}" --appimage-extract-and-run --headless \
         --action=list-chroots \
@@ -514,9 +514,37 @@ EOF
         --out="${TMP_TEST}/out" \
         --mem=2 \
         --cpus=2 \
-        --disk-gib=24
+        --disk-gib=20
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
+
+    echo "==> Live headless Stage 0 grow-workspace rejects missing flag and --disk-gib=0"
+    if "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=grow-workspace \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" >/dev/null 2>&1; then
+        echo "ERROR: expected grow-workspace without --disk-gib/--config to fail" >&2
+        exit 1
+    fi
+    if "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=grow-workspace \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --disk-gib=0 >/dev/null 2>&1; then
+        echo "ERROR: expected grow-workspace with --disk-gib=0 to fail" >&2
+        exit 1
+    fi
+
+    echo "==> Live headless Stage 0 grow-workspace action check (20G -> 24G + strict btrfs resize)"
+    rm -f -- "${SPACE_JSON}"
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=grow-workspace \
+        --private-keys="" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=24
     WS_SIZE="$(stat -c '%s' -- "${TMP_TEST}/cache/workspace.img")"
     if [[ "${WS_SIZE}" -ne $((24 * 1024 * 1024 * 1024)) ]]; then
         echo "ERROR: expected workspace.img grown to 24 GiB, got ${WS_SIZE} bytes" >&2
@@ -528,6 +556,23 @@ data = json.load(open(sys.argv[1]))
 assert data["totalBytes"] >= 23 * 1024 * 1024 * 1024, data
 assert 0 < data["freeBytes"] <= data["totalBytes"], data
 EOF
+
+    echo "==> Live headless Stage 0 grow-workspace rejects shrink (24G -> 20G)"
+    if shrink_out="$("${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=grow-workspace \
+        --private-keys="" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20 2>&1)"; then
+        echo "ERROR: expected grow-workspace shrink 24G -> 20G to fail" >&2
+        exit 1
+    fi
+    if [[ "${shrink_out}" != *"shrink"* ]]; then
+        echo "ERROR: expected shrink error message, got: ${shrink_out}" >&2
+        exit 1
+    fi
 
     BUILT_CHROOT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["name"])' "${CHROOTS_JSON}")"
     if [[ -z "${BUILT_CHROOT}" ]]; then

@@ -324,3 +324,43 @@ func TestStartCleanBootCacheMutuallyExclusiveWithTestVM(t *testing.T) {
 	a.cleaningBootCache = false
 	a.mu.Unlock()
 }
+
+func TestAppGrowWorkspaceGuards(t *testing.T) {
+	a := NewApp()
+	a.startup(context.Background())
+	defer a.shutdown(context.Background())
+	a.emitFn = func(context.Context, string, ...any) {}
+
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+	cfg.DiskSizeGiB = 24
+
+	// Missing workspace.img fails fast.
+	if _, err := a.GrowWorkspace(cfg); err == nil {
+		t.Fatal("expected GrowWorkspace error when workspace.img is missing")
+	}
+
+	// Existing 24 GiB workspace.img rejects shrink to 20 GiB.
+	ws := filepath.Join(cfg.CacheDir, "workspace.img")
+	if err := EnsureWorkspaceDisk(ws, 24); err != nil {
+		t.Fatal(err)
+	}
+	shrinkCfg := cfg
+	shrinkCfg.DiskSizeGiB = 20
+	if _, err := a.GrowWorkspace(shrinkCfg); err == nil || !strings.Contains(err.Error(), "shrink") {
+		t.Fatalf("expected shrink error, got %v", err)
+	}
+
+	// Concurrent active Stage 0 run blocks GrowWorkspace.
+	_, cancel, ok := a.runner.tryStart(context.Background(), "build")
+	if !ok {
+		t.Fatal("failed to acquire mock runner")
+	}
+	defer a.runner.finish(cancel)
+	growCfg := cfg
+	growCfg.DiskSizeGiB = 30
+	if _, err := a.GrowWorkspace(growCfg); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("expected already running error, got %v", err)
+	}
+}

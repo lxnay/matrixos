@@ -131,7 +131,10 @@
             <input type="text" id="cacheDir">
             <button type="button" class="btn btn-small" data-browse="cacheDir">Browse</button>
           </div>
-          <div id="workspace-space-hint" class="field-hint">workspace.img: checking…</div>
+          <div class="workspace-space-row">
+            <div id="workspace-space-hint" class="field-hint">workspace.img: checking…</div>
+            <button type="button" id="btn-grow-workspace" class="btn btn-small" disabled>Grow Disk</button>
+          </div>
         </div>
         <div class="field">
           <label for="outputDir">Output Dir (exported images)</label>

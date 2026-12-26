@@ -599,6 +599,19 @@ func TestValidateAndRenderEnterAndListActions(t *testing.T) {
 	if err := cfg.Validate("list-chroots"); err != nil {
 		t.Fatalf("Validate(list-chroots) failed: %v", err)
 	}
+	if err := cfg.Validate("grow-workspace"); err != nil {
+		t.Fatalf("Validate(grow-workspace) failed: %v", err)
+	}
+	badDisk := cfg
+	badDisk.DiskSizeGiB = minDiskSizeGiB - 1
+	if err := badDisk.Validate("grow-workspace"); err == nil {
+		t.Fatal("expected error for grow-workspace with undersized DiskSizeGiB")
+	}
+	badClean := cfg
+	badClean.CleanChroots = []string{"bedrock-20261221"}
+	if err := badClean.Validate("grow-workspace"); err == nil {
+		t.Fatal("expected error for grow-workspace with CleanChroots set")
+	}
 	if err := cfg.Validate("enter"); err == nil {
 		t.Fatal("expected error for enter without EnterTarget")
 	}

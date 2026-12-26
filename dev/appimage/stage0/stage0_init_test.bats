@@ -898,4 +898,65 @@ EOF
 
 @test "_mount_workspace triggers btrfs filesystem resize max" {
     grep -q 'btrfs filesystem resize max "${WORKSPACE}"' "${BATS_TEST_DIRNAME}/stage0-init.sh"
+    grep -q '_resize_workspace_fs false' "${BATS_TEST_DIRNAME}/stage0-init.sh"
+}
+
+@test "_parse_run_env accepts grow-workspace action" {
+    ENTER_TARGET=""
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=grow-workspace
+EOF
+    _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${ACTION}" = "grow-workspace" ]
+}
+
+@test "_resize_workspace_fs strict and non-strict behavior" {
+    WORKSPACE="${TMPDIR_TEST}/ws"
+    mkdir -p "${WORKSPACE}"
+    local stub_bin="${TMPDIR_TEST}/bin"
+    mkdir -p "${stub_bin}"
+    local orig_path="${PATH}"
+    PATH="${stub_bin}:${PATH}"
+
+    # Strict mode logs output on success.
+    cat > "${stub_bin}/btrfs" <<'EOF'
+#!/bin/bash
+echo "Resize device id 1 (/dev/vda) from 20.00GiB to max"
+EOF
+    chmod +x "${stub_bin}/btrfs"
+    run _resize_workspace_fs true
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Resize device id 1"* ]]
+
+    # Strict mode fails when btrfs fails.
+    cat > "${stub_bin}/btrfs" <<'EOF'
+#!/bin/bash
+echo "ERROR: resize failed" >&2
+exit 1
+EOF
+    run _resize_workspace_fs true
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"btrfs filesystem resize max failed"* ]]
+
+    # Non-strict mode warns and exits 0 when btrfs fails.
+    run _resize_workspace_fs false
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"WARN: btrfs resize max failed"* ]]
+
+    # Strict mode fails when btrfs binary is absent.
+    rm -f -- "${stub_bin}/btrfs"
+    PATH="${stub_bin}"
+    run _resize_workspace_fs true
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"btrfs tool not available"* ]]
+
+    # Non-strict mode returns 0 silently when btrfs binary is absent.
+    run _resize_workspace_fs false
+    [ "${status}" -eq 0 ]
+
+    PATH="${orig_path}"
+}
+
+@test "_mount_workspace refuses to format /dev/vda during grow-workspace" {
+    grep -q 'refusing to format during grow-workspace' "${BATS_TEST_DIRNAME}/stage0-init.sh"
 }

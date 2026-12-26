@@ -58,7 +58,7 @@ func runAttach(args []string) int {
 func runHeadless(args []string) int {
 	fsFlags := flag.NewFlagSet("headless", flag.ContinueOnError)
 	fsFlags.SetOutput(io.Discard)
-	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, enter, shell")
+	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, grow-workspace, enter, shell")
 	cleanTargets := fsFlags.String("clean-targets", "", "Comma-separated cleanup targets for --action=clean: chroots,releases,ostree,images,logs,host-images,host-logs,boot-cache")
 	cleanChroots := fsFlags.String("clean-chroots", "", "Optional comma-separated seed chroot directory names to remove when chroots is in --clean-targets")
 	cleanImages := fsFlags.String("clean-images", "", "Optional comma-separated staged image file names to remove when images is in --clean-targets")
@@ -114,6 +114,10 @@ func runHeadless(args []string) int {
 		fmt.Fprintln(os.Stderr, "ERROR: --mem, --cpus, and --disk-gib must be non-negative")
 		return 2
 	}
+	if seen["disk-gib"] && *diskGiB <= 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: --disk-gib must be positive")
+		return 2
+	}
 	if *memGiB > 0 {
 		cfg.VMMemoryGiB = *memGiB
 	}
@@ -140,6 +144,10 @@ func runHeadless(args []string) int {
 	}
 	if *action != "clean" && seen["clean-images"] {
 		fmt.Fprintln(os.Stderr, "ERROR: --clean-images is only valid with --action=clean")
+		return 2
+	}
+	if *action == "grow-workspace" && !seen["disk-gib"] && strings.TrimSpace(*cfgPath) == "" {
+		fmt.Fprintln(os.Stderr, "ERROR: --disk-gib or --config is required for --action=grow-workspace")
 		return 2
 	}
 	if *action != "enter" && strings.TrimSpace(*chrootTarget) != "" {
@@ -230,6 +238,17 @@ func runHeadless(args []string) int {
 				fmt.Println(e.Name)
 			}
 		}
+		return 0
+	}
+	if *action == "grow-workspace" {
+		u := InspectCleanupUsage(cfg.CacheDir, cfg.OutputDir)
+		giB := float64(bytesPerGiB)
+		prefix := ""
+		if !u.WorkspaceFreeExact {
+			prefix = "~"
+		}
+		fmt.Printf("OK: workspace grown in %s (virtual: %.1f GiB, fs total: %.1f GiB, free: %s%.1f GiB)\n",
+			res.Duration, float64(u.WorkspaceVirtual)/giB, float64(u.WorkspaceTotal)/giB, prefix, float64(u.WorkspaceFree)/giB)
 		return 0
 	}
 	fmt.Printf("OK: %s completed in %s (output: %s)\n", res.Action, res.Duration, res.OutputDir)

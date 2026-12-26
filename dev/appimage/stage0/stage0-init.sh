@@ -255,7 +255,7 @@ _parse_run_env() {
     done < "${env_file}"
 
     case "${ACTION}" in
-        build|check|clean|clean-chroots|list-chroots|enter|shell) ;;
+        build|check|clean|clean-chroots|list-chroots|grow-workspace|enter|shell) ;;
         *) _die "invalid ACTION: '${ACTION}'" ;;
     esac
     if [[ "${ACTION}" == "enter" ]]; then
@@ -360,6 +360,27 @@ _build_cli_args() {
     fi
 }
 
+_resize_workspace_fs() {
+    local strict="${1:-false}"
+    if ! command -v btrfs >/dev/null 2>&1; then
+        if [[ "${strict}" == "true" ]]; then
+            _die "btrfs tool not available in Stage 0"
+        fi
+        return 0
+    fi
+    local resize_out=""
+    if ! resize_out="$(btrfs filesystem resize max "${WORKSPACE}" 2>&1)"; then
+        if [[ "${strict}" == "true" ]]; then
+            _die "btrfs filesystem resize max failed: ${resize_out}"
+        fi
+        _log "WARN: btrfs resize max failed: ${resize_out}"
+        return 0
+    fi
+    if [[ "${strict}" == "true" ]] && [[ -n "${resize_out}" ]]; then
+        _log "${resize_out}"
+    fi
+}
+
 _mount_workspace() {
     if [[ ! -b /dev/vda ]]; then
         _die "workspace disk /dev/vda not attached"
@@ -367,6 +388,9 @@ _mount_workspace() {
     local fstype=""
     fstype="$(blkid -o value -s TYPE /dev/vda 2>/dev/null || true)"
     if [[ -z "${fstype}" ]]; then
+        if [[ "${ACTION}" == "grow-workspace" ]]; then
+            _die "workspace disk /dev/vda has no btrfs filesystem; refusing to format during grow-workspace"
+        fi
         _log "Formatting /dev/vda as btrfs workspace ..."
         mkfs.btrfs -q -f -L matrixos-work /dev/vda
     elif [[ "${fstype}" != "btrfs" ]]; then
@@ -375,11 +399,9 @@ _mount_workspace() {
     mkdir -p "${WORKSPACE}"
     mount -t btrfs -o noatime /dev/vda "${WORKSPACE}"
     # Grow btrfs online when the host extended the sparse workspace.img.
-    if command -v btrfs >/dev/null 2>&1; then
-        local resize_out=""
-        if ! resize_out="$(btrfs filesystem resize max "${WORKSPACE}" 2>&1)"; then
-            _log "WARN: btrfs resize max failed: ${resize_out}"
-        fi
+    # grow-workspace performs a strict resize so failures abort visibly.
+    if [[ "${ACTION}" != "grow-workspace" ]]; then
+        _resize_workspace_fs false
     fi
     export GOMODCACHE="${WORKSPACE}/go-mod"
     export GOCACHE="${WORKSPACE}/go-build"
@@ -898,6 +920,13 @@ _run_list_chroots() {
     _emit_stage0_images_list
 }
 
+_run_grow_workspace() {
+    _log "Resizing btrfs filesystem on ${WORKSPACE} to fill /dev/vda ..."
+    _resize_workspace_fs true
+    _emit_chroots_list
+    _emit_stage0_images_list
+}
+
 _run_enter() {
     if [[ ! -d "${MATRIXOS_DIR}" ]]; then
         _die "No matrixOS workspace found; run a build first."
@@ -1119,6 +1148,9 @@ main() {
             ;;
         list-chroots)
             _run_list_chroots
+            ;;
+        grow-workspace)
+            _run_grow_workspace
             ;;
         enter)
             _run_enter

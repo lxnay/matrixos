@@ -161,7 +161,8 @@ on `tmpfs`).
      installs `99-appimage.conf`, mounts any attached host seeder cache 9p
      shares, optionally bind-mounts `/mnt/host-priv` read-only, runs the
      requested action (`check`, `clean`, `clean-chroots`, `list-chroots`,
-     `enter`, `shell`, or `build`), and copies image artifacts from
+     `grow-workspace`, `enter`, `shell`, or `build`), and copies image
+     artifacts from
      `Imager.ImagesDir` (queried via `./vector/vector cfg get Imager.ImagesDir`,
      falling back to `/workspace/matrixos/out/images`) to `/mnt/host-out/`.
      Chroot discovery delegates to `./vector/vector dev enter --list` (never
@@ -222,7 +223,7 @@ on `tmpfs`).
     actionable completion summary (**Open Output Folder**, **Open Log**,
     **Copy Output Path**, and per-artifact **Boot** / **Flash** quick actions).
 - **Headless & attach CLI modes**:
-  `--headless --action=check|build|clean|clean-chroots|list-chroots|enter|shell ...`
+  `--headless --action=check|build|clean|clean-chroots|list-chroots|grow-workspace|enter|shell ...`
   (with `--clean-targets=<csv>` including `boot-cache`,
   `--clean-chroots=<csv>`, and `--clean-images=<csv>` for `clean`,
   `--chroot=<target>` for `enter`, and `--private-keys=""` to opt out of
@@ -414,7 +415,8 @@ packaging differ.
   - `--live`: implies `--verify-appimage` and runs headless Stage 0 KVM
     MicroVM checks (base runtime, unsigned local-repo `binpkgs` isolation,
     local-repo + dummy `private`, fake chroot build `99-stage0test`, populated
-    `list-chroots` + sparse disk grow `20G -> 24G`, selective `--clean-chroots`,
+    `list-chroots`, `grow-workspace` (`20G -> 24G` + strict btrfs resize +
+    shrink rejection), selective `--clean-chroots`,
     PTY interactive Stage 0 shell, selective `--clean-images`, `clean-chroots`
     alias, selective `clean`), plus the `--ui` loading check when Xvfb/xdotool/dbus-run-session
     or Docker is available (skipped gracefully under `--live` alone; required

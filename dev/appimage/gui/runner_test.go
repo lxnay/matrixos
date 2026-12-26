@@ -242,6 +242,88 @@ func TestWipeWorkspaceCacheRejectsEmptyDir(t *testing.T) {
 	}
 }
 
+func TestGrowWorkspaceDiskHelpers(t *testing.T) {
+	dir := t.TempDir()
+	// Missing workspace.img fails without creating workspace.img or run/workspace.lock.
+	if err := openAndGrowWorkspaceDisk(dir, 24, false); err == nil {
+		t.Fatal("expected error for missing workspace.img")
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 24, true); err == nil {
+		t.Fatal("expected grow error for missing workspace.img")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "workspace.img")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no workspace.img created, got err=%v", err)
+	}
+	// Symlink workspace.img fails.
+	target := filepath.Join(dir, "real.img")
+	if err := EnsureWorkspaceDisk(target, 20); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(dir, "workspace.img")
+	if err := os.Symlink(target, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 24, false); err == nil {
+		t.Fatal("expected error for symlink workspace.img")
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 24, true); err == nil {
+		t.Fatal("expected grow error for symlink workspace.img")
+	}
+	if err := os.Remove(ws); err != nil {
+		t.Fatal(err)
+	}
+	// Regular 24 GiB sparse image: shrink rejected, equal allowed, larger grows in place.
+	if err := EnsureWorkspaceDisk(ws, 24); err != nil {
+		t.Fatal(err)
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 20, false); err == nil || !strings.Contains(err.Error(), "shrink") {
+		t.Fatalf("expected shrink error, got %v", err)
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 20, true); err == nil || !strings.Contains(err.Error(), "shrink") {
+		t.Fatalf("expected grow shrink error, got %v", err)
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 24, true); err != nil {
+		t.Fatalf("expected equal size allowed for FS resize, got %v", err)
+	}
+	if err := openAndGrowWorkspaceDisk(dir, 30, true); err != nil {
+		t.Fatalf("expected grow to 30 GiB allowed, got %v", err)
+	}
+	if st, err := os.Stat(ws); err != nil || st.Size() != 30*bytesPerGiB {
+		t.Fatalf("expected workspace.img resized to 30 GiB, got st=%v err=%v", st, err)
+	}
+	if err := openAndGrowWorkspaceDisk(dir, minDiskSizeGiB-1, false); err == nil {
+		t.Fatal("expected error for undersized target")
+	}
+
+	// prepareStage0Run must fail before creating OutputDir, run/workspace.lock, or workspace.img.
+	missingCache := filepath.Join(t.TempDir(), "missing-cache")
+	missingOut := filepath.Join(t.TempDir(), "missing-out")
+	fakeBin := filepath.Join(t.TempDir(), "qemu")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assetsDir := t.TempDir()
+	for _, name := range []string{"vmlinuz", "initrd.img", "rootfs.squashfs"} {
+		if err := os.WriteFile(filepath.Join(assetsDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewStage0Runner(AssetPaths{QemuBin: fakeBin, Kernel: filepath.Join(assetsDir, "vmlinuz"), Initrd: filepath.Join(assetsDir, "initrd.img"), Rootfs: filepath.Join(assetsDir, "rootfs.squashfs")})
+	cfg := DefaultConfig()
+	cfg.CacheDir = missingCache
+	cfg.OutputDir = missingOut
+	cfg.DiskSizeGiB = 24
+	if _, err := r.prepareStage0Run("grow-workspace", cfg, time.Now()); err == nil {
+		t.Fatal("expected prepareStage0Run(grow-workspace) to fail on missing workspace.img")
+	}
+	if _, err := os.Stat(missingOut); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no OutputDir created on failed grow-workspace, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(missingCache, "run", "workspace.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no workspace.lock created on failed grow-workspace, got err=%v", err)
+	}
+}
+
 func TestResolveHostSeederCaches(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, ".matrixos"), []byte(""), 0o644); err != nil {

@@ -184,14 +184,64 @@ func PreflightCheck(assets AssetPaths) PreflightResult {
 	return res
 }
 
+func validateDiskSizeGiB(targetGiB int) (int64, error) {
+	if targetGiB < minDiskSizeGiB || targetGiB > maxDiskSizeGiB || int64(targetGiB) > math.MaxInt64/bytesPerGiB {
+		return 0, fmt.Errorf("diskSizeGiB must be between %d and %d (got %d)", minDiskSizeGiB, maxDiskSizeGiB, targetGiB)
+	}
+	return int64(targetGiB) * bytesPerGiB, nil
+}
+
+// openAndGrowWorkspaceDisk validates targetGiB and opens an existing regular
+// workspace.img without creating files or following symlinks, rejects
+// shrinking, and extends the image in place when grow is true.
+func openAndGrowWorkspaceDisk(cacheDir string, targetGiB int, grow bool) error {
+	sizeBytes, err := validateDiskSizeGiB(targetGiB)
+	if err != nil {
+		return err
+	}
+	cleanCache, exists, err := validateSafeHostDir(cacheDir)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("no workspace.img found in %s", cacheDir)
+	}
+	wsPath := filepath.Join(cleanCache, "workspace.img")
+	flags := os.O_RDONLY | syscall.O_NOFOLLOW
+	if grow {
+		flags = os.O_RDWR | syscall.O_NOFOLLOW
+	}
+	f, err := os.OpenFile(wsPath, flags, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("no workspace.img found in %s", cleanCache)
+		}
+		return err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fst.Mode().IsRegular() {
+		return fmt.Errorf("workspace disk path is not a regular file: %s", wsPath)
+	}
+	if sizeBytes < fst.Size() {
+		return fmt.Errorf("cannot shrink workspace.img from %.1f GiB to %d GiB (grow-only)", float64(fst.Size())/float64(bytesPerGiB), targetGiB)
+	}
+	if !grow || sizeBytes == fst.Size() {
+		return nil
+	}
+	return f.Truncate(sizeBytes)
+}
+
 // EnsureWorkspaceDisk creates a sparse raw disk image if it does not yet exist,
 // and grows an existing smaller regular disk image (never shrinking).
 func EnsureWorkspaceDisk(path string, sizeGiB int) error {
-	const giB = int64(1024 * 1024 * 1024)
-	if sizeGiB < 1 || int64(sizeGiB) > math.MaxInt64/giB {
-		return fmt.Errorf("workspace disk size must be between 1 and %d GiB (got %d)", math.MaxInt64/giB, sizeGiB)
+	if sizeGiB < 1 || int64(sizeGiB) > math.MaxInt64/bytesPerGiB {
+		return fmt.Errorf("workspace disk size must be between 1 and %d GiB (got %d)", math.MaxInt64/bytesPerGiB, sizeGiB)
 	}
-	sizeBytes := int64(sizeGiB) * giB
+	sizeBytes := int64(sizeGiB) * bytesPerGiB
 	if st, err := os.Lstat(path); err == nil {
 		if !st.Mode().IsRegular() {
 			return fmt.Errorf("workspace disk path is not a regular file: %s", path)
@@ -691,6 +741,11 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	if !pf.QemuFound || !pf.AssetsReady {
 		return nil, errors.New(strings.Join(pf.Warnings, "; "))
 	}
+	if action == "grow-workspace" {
+		if err := openAndGrowWorkspaceDisk(cfg.CacheDir, cfg.DiskSizeGiB, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create output dir: %w", err)
 	}
@@ -704,7 +759,12 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	}
 
 	wsDisk := filepath.Join(cfg.CacheDir, "workspace.img")
-	if err := EnsureWorkspaceDisk(wsDisk, cfg.DiskSizeGiB); err != nil {
+	if action == "grow-workspace" {
+		if err := openAndGrowWorkspaceDisk(cfg.CacheDir, cfg.DiskSizeGiB, true); err != nil {
+			p.close()
+			return nil, err
+		}
+	} else if err := EnsureWorkspaceDisk(wsDisk, cfg.DiskSizeGiB); err != nil {
 		p.close()
 		return nil, fmt.Errorf("failed to prepare workspace disk: %w", err)
 	}

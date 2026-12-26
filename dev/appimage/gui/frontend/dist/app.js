@@ -13,6 +13,7 @@
   let stage0Action = "";
   let cachedChroots = [];
   let cachedStage0Images = [];
+  let lastCleanupUsage = null;
   let knownFlavors = [];
   let uncheckedCleanChroots = new Set();
   let uncheckedCleanImages = new Set();
@@ -22,6 +23,7 @@
   let usbReqId = 0;
   let flavorReqId = 0;
   let usageReqId = 0;
+  let cacheEpoch = 0;
   let chrootReqId = 0;
   let defaultDiskSizeGiB = 300;
 
@@ -330,10 +332,13 @@
 
   function resetWorkspaceCacheState() {
     ++chrootReqId;
+    ++usageReqId;
+    ++cacheEpoch;
     uncheckedCleanChroots.clear();
     uncheckedCleanImages.clear();
     cachedChroots = [];
     cachedStage0Images = [];
+    lastCleanupUsage = null;
     renderChrootSelect();
   }
 
@@ -514,6 +519,7 @@
     const chrootSel = resolveCleanSubSelection("chroots", cachedChroots, "clean-chroot-item");
     const imageSel = resolveCleanSubSelection("images", cachedStage0Images, "clean-image-item");
     $("btn-clean-start").disabled = busy || targets.length === 0 || !chrootSel.valid || !imageSel.valid;
+    updateGrowWorkspaceButton();
   }
 
   function setBuildRunning(running, action) {
@@ -901,7 +907,103 @@
     $("btn-flash-start").disabled = !ready;
   }
 
-  const LOW_WORKSPACE_FREE_BYTES = 20 * 1024 * 1024 * 1024;
+  const GIB_BYTES = 1024 * 1024 * 1024;
+  const LOW_WORKSPACE_FREE_BYTES = 20 * GIB_BYTES;
+
+  function isWorkspaceFsSmaller(u) {
+    return !!(u && u.workspaceFreeExact && (u.workspaceVirtual || 0) > (u.workspaceTotal || 0) + GIB_BYTES);
+  }
+
+  function diskSizeBounds() {
+    const el = $("diskSizeGiB");
+    return {
+      min: parseInt(el && el.min, 10) || 20,
+      max: parseInt(el && el.max, 10) || 2048,
+    };
+  }
+
+  function parseStrictInt(el) {
+    const raw = el ? el.value.trim() : "";
+    if (!/^[0-9]+$/.test(raw)) return NaN;
+    return Number(raw);
+  }
+
+  function updateGrowWorkspaceButton() {
+    const btn = $("btn-grow-workspace");
+    if (!btn) return;
+    const u = lastCleanupUsage;
+    const { min, max } = diskSizeBounds();
+    const diskGiB = parseStrictInt($("diskSizeGiB"));
+    const busy = buildRunning || cleanRunning;
+    if (!u || !u.workspaceExists) {
+      btn.disabled = true;
+      btn.textContent = "Grow Disk";
+      btn.title = "workspace.img does not exist yet — it will be created at the configured Disk (GiB) size on first run";
+      return;
+    }
+    if (!Number.isInteger(diskGiB) || diskGiB < min || diskGiB > max) {
+      btn.disabled = true;
+      btn.textContent = "Grow Disk";
+      btn.title = `Disk (GiB) must be a whole number between ${min} and ${max}`;
+      return;
+    }
+    const targetBytes = diskGiB * GIB_BYTES;
+    const virt = u.workspaceVirtual || 0;
+    if (targetBytes < virt) {
+      btn.disabled = true;
+      btn.textContent = "Grow Disk";
+      btn.title = `Cannot shrink workspace.img (currently ${formatBytes(virt)})`;
+      return;
+    }
+    if (targetBytes > virt) {
+      btn.disabled = busy;
+      btn.textContent = `Grow to ${diskGiB} GiB`;
+      btn.title = `Grow workspace.img and its btrfs filesystem from ${formatBytes(virt)} to ${diskGiB} GiB`;
+      return;
+    }
+    if (isWorkspaceFsSmaller(u)) {
+      btn.disabled = busy;
+      btn.textContent = "Resize FS";
+      btn.title = `Expand the btrfs filesystem inside workspace.img to fill ${formatBytes(virt)}`;
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "Grow Disk";
+    btn.title = `Increase Disk (GiB) above ${Math.round(virt / GIB_BYTES)} GiB to grow workspace.img and its btrfs filesystem`;
+  }
+
+  function applyCleanupUsage(u) {
+    lastCleanupUsage = u || null;
+    const ws = formatWorkspaceFree(u);
+    const usageWsEl = $("usage-workspace");
+    usageWsEl.textContent = ws.freeText;
+    usageWsEl.classList.toggle("low-space", ws.low);
+    $("usage-workspace-sub").textContent = ws.subText;
+    const hintEl = $("workspace-space-hint");
+    if (hintEl) {
+      hintEl.textContent = ws.hintText;
+      hintEl.classList.toggle("low-space", ws.low);
+    }
+    $("usage-images").textContent = formatBytes((u && u.hostImagesBytes) || 0);
+    $("usage-images-sub").textContent = `${(u && u.hostImagesCount) || 0} file(s) in Output Dir`;
+    $("usage-logs").textContent = formatBytes((u && u.hostLogsBytes) || 0);
+    $("usage-logs-sub").textContent = `${(u && u.hostLogsCount) || 0} log file(s)`;
+    const bcLabel = $("clean-boot-cache-label");
+    if (bcLabel) {
+      bcLabel.textContent = "";
+      bcLabel.appendChild(document.createTextNode("Decompressed boot image cache ("));
+      const code = document.createElement("code");
+      const bcCount = (u && u.bootCacheCount) || 0;
+      const bcBytes = (u && u.bootCacheBytes) || 0;
+      code.textContent = bcCount > 0
+        ? `${formatBytes(bcBytes)} · ${bcCount} cached`
+        : (bcBytes > 0 ? `${formatBytes(bcBytes)} · temp files` : "Cache Dir/boot-cache");
+      bcLabel.appendChild(code);
+      bcLabel.appendChild(document.createTextNode(")"));
+    }
+    updateGrowWorkspaceButton();
+    return ws;
+  }
 
   function formatWorkspaceFree(u) {
     if (!u || !u.workspaceExists) {
@@ -916,7 +1018,7 @@
     const prefix = exact ? "" : "~";
     const freeText = `${prefix}${formatBytes(free)} free`;
     const fsLabel = exact ? `${formatBytes(total)} fs` : `${formatBytes(virt)} virtual (est.)`;
-    const virtExtra = exact && virt > total + 1024 * 1024 * 1024 ? ` / ${formatBytes(virt)} virtual` : "";
+    const virtExtra = isWorkspaceFsSmaller(u) ? ` / ${formatBytes(virt)} virtual` : "";
     return {
       exists: true,
       low: free < LOW_WORKSPACE_FREE_BYTES,
@@ -934,31 +1036,7 @@
     try {
       const u = await goApp().GetCleanupUsage(cacheDir, outDir);
       if (reqId !== usageReqId || !u) return;
-      const ws = formatWorkspaceFree(u);
-      const usageWsEl = $("usage-workspace");
-      usageWsEl.textContent = ws.freeText;
-      usageWsEl.classList.toggle("low-space", ws.low);
-      $("usage-workspace-sub").textContent = ws.subText;
-      const hintEl = $("workspace-space-hint");
-      if (hintEl) {
-        hintEl.textContent = ws.hintText;
-        hintEl.classList.toggle("low-space", ws.low);
-      }
-      $("usage-images").textContent = formatBytes(u.hostImagesBytes || 0);
-      $("usage-images-sub").textContent = `${u.hostImagesCount || 0} file(s) in Output Dir`;
-      $("usage-logs").textContent = formatBytes(u.hostLogsBytes || 0);
-      $("usage-logs-sub").textContent = `${u.hostLogsCount || 0} log file(s)`;
-      const bcLabel = $("clean-boot-cache-label");
-      if (bcLabel) {
-        bcLabel.textContent = "";
-        bcLabel.appendChild(document.createTextNode("Decompressed boot image cache ("));
-        const code = document.createElement("code");
-        code.textContent = u.bootCacheCount > 0
-          ? `${formatBytes(u.bootCacheBytes || 0)} · ${u.bootCacheCount} cached`
-          : (u.bootCacheBytes > 0 ? `${formatBytes(u.bootCacheBytes)} · temp files` : "Cache Dir/boot-cache");
-        bcLabel.appendChild(code);
-        bcLabel.appendChild(document.createTextNode(")"));
-      }
+      applyCleanupUsage(u);
     } catch (err) {
       if (reqId !== usageReqId) return;
       appendLineTo($("clean-terminal"), `[error] Failed to inspect storage usage: ${err}`);
@@ -1081,7 +1159,55 @@
       refreshCleanupUsage();
       refreshWorkspaceCaches();
     });
+    $("diskSizeGiB").addEventListener("input", updateGrowWorkspaceButton);
     $("diskSizeGiB").addEventListener("change", refreshCleanupUsage);
+    $("btn-grow-workspace").addEventListener("click", async () => {
+      if (buildRunning || cleanRunning) return;
+      const diskGiB = parseStrictInt($("diskSizeGiB"));
+      const { min, max } = diskSizeBounds();
+      if (!Number.isInteger(diskGiB) || diskGiB < min || diskGiB > max) {
+        appendLineTo($("terminal"), `[error] Disk (GiB) must be a whole number between ${min} and ${max}.`);
+        return;
+      }
+      const cfg = readForm();
+      cfg.diskSizeGiB = diskGiB;
+      const epoch = cacheEpoch;
+      const resizeOnly = !!(lastCleanupUsage && lastCleanupUsage.workspaceExists && diskGiB * GIB_BYTES === (lastCleanupUsage.workspaceVirtual || 0));
+      const logEl = $("terminal");
+      appendLineTo(logEl, resizeOnly
+        ? `[ui] Resizing btrfs filesystem inside workspace.img to fill ${cfg.diskSizeGiB} GiB...`
+        : `[ui] Growing workspace.img and btrfs filesystem to ${cfg.diskSizeGiB} GiB...`);
+      setBuildRunning(true, "grow-workspace");
+      let growFailed = false;
+      try {
+        const u = await goApp().GrowWorkspace(cfg);
+        if (epoch === cacheEpoch && $("cacheDir").value.trim() === cfg.cacheDir && $("outputDir").value.trim() === cfg.outputDir) {
+          ++usageReqId;
+          const ws = applyCleanupUsage(u);
+          appendLineTo(logEl, `[ui] Workspace resized: ${ws.freeText} (${ws.subText}).`);
+        } else {
+          appendLineTo(logEl, "[ui] Workspace resize finished.");
+        }
+        await refreshWorkspaceCaches();
+      } catch (err) {
+        growFailed = true;
+        appendLineTo(logEl, `[error] Grow workspace failed: ${err}`);
+        if (epoch === cacheEpoch && $("cacheDir").value.trim() === cfg.cacheDir && $("outputDir").value.trim() === cfg.outputDir) {
+          refreshCleanupUsage();
+        }
+      } finally {
+        if (growFailed && goApp() && goApp().GetStatus) {
+          try {
+            const st = await goApp().GetStatus();
+            if (st) setBuildRunning(!!st.running, st.action || "");
+          } catch (_) {
+            if (stage0Action === "grow-workspace") setBuildRunning(false, "");
+          }
+        } else if (stage0Action === "grow-workspace") {
+          setBuildRunning(false, "");
+        }
+      }
+    });
     $("chrootSelect").addEventListener("change", syncStage0Controls);
     $("localRepoPath").addEventListener("change", () => refreshFlavors($("localRepoPath").value.trim()));
     $("flashConfirm").addEventListener("change", updateFlashButton);

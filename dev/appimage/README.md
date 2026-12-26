@@ -111,7 +111,11 @@ When launched standalone outside any repository, defaults fall back to
   actually used).
 - Increasing **Disk (GiB)** / `--disk-gib` automatically extends the sparse
   file and runs `btrfs filesystem resize max` online inside Stage 0 on the next
-  boot (existing disks are never shrunk).
+  boot (existing disks are never shrunk). In the GUI, click **Grow Disk** /
+  **Grow to N GiB** (or **Resize FS** if the file is already larger than the
+  filesystem) beside the `workspace.img` free-space readout to grow both the
+  sparse image and the contained btrfs filesystem immediately without starting
+  a build.
 - After each non-interactive Stage 0 run, exact btrfs total/free bytes are
   cached in `<CacheDir>/workspace-space.json` (`0600`) and displayed in both
   the **Stage 0 VM & Storage** sidebar and **Cleanup → Storage Overview**
@@ -217,6 +221,9 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
 
 # List chroots inside workspace.img (updates <CacheDir>/chroots.json):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=list-chroots
+
+# Grow sparse workspace.img and strictly expand its btrfs filesystem online (grow-only; requires --disk-gib or --config):
+./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=grow-workspace --disk-gib=400
 
 # Enter a chroot inside workspace.img interactively (when Stage 0 is idle):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=enter --chroot=00-bedrock

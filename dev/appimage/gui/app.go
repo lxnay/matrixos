@@ -446,6 +446,32 @@ func (a *App) ListStage0Images(cacheDir string) []Stage0ImageEntry {
 	return LoadStage0ImagesCache(cacheDir)
 }
 
+func (a *App) runStage0Sync(action string, cfg BuilderConfig, onLine func(string)) (RunResult, error) {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return RunResult{}, errors.New("application is shutting down")
+	}
+	runCtx, cancel, ok := a.runner.tryStart(a.ctx, action)
+	if !ok {
+		_, current := a.runner.IsRunning()
+		a.mu.Unlock()
+		return RunResult{}, fmt.Errorf("already running %s", current)
+	}
+	a.wg.Add(1)
+	a.mu.Unlock()
+
+	defer a.wg.Done()
+	var once sync.Once
+	finish := func() { once.Do(func() { a.runner.finish(cancel) }) }
+	defer finish()
+	a.emit("run:status", StatusSnapshot{Running: true, Action: action})
+	res := a.runner.runWithCtx(runCtx, action, cfg, onLine)
+	finish()
+	a.emit("run:status", StatusSnapshot{Running: false, Action: ""})
+	return res, nil
+}
+
 // RefreshChroots boots Stage 0 briefly (when workspace.img exists) to refresh chroots.json and stage0-images.json (and clears stale workspace-space.json when absent).
 func (a *App) RefreshChroots(cfg BuilderConfig) ([]ChrootEntry, error) {
 	if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
@@ -457,32 +483,36 @@ func (a *App) RefreshChroots(cfg BuilderConfig) ([]ChrootEntry, error) {
 		}
 		return nil, err
 	}
-	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
-		return nil, errors.New("application is shutting down")
+	res, err := a.runStage0Sync("list-chroots", cfg, nil)
+	if err != nil {
+		return nil, err
 	}
-	runCtx, cancel, ok := a.runner.tryStart(a.ctx, "list-chroots")
-	if !ok {
-		_, current := a.runner.IsRunning()
-		a.mu.Unlock()
-		return nil, fmt.Errorf("already running %s", current)
-	}
-	a.wg.Add(1)
-	a.mu.Unlock()
-
-	defer a.wg.Done()
-	var once sync.Once
-	finish := func() { once.Do(func() { a.runner.finish(cancel) }) }
-	defer finish()
-	a.emit("run:status", StatusSnapshot{Running: true, Action: "list-chroots"})
-	res := a.runner.runWithCtx(runCtx, "list-chroots", cfg, nil)
-	finish()
-	a.emit("run:status", StatusSnapshot{Running: false, Action: ""})
 	if !res.Success {
 		return nil, errors.New(res.Error)
 	}
 	return LoadChrootsCache(cfg.CacheDir), nil
+}
+
+// GrowWorkspace extends sparse workspace.img to cfg.DiskSizeGiB (grow-only)
+// and boots Stage 0 briefly to expand the contained btrfs filesystem online.
+func (a *App) GrowWorkspace(cfg BuilderConfig) (CleanupUsage, error) {
+	if err := cfg.Validate("grow-workspace"); err != nil {
+		return CleanupUsage{}, err
+	}
+	if err := openAndGrowWorkspaceDisk(cfg.CacheDir, cfg.DiskSizeGiB, false); err != nil {
+		return CleanupUsage{}, err
+	}
+	res, err := a.runStage0Sync("grow-workspace", cfg, func(line string) {
+		a.emit("terminal:line", line)
+	})
+	if err != nil {
+		return CleanupUsage{}, err
+	}
+	usage := InspectCleanupUsage(cfg.CacheDir, cfg.OutputDir)
+	if !res.Success {
+		return usage, errors.New(res.Error)
+	}
+	return usage, nil
 }
 
 func (a *App) openStage0Terminal(cfg BuilderConfig, chrootTarget string) error {

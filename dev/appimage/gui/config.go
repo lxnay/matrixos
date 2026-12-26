@@ -20,8 +20,10 @@ import (
 )
 
 const (
+	minDiskSizeGiB     = 20
 	defaultDiskSizeGiB = 300
 	maxDiskSizeGiB     = 2048
+	bytesPerGiB        = int64(1024 * 1024 * 1024)
 )
 
 var (
@@ -282,7 +284,7 @@ func validateTermOptions(term string, rows, cols int) error {
 // Validate checks all fields before serializing to run.env or 99-appimage.conf.
 func (c BuilderConfig) Validate(action string) error {
 	switch action {
-	case "build", "check", "clean-chroots", "list-chroots":
+	case "build", "check", "clean-chroots", "list-chroots", "grow-workspace":
 	case "clean":
 		s0, err := validateStage0CleanTargets(c.CleanTargets)
 		if err != nil {
@@ -371,8 +373,8 @@ func (c BuilderConfig) Validate(action string) error {
 	if c.VMCPUs < 1 {
 		return fmt.Errorf("vmCPUs must be >= 1 (got %d)", c.VMCPUs)
 	}
-	if c.DiskSizeGiB < 20 || c.DiskSizeGiB > maxDiskSizeGiB {
-		return fmt.Errorf("diskSizeGiB must be between 20 and %d (got %d)", maxDiskSizeGiB, c.DiskSizeGiB)
+	if _, err := validateDiskSizeGiB(c.DiskSizeGiB); err != nil {
+		return err
 	}
 	return nil
 }

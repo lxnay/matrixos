@@ -162,6 +162,9 @@ h2 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spac
 .field > span, .field > label { font-size: 11px; color: var(--muted); }
 .field-hint { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; line-height: 1.25; }
 .field-hint.low-space, .usage-item strong.low-space { color: var(--warn-text); }
+.workspace-space-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.workspace-space-row .field-hint { margin-top: 0; min-width: 0; }
+.workspace-space-row button { flex-shrink: 0; }
 
 input[type="text"],
 input[type="password"],
