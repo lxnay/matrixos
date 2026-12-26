@@ -236,3 +236,34 @@ unshare --user --map-auto --map-root-user --setgroups=allow -- rm -rf -- <path>
 - **Desktop AppImage (zero host edits):** [dev/appimage/README.md](../../dev/appimage/README.md) / [appimage-builder.md](appimage-builder.md) — ephemeral Stage 0 MicroVM with Wails v2 GUI, Boot & Test, Flash USB, selective cleanup, and interactive Chroot / Stage 0 shells.
 - **Native rootless host:** `sudo ./dev/install.sh` once, then `./dev/build.sh` as a regular user (`dev/build.sh` auto-runs `dev/install.sh --check` when non-root).
 - **Legacy root host:** `sudo ./dev/build.sh` continues to work on the exact same unified code path.
+
+### Architectural Tradeoffs: Native-in-Docker vs Stage 0 VM-in-Docker
+
+For headless servers and homelabs, `dev/docker/` intentionally runs the rootless pipeline **natively inside Docker** instead of booting the AppImage's Stage 0 MicroVM inside Docker.
+
+```text
+Native-in-Docker (dev/docker/) — adopted for servers / CI:
+  Bare metal:   L0 Host ──► Docker ──► unshare/chroot ──► L1 Smoke-Test VM
+  In L1 VM:     L0 Host ──► L1 Build VM (e.g. Proxmox) ──► Docker ──► unshare/chroot ──► L2 Smoke-Test VM
+
+Stage 0 VM-in-Docker — not adopted:
+  Bare metal:   L0 Host ──► Docker ──► L1 Stage 0 VM ──► unshare/chroot ──► L2 Smoke-Test VM
+  In L1 VM:     L0 Host ──► L1 Build VM (e.g. Proxmox) ──► Docker ──► L2 Stage 0 VM ──► L3 Smoke-Test VM (slow/fragile or TCG)
+```
+
+| Dimension | Native-in-Docker (`dev/docker/`) | Stage 0 VM-in-Docker (not adopted) | Desktop AppImage (`dev/appimage/`) |
+| --- | --- | --- | --- |
+| **Nesting depth (bare metal)** | L1 (smoke-test VM only) | L2 (Stage 0 + smoke-test VM) | L2 (Stage 0 + smoke-test VM) |
+| **Nesting depth (inside L1 VM)** | L2 (manageable nested KVM) | **L3** (fragile/slow or TCG fallback) | L3 if run inside an L1 VM |
+| **Security boundary** | Hardened container + host-kernel userns | Guest-kernel VM (container needs only `/dev/kvm`) | Guest-kernel VM (zero host edits) |
+| **Host prerequisites** | Docker + reflink FS (`/dev/kvm` optional for smoke tests) | Docker (`/dev/kvm` / nested KVM recommended) | Zero host edits (`/dev/kvm` recommended) |
+| **Filesystem & I/O** | Direct reflink bind mount (`/matrixos`) | 9p + sparse btrfs `workspace.img` overhead | 9p + sparse btrfs `workspace.img` |
+| **Monitoring & containment** | Native cgroup v2 per-worker metrics & limits (hard limits with `SYS_ADMIN`) | Opaque single QEMU process from Docker's view | GUI console & RAM/vCPU sliders |
+
+**Why native-in-Docker remains the better server architecture:**
+
+- **Only two unconfined flags remain** — both mandated by Linux/Docker mechanics when running `unshare` directly on the host kernel:
+  - `apparmor=unconfined` — Docker's `docker-default` profile denies `mount(2)` propagation even inside an unprivileged user namespace (`cannot change root filesystem propagation`).
+  - `systempaths=unconfined` — Docker's masked `/proc/*` paths cause the kernel's `mount_too_revealing()` check to reject fresh `unshare --mount-proc` mounts (`Operation not permitted`). This flag disables **all** Docker `MaskedPaths` and `ReadonlyPaths` (including `/proc/sys`, `/proc/bus`, `/proc/irq`, `/proc/sysrq-trigger`, and `/sys/firmware`), mitigated by running builds as non-root `builder` with `cap_drop: ALL`, `CapBnd=0xc0`, and `seccomp.json`.
+- **All other configured guardrails stay strictly enforced** in `dev/docker/`: `privileged: false`, `cgroup: private`, `cap_drop: ALL`, no `DAC_OVERRIDE`, all setuid/setgid regular-file bits stripped across `/` (with `newuidmap`/`newgidmap` converted to file capabilities, enforced by exact `getcap -r /usr` equality at image build time), `CapBnd` permanently locked to `0x00000000000000c0` (`CAP_SETUID | CAP_SETGID` only) before `builder` runs (startup-only `SYS_ADMIN` can also be removed in `compose.yml` for soft worker limits), and the default-deny `dev/docker/seccomp.json` allowlist (`SCMP_ACT_ERRNO` / `ENOSYS`, with argument-filtered `personality`). Note that `no-new-privileges` is intentionally omitted because file-capability elevation on `newuidmap`/`newgidmap` requires it.
+- **Stage 0 VM-in-Docker** would eliminate `apparmor=unconfined` and `systempaths=unconfined` in exchange for a guest-kernel boundary, but on virtualized homelab hosts (e.g. a Proxmox L1 VM running Docker) it pushes smoke tests to **L3 nested virtualization**, adds 9p/`workspace.img` I/O overhead, and hides per-worker build processes behind a single QEMU process. Keep `dev/docker/` for servers/CI and `dev/appimage/` for zero-setup desktops.

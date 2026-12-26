@@ -22,6 +22,7 @@ terminal, and completion summary) that requires:
 ### Non-Goals
 
 - Replacing `dev/docker/build.sh` for headless CI/build servers.
+- Running the Stage 0 MicroVM inside `dev/docker/` — see [rootless-build.md#architectural-tradeoffs-native-in-docker-vs-stage-0-vm-in-docker](rootless-build.md#architectural-tradeoffs-native-in-docker-vs-stage-0-vm-in-docker) for the nested-virtualization and security tradeoffs.
 - Bundling `dockerd` or rootless Podman inside the AppImage.
 - Modifying the root `go.mod` or `vector/` packages to add GUI dependencies.
 

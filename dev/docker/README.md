@@ -27,3 +27,5 @@ docker compose -f dev/docker/compose.yml build
 ```
 
 The workspace must live on a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`), checked automatically by `./dev/install.sh --check`. On hosts without KVM (or L1 VMs without nested virtualization), remove `devices:` in `compose.yml` and set `Imager.ImageTests=false` in `conf/matrixos.conf`.
+
+For why `dev/docker/` runs rootless natively instead of booting Stage 0 inside Docker (security boundary & L2/L3 nested-virtualization tradeoffs), see [docs/designs/rootless-build.md](../../docs/designs/rootless-build.md#architectural-tradeoffs-native-in-docker-vs-stage-0-vm-in-docker).
