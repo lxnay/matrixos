@@ -1,0 +1,57 @@
+{
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "archMap": [
+    {
+      "architecture": "SCMP_ARCH_X86_64",
+      "subArchitectures": [
+        "SCMP_ARCH_X86",
+        "SCMP_ARCH_X32"
+      ]
+    },
+    {
+      "architecture": "SCMP_ARCH_AARCH64",
+      "subArchitectures": [
+        "SCMP_ARCH_ARM"
+      ]
+    }
+  ],
+  "syscalls": [
+    {
+      "names": [
+        "io_uring_setup",
+        "io_uring_enter",
+        "io_uring_register",
+        "userfaultfd",
+        "perf_event_open",
+        "bpf",
+        "vmsplice",
+        "add_key",
+        "request_key",
+        "keyctl",
+        "kexec_load",
+        "kexec_file_load",
+        "init_module",
+        "finit_module",
+        "delete_module",
+        "reboot",
+        "swapon",
+        "swapoff",
+        "name_to_handle_at",
+        "open_by_handle_at",
+        "iopl",
+        "ioperm",
+        "quotactl",
+        "quotactl_fd",
+        "acct",
+        "clock_settime",
+        "clock_settime64",
+        "settimeofday",
+        "stime",
+        "adjtimex",
+        "clock_adjtime",
+        "clock_adjtime64"
+      ],
+      "action": "SCMP_ACT_ERRNO"
+    }
+  ]
+}

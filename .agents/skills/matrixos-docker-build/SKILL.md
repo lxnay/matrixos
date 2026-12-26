@@ -36,7 +36,7 @@ docker compose run --rm matrixos-builder ./dev/install.sh --check
 docker compose run --rm matrixos-builder ./vector/vector dev check
 ```
 
-`entrypoint.sh` matches `builder` UID/GID to `/matrixos`, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` with zero capabilities via `setpriv --inh-caps=-all`.
+The container runs under the lean `dev/docker/seccomp.json` denylist; `entrypoint.sh` matches `builder` UID/GID to `/matrixos`, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` with zero capabilities via `setpriv --inh-caps=-all`.
 
 ## Step 4: Run Builds
 
