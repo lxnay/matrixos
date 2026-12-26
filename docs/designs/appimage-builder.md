@@ -296,7 +296,7 @@ both idle and active-build states:
 
 ## USB Image Flasher (`dev/appimage/gui/flash.go`)
 
-Flashes generated `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` images straight
+Flashes generated `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` images straight
 to removable USB sticks without leaving the AppImage:
 
 - **Strict removable-USB filtering**: enumerates `/sys/block` and
@@ -310,7 +310,7 @@ to removable USB sticks without leaving the AppImage:
   `udisksctl unmount -b <part>` for any mounted targets (retrying via
   `umount -c` / `pkexec umount -c` if `udisksctl` fails or is absent),
   re-checks `/proc/self/mountinfo` (aborting if still mounted), and streams the
-  unprivileged `.img`, `xz -T0 -dc -- <imgPath>`, stdlib `compress/gzip`, or
+  unprivileged `.img`, `zstd -dc -- <imgPath>` (bundled `matrixos-zstd` wrapper), `xz -T0 -dc -- <imgPath>`, stdlib `compress/gzip`, or
   stdlib `compress/bzip2` reader into a block device FD opened with `O_EXCL`
   directly (or via `org.freedesktop.UDisks2.Block.OpenDevice` on
   `os.ErrPermission`, falling back to `pkexec <dd> of=<dev> bs=4M conv=fsync
@@ -319,12 +319,13 @@ to removable USB sticks without leaving the AppImage:
 
 ## Non-Destructive Image Test-Boot (`dev/appimage/gui/testvm.go`)
 
-Boots generated or downloaded `.qcow2`, `.img`, `.img.xz`, `.img.gz`, or
+Boots generated or downloaded `.qcow2`, `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or
 `.img.bz2` images directly on the host with QEMU and UEFI firmware so users can
 verify images immediately without manually decompressing them:
 
 - **Cached compressed-image sparse unpacking (`<CacheDir>/boot-cache/`)**:
-  streams `.img.xz` (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib
+  streams `.img.zst`/`.img.zstd` (`zstd -dc -- <imgPath>` via bundled
+  `matrixos-zstd`), `.img.xz` (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib
   `compress/gzip`), or `.img.bz2` (stdlib `compress/bzip2`) into a persistent
   sparse raw file keyed by canonical source path (`<16hex>.img` + `0600`
   `<16hex>.meta.json` recording source size and mtime), skipping all-zero
@@ -362,9 +363,9 @@ verify images immediately without manually decompressing them:
   (embedded console) and `vnc` (`127.0.0.1:5900` via bundled QEMU), plus
   optional localhost SSH port forwarding (`hostfwd=tcp:127.0.0.1:<port>-:22`).
 - **On-demand QCOW2 conversion (`dev/appimage/gui/convert.go`)**: bundles
-  `qemu-img` (`matrixos-qemu-img` wrapper alongside `matrixos-qemu`, resolved
+  `qemu-img` and `zstd` (`matrixos-qemu-img` and `matrixos-zstd` wrappers alongside `matrixos-qemu`, resolved
   portably for Linux and future Windows builds) so `Imager.CreateQcow2` can
-  default to `false` in `conf/matrixos.conf`. Converts `.img`, `.img.xz`,
+  default to `false` in `conf/matrixos.conf`. Converts `.img`, `.img.zst`, `.img.zstd`, `.img.xz`,
   `.img.gz`, or `.img.bz2` (reusing `boot-cache` for compressed inputs) via
   canonical `imager.Qcow2ConvertArgs` / `imager.Qcow2OutputName` into a temp
   file, atomically renames to `<name>.img.qcow2`, and writes `<name>.img.qcow2.sha256`.

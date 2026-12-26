@@ -132,7 +132,7 @@ Switch between desktops anytime with `sudo vector branch switch <ref>` and reboo
 
 ## Download Pre-Built Images
 
-Images are published in **`raw`** (`.img.xz`, for USB/drive flashing). You can also convert any raw image to **`.img.qcow2`** on demand inside **matrixOS Builder** (**Boot & Test → Convert to QCOW2**), or enable `CreateQcow2=true` in `conf/matrixos.conf` when building.
+Images are published in **`raw`** (`.img.zst`, for USB/drive flashing; legacy `.img.xz` is also supported). You can also convert any raw image to **`.img.qcow2`** on demand inside **matrixOS Builder** (**Boot & Test → Convert to QCOW2**), or enable `CreateQcow2=true` in `conf/matrixos.conf` when building.
 
 - **Trusted Image Mirror**: **[images.matrixos.org (Cloudflare)](https://images.matrixos.org)**
 
@@ -150,13 +150,13 @@ Verify downloaded images and OSTree commits against these keys:
 
 ### Option 1: Flash a USB or Target Drive
 
-**Easiest (GUI)**: Use the **Flash USB** tab in [matrixOS Builder](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers). It strictly filters to removable USB whole disks (blocking OS drives), unmounts mounted drive/partitions automatically, and streams `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression safely.
+**Easiest (GUI)**: Use the **Flash USB** tab in [matrixOS Builder](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers). It strictly filters to removable USB whole disks (blocking OS drives), unmounts mounted drive/partitions automatically, and streams `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression safely.
 
-**CLI**: Download the `.img.xz` image and its `.sha256` checksum, verify, decompress, and write with `dd`:
+**CLI**: Download the `.img.zst` image and its `.sha256` checksum, verify, decompress, and write with `dd`:
 
 ```shell
-sha256sum -c matrixos_amd64_dev_gnome-DATE.img.xz.sha256
-xz -d matrixos_amd64_dev_gnome-DATE.img.xz
+sha256sum -c matrixos_amd64_dev_gnome-DATE.img.zst.sha256
+zstd -d matrixos_amd64_dev_gnome-DATE.img.zst
 sudo dd if=matrixos_amd64_dev_gnome-DATE.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
@@ -332,7 +332,7 @@ Want to roll your own spin, strip packages, bake in your own configs, or run pri
 - **Isolated Build Environment** — Seed chroots, release staging, and OSTree commits live inside a bundled **Stage 0 Debian Trixie MicroVM** (QEMU/KVM) with a persistent sparse btrfs `workspace.img` (300 GiB virtual default; only uses disk blocks you actually write). Exported images, logs, `boot-cache`, and (inside a `.matrixos` checkout) shared Portage caches remain on the host (host `binpkgs` requires `Private Keys Dir`).
 - **Point-and-Click Pipeline Control** — Pick stages and flavors, validate compatible bootloader / boot-FS pairs, configure LUKS2 root encryption and OSTree GPG signing (auto-enabled when `Private Keys Dir` is set — auto-detected from a non-empty local `private/` — for custom signing keys; Stage 0 otherwise generates throwaway example keys if enabled manually), and load/save reusable `.conf` INI profiles.
 - **Smart Live Resource Controls** — Graphical RAM and vCPU sliders for both **Stage 0** and **Boot & Test** VMs (range max defaulting to host hardware bounds, expandable via number input up to 256 GiB / 128 vCPUs with free-RAM warnings and safe dynamic defaults), live-refreshing free host RAM and `workspace.img` free-space indicators, and one-click **Grow Disk** / **Resize FS** when idle (runs an online btrfs resize inside Stage 0).
-- **Built-In Boot & Test + QCOW2 Converter** — Launch generated `.qcow2`, `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` images (with cached sparse decompression) or non-OS USB/EFI drives using bundled OVMF UEFI firmware, or convert raw/compressed images into `.img.qcow2` (with `.sha256` checksum) using bundled `qemu-img`. Defaults to **Graphical Window** and non-destructive **RAM snapshot** mode so your original image hash is never modified.
+- **Built-In Boot & Test + QCOW2 Converter** — Launch generated `.qcow2`, `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` images (with cached sparse decompression and bundled `zstd`) or non-OS USB/EFI drives using bundled OVMF UEFI firmware, or convert raw/compressed images into `.img.qcow2` (with `.sha256` checksum) using bundled `qemu-img`. Defaults to **Graphical Window** and non-destructive **RAM snapshot** mode so your original image hash is never modified.
 - **Safe USB Flashing** — The **Flash USB** tab shows only removable non-OS USB whole disks, unmounts mounted drive/partitions (`udisksctl` with `umount`/`pkexec umount` fallback), opens the target exclusively (direct `O_EXCL` or Polkit-authorized `UDisks2` D-Bus `OpenDevice`, with `pkexec dd` fallback when `UDisks2` is unavailable), and streams decompression unprivileged.
 - **Interactive Shells & Selective Cleanup** — Jump straight into any workspace chroot (**Open Chroot**) or a **Stage 0 Shell** (even live-attached during a running build), and selectively prune `chroots`, `releases`, `ostree`, `images`, `logs`, `host-images`, `host-logs`, and `boot-cache` with `fstrim` — plus optional host Portage cache cleanup (`host-binpkgs`, `host-distfiles`, `host-downloads`, preserved unless selected).
 - **Automatic Dark & Light Mode** — Follows your desktop `prefers-color-scheme`.

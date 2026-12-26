@@ -40,9 +40,9 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   (Type `exit` to detach from a live attached session so the console listener
   returns to idle.)
 - **Boot & Test**: non-destructively boots generated `.qcow2`, `.img`,
-  `.img.xz`, `.img.gz`, or `.img.bz2` images (caching unpacked sparse images
+  `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` images (caching unpacked sparse images
   under `<CacheDir>/boot-cache/` so unchanged compressed images skip
-  re-decompression) or non-OS USB/EFI physical drives using bundled OVMF UEFI
+  re-decompression, using bundled `zstd` for `.img.zst`/`.img.zstd`) or non-OS USB/EFI physical drives using bundled OVMF UEFI
   firmware and RAM-backed QEMU `-snapshot` (`graphical` by default, plus
   `serial` and `vnc`, optional SSH port forwarding, graphical RAM & vCPU
   sliders defaulting to `min(available/2, 8)` GiB and `min(CPUs/2, 8)` saved as
@@ -57,7 +57,7 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   partitions via `udisksctl` (falling back to `umount` / `pkexec umount`), opens
   the block device directly with `O_EXCL` or via `UDisks2` D-Bus `OpenDevice`
   (falling back to `pkexec dd` when `UDisks2` is unavailable), and streams
-  `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression unprivileged.
+  `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression unprivileged.
 - **Cleanup**: selective cleanup tab for Stage 0 workspace targets (`chroots`
   with per-chroot checkboxes from `chroots.json` / `Refresh`, `releases`,
   `ostree`, `images` with per-file checkboxes from `stage0-images.json` /
