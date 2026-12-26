@@ -28,7 +28,7 @@ Usage:
     add <karg>...   add kernel arguments to all boot entries (skip if already present).
     rm <karg>...    remove kernel arguments from all boot entries.
   setupOS     - setup tool, configures passwords, accounts, languages, etc.
-  readwrite   - temporarily (until next upgrade) turn OS into a (mutable) read-write system.
+  readwrite   - temporarily unlock OS read-write (transient until reboot; use --permanent for hotfix mode until next upgrade).
   jailbreak   - permanently turns this system into a regular mutable Gentoo.
   dev 	      - development toolkit command, orchestrates development workflow and tools.
     check           checks that the host has all the required binaries/data to run the build workflow.
