@@ -126,13 +126,14 @@ Switch between desktops anytime with `sudo vector branch switch <ref>` and reboo
 | Use Case | CPU | Memory | Storage | Firmware / Notes |
 | --- | --- | --- | --- | --- |
 | **Running & Installing matrixOS** | `x86-64-v3` (AVX, AVX2, BMI1/2, FMA) | Standard desktop RAM | **32 GB minimum** (64 GB recommended on USB/SSD/NVMe) | UEFI firmware |
-| **Building Your Own matrixOS** | `x86-64-v3` by default (customizable via `COMMON_FLAGS` / `-march=` in `build/seeders/*/portage/make.conf` to best fit your hardware) | **32 GB+ recommended** | **~70 GB+ free** (sparse 300 GiB default disk in Builder) | `/dev/kvm` strongly recommended; reflink FS (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) required for Docker/native builds (*not* required for the AppImage GUI Builder) |
+| **Building Your Own matrixOS** | `x86-64-v3` default (tune `COMMON_FLAGS` / `-march=` in `build/seeders/*/portage/make.conf`) | **32 GB+ recommended** | **~70 GB+ free** (sparse 300 GiB default disk in Builder) | `/dev/kvm` strongly recommended; reflink FS (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) for Docker/native builds (*not* needed for the AppImage) |
 
-> **Tip**: In **matrixOS Builder**, **Stage 0** VM sliders default to half of available RAM and host CPUs (clamped to **2–256 GiB / 1–128 vCPUs**; falls back to total RAM, or **8 GiB / 4 vCPUs** if unreadable). **Boot & Test** uses the same formula capped at **8 GiB / 8 vCPUs** (**4 GiB / 4 vCPUs** if unreadable).
+> [!TIP]
+> **matrixOS Builder** defaults VM RAM and vCPU sliders to half of available host resources (capped at **8 GiB / 8 vCPUs** for **Boot & Test**).
 
 ## Download Pre-Built Images
 
-Images are published in **`raw`** (`.img.zst`, for USB/drive flashing; legacy `.img.xz` is also supported). You can also convert any raw image to **`.img.qcow2`** on demand inside **matrixOS Builder** (**Boot & Test → Convert to QCOW2**), or enable `CreateQcow2=true` in `conf/matrixos.conf` when building.
+Images ship as raw **`.img.zst`** files (legacy `.img.xz` is also supported). Convert any image to **`.img.qcow2`** on demand in **matrixOS Builder** (**Boot & Test → Convert to QCOW2**), or set `CreateQcow2=true` in `conf/matrixos.conf` when building.
 
 - **Trusted Image Mirror**: **[images.matrixos.org (Cloudflare)](https://images.matrixos.org)**
 
@@ -150,7 +151,7 @@ Verify downloaded images and OSTree commits against these keys:
 
 ### Option 1: Flash a USB or Target Drive
 
-**Easiest (GUI)**: Use the **Flash USB** tab in [matrixOS Builder](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers). It strictly filters to removable USB whole disks (blocking OS drives), unmounts mounted drive/partitions automatically, and streams `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression safely.
+**Easiest (GUI)**: Use the **Flash USB** tab in [matrixOS Builder](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers). It only lists removable USB disks, unmounts partitions automatically, and streams decompression directly to the stick.
 
 **CLI**: Download the `.img.zst` image and its `.sha256` checksum, verify, decompress, and write with `dd`:
 
@@ -188,7 +189,7 @@ Default image credentials:
 > [!WARNING]
 > **Change these credentials immediately.** The defaults above are publicly documented and must not be left in place. Log in as `root` after first boot and run `vector setupOS` to set new passwords and a LUKS passphrase before connecting to any network.
 
-Log in as `root` (from a VT or desktop terminal — `vector setupOS` requires `USER=root` because `usermod` moves the default user's home directory) and launch the first-boot wizard:
+Log in as `root` directly (not via `sudo` — `usermod` moves the default user's home directory) and launch the first-boot wizard:
 
 ```shell
 vector setupOS
@@ -282,15 +283,15 @@ Want to roll your own spin, strip packages, bake in your own configs, or run pri
 
 | Method | Best For | Host Setup Required | Key Highlights |
 | --- | --- | --- | --- |
-| **[matrixOS Builder (AppImage)](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers)** | **Newcomers & desktop users** | **None for building** (zero `sudo`, no `/etc/subuid`, no Docker) | Full desktop GUI + `--headless` CLI, isolated Stage 0 MicroVM, built-in **Boot & Test** and **Flash USB** |
-| **[Docker (`dev/docker/`)](#2-docker-devdocker-debian-trixie-slim--best-for-servers--ci)** | **Servers, homelabs & CI** | Docker + reflink FS | Hardened rootless Debian Trixie slim container, zero effective/permitted/inheritable caps for `builder` (`CapBnd` locked to `SETUID`/`SETGID`), default-deny seccomp allowlist |
+| **[matrixOS Builder (AppImage)](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers)** | **Newcomers & desktop users** | None for builds (no `sudo`, `/etc/subuid`, or Docker) | Desktop GUI + `--headless` CLI, bundled Stage 0 microVM, **Boot & Test**, and **Flash USB** |
+| **[Docker (`dev/docker/`)](#2-docker-devdocker-debian-trixie-slim--best-for-servers--ci)** | **Servers, homelabs & CI** | Docker + reflink FS | Hardened rootless Debian Trixie slim container with default-deny seccomp allowlist and minimal caps (`SETUID`/`SETGID` in `CapBnd` only) |
 | **[Native Host (`dev/build.sh`)](#3-native-host-builds-rootless-or-root)** | **Distro & seeder developers** | One-time `sudo ./dev/install.sh` + reflink FS | Fastest local edit-build-test loop, direct `vector dev enter` & `vector dev vm -interactive` debugging |
 
 ---
 
 ### 1. matrixOS Builder — Desktop GUI AppImage (Recommended for Newcomers)
 
-**No `sudo` for builds. No `/etc/subuid`. No `dockerd`. No AppArmor or cgroup tweaks.** Just download one self-contained AppImage, launch it, and build, boot-test, inspect, and flash your own matrixOS from a clean desktop app — or drive the exact same binary with `--headless` in a terminal or CI. *(Flashing may prompt via Polkit/`pkexec` for device access or unmounting, and booting raw physical drives requires read permission on the device node.)*
+No `sudo` for builds, no Docker, no host prep. Download one self-contained AppImage to build, boot-test, and flash matrixOS from a desktop app — or run the same binary with `--headless` in a terminal or CI.
 
 <table align="center">
   <tr>
@@ -327,19 +328,18 @@ Want to roll your own spin, strip packages, bake in your own configs, or run pri
   </tr>
 </table>
 
-#### Why Start with matrixOS Builder?
+#### Highlights
 
-- **Isolated Build Environment** — Seed chroots, release staging, and OSTree commits live inside a bundled **Stage 0 Debian Trixie MicroVM** (QEMU/KVM) with a persistent sparse btrfs `workspace.img` (300 GiB virtual default; only uses disk blocks you actually write). Exported images, logs, `boot-cache`, and (inside a `.matrixos` checkout) shared Portage caches remain on the host (host `binpkgs` requires `Private Keys Dir`).
-- **Point-and-Click Pipeline Control** — Pick stages and flavors, validate compatible bootloader / boot-FS pairs, configure LUKS2 root encryption and OSTree GPG signing (auto-enabled when `Private Keys Dir` is set — auto-detected from a non-empty local `private/` — for custom signing keys; Stage 0 otherwise generates throwaway example keys if enabled manually), and load/save reusable `.conf` INI profiles.
-- **Smart Live Resource Controls** — Graphical RAM and vCPU sliders for both **Stage 0** and **Boot & Test** VMs (range max defaulting to host hardware bounds, expandable via number input up to 256 GiB / 128 vCPUs with free-RAM warnings and safe dynamic defaults), live-refreshing free host RAM and `workspace.img` free-space indicators, and one-click **Grow Disk** / **Resize FS** when idle (runs an online btrfs resize inside Stage 0).
-- **Built-In Boot & Test + QCOW2 Converter** — Launch generated `.qcow2`, `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` images (with cached sparse decompression and bundled `zstd`) or non-OS USB/EFI drives using bundled OVMF UEFI firmware, or convert raw/compressed images into `.img.qcow2` (with `.sha256` checksum) using bundled `qemu-img`. Defaults to **Graphical Window** and non-destructive **RAM snapshot** mode so your original image hash is never modified.
-- **Safe USB Flashing** — The **Flash USB** tab shows only removable non-OS USB whole disks, unmounts mounted drive/partitions (`udisksctl` with `umount`/`pkexec umount` fallback), opens the target exclusively (direct `O_EXCL` or Polkit-authorized `UDisks2` D-Bus `OpenDevice`, with `pkexec dd` fallback when `UDisks2` is unavailable), and streams decompression unprivileged.
-- **Interactive Shells & Selective Cleanup** — Jump straight into any workspace chroot (**Open Chroot**) or a **Stage 0 Shell** (even live-attached during a running build), and selectively prune `chroots`, `releases`, `ostree`, `images`, `logs`, `host-images`, `host-logs`, and `boot-cache` with `fstrim` — plus optional host Portage cache cleanup (`host-binpkgs`, `host-distfiles`, `host-downloads`, preserved unless selected).
-- **Automatic Dark & Light Mode** — Follows your desktop `prefers-color-scheme`.
+- **Zero host setup** — Builds run inside a bundled QEMU/KVM microVM with a sparse btrfs disk (300 GiB virtual). No root, no `/etc/subuid`, and no host reflink filesystem needed.
+- **Point-and-click pipeline** — Pick stages and flavors, configure bootloader, LUKS2 encryption, and GPG signing, tune RAM/vCPU sliders, and save/load `.conf` profiles.
+- **One-click Boot & Test** — Boot generated or downloaded images in UEFI QEMU (RAM snapshot by default, so image hashes stay intact) or convert raw images to `.img.qcow2`.
+- **Safe USB flashing** — Filters strictly to removable USB drives, unmounts partitions automatically, and streams compressed images straight to the stick.
+- **Shells & cleanup** — Drop into a chroot or Stage 0 shell anytime, grow the workspace disk on demand, and selectively prune build artifacts or Portage caches.
+- **Light & dark mode** — Follows your desktop theme automatically.
 
 #### Download & Run
 
-Requires GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) for the GUI (or pass `--headless` with no display required). `/dev/kvm` read/write access is strongly recommended (falls back to slow TCG emulation if unavailable).
+Needs GTK 3 + WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) for the GUI — or pass `--headless` without a display. `/dev/kvm` is strongly recommended; USB flashing prompts via Polkit when needed.
 
 ```shell
 curl -fLO https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage
@@ -349,20 +349,20 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 ./matrixOS-Builder-x86_64.AppImage
 ```
 
-#### Build the AppImage Locally
+#### Build Locally
 
 ```shell
 ./dev/appimage/build.sh
 ./out/appimage/matrixOS-Builder-x86_64.AppImage
 ```
 
-Learn more in [dev/appimage/README.md](dev/appimage/README.md) (headless CLI flags, cache sharing, and chroot attach) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md) (architecture & security design).
+For headless flags, cache sharing, and architecture details, see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md).
 
 ---
 
 ### 2. Docker (`dev/docker/`, Debian Trixie Slim) — Best for Servers & CI
 
-For build servers, homelabs, fresh machines, or CI pipelines, use the portable, non-privileged **Debian Trixie slim** container under [dev/docker/](dev/docker/README.md). It mounts the repository directly at `/matrixos` (reading `conf/matrixos.conf` and `conf/matrixos.conf.d/*.conf`), runs with `cgroup: private`, drops `builder` to zero effective/permitted/inheritable capabilities (`CapBnd` locked to `SETUID`/`SETGID`, after dropping startup-only caps) under a default-deny seccomp allowlist, and passes `/dev/kvm` through for VM smoke tests:
+For build servers, homelabs, or CI, use the hardened **Debian Trixie slim** container in [dev/docker/](dev/docker/README.md). It mounts the repo at `/matrixos` with `cgroup: private`, runs `builder` under a default-deny seccomp allowlist with zero effective/permitted/inheritable caps (`CapBnd` locked to `SETUID`/`SETGID`), and passes `/dev/kvm` through for VM smoke tests:
 
 ```shell
 ./dev/docker/build.sh
@@ -380,7 +380,7 @@ Run builds directly on a Linux host for the fastest local iteration, `vector dev
 sudo ./dev/install.sh
 ```
 
-Verify prerequisites anytime as a regular user with `./dev/install.sh --check` or `./vector/vector dev check`. `dev/install.sh` requires a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) and checks CPU virtualization / `/dev/kvm` access (warning with nested-virtualization hints for AMD Ryzen / Intel hosts when unavailable).
+Verify prerequisites anytime with `./dev/install.sh --check` or `./vector/vector dev check`. A reflink filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) is required, and `/dev/kvm` is checked with nested-virt hints if missing.
 
 - **Rootless seeding**: `./dev/build.sh seeds` (or `./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose`)
 - **Rootless releases**: `./dev/build.sh releases` (or `./dev/build.sh releases --only-seeders=00-bedrock,10-server --verbose`)
@@ -390,7 +390,7 @@ Verify prerequisites anytime as a regular user with `./dev/install.sh --check` o
 - **Full rootless pipeline**: `./dev/build.sh` (or `./dev/build.sh all`)
 - **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
 - **Force specific steps**: `--force-release`, `--force-images`, `--only-images`
-- **Legacy root mode**: Running `sudo ./dev/build.sh ...` remains supported on the same unified code path (`dev/build.sh` skips `dev/install.sh --check` when `id -u` is `0`).
+- **Legacy root mode**: `sudo ./dev/build.sh ...` still works on the same code path.
 
 See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs/designs/rootless-build.md) for architecture details.
 
@@ -431,9 +431,9 @@ The Seeder supports parallel builds with fine-grained resource control under `[S
 | `Parallelism` | `2` | Number of seed builds to run concurrently. |
 | `MaxMemoryGiB` | `0` (all) | Maximum total memory (GiB) across all workers. Each worker gets `MaxMemoryGiB / Parallelism`. |
 | `MaxCores` | `0` (all) | Maximum CPU cores across all workers. Each worker gets `MaxCores / Parallelism`. |
-| `CoresMultiplier` | `1.5` | CPU cores oversubscription multiplier (shipped in `conf/matrixos.conf`; unset code fallback is `1.0`). Values > 1.0 allow overlapping cpuset ranges, useful when build load is asymmetric or when using cgroups with soft CPU limits. |
+| `CoresMultiplier` | `1.5` | CPU oversubscription multiplier (code fallback: `1.0`). Values > 1.0 overlap worker cpusets for asymmetric builds. |
 
-Resource limits are enforced via cgroups v2 when `Parallelism` > 1, `MaxMemoryGiB` > 0, or `MaxCores` > 0 (using a direct delegated parent cgroup or systemd user scope when running rootless, with soft env-var fallback if unavailable). When running via `./dev/docker/build.sh`, `MaxMemoryGiB` and `MaxCores` are also inherited automatically as container-level `mem_limit` and `cpus` caps (overridable via `MATRIXOS_DOCKER_MEMORY` and `MATRIXOS_DOCKER_CPUS`; set `0` to disable).
+Limits are enforced via cgroups v2 whenever `Parallelism > 1`, `MaxMemoryGiB > 0`, or `MaxCores > 0` (falling back to soft env-var limits if rootless delegation is unavailable). `./dev/docker/build.sh` also inherits `MaxMemoryGiB` and `MaxCores` as container `mem_limit` and `cpus` — override with `MATRIXOS_DOCKER_MEMORY` / `MATRIXOS_DOCKER_CPUS` (`0` disables).
 
 #### `vector` Build & Dev Command Reference
 
@@ -448,7 +448,7 @@ Resource limits are enforced via cgroups v2 when `Parallelism` > 1, `MaxMemoryGi
 | `vector dev enter <name>` | Enter a build chroot. |
 | `vector dev janitor` | Clean up build artifacts. |
 | `vector dev check` | Verify host has required tools/data. |
-| `vector dev vm` | Test a generated image with QEMU (`--snapshot` prefers a RAM `tmpfs` overlay to preserve the image hash; enabled automatically by `smoke.sh`; auto-unlocks LUKS in non-interactive mode when `Imager.Encryption=true` or `-luks_key` is set). |
+| `vector dev vm` | Boot a generated image in QEMU (`--snapshot` uses a RAM overlay to keep the image hash intact; auto-unlocks LUKS when configured). |
 | `vector cfg get <key>...` | Print config values as `key=value` lines (script-friendly). |
 
 Run `vector <command> --help` for the full flag list on any command.
