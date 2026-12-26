@@ -263,6 +263,49 @@ func TestCompressImage(t *testing.T) {
 			t.Error("should error when config fails")
 		}
 	})
+
+	t.Run("CompressorThreadsRewritesAutoFlags", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			cmd     string
+			threads int
+			ext     string
+			wantBin string
+			wantArg []string
+		}{
+			{"zstd -T0 capped", "zstd -f --rm -T0 -3", 4, ".zst", "zstd", []string{"-f", "--rm", "-T4", "-3"}},
+			{"zstd --threads=0 capped", "zstd -f --threads=0 -3", 3, ".zst", "zstd", []string{"-f", "--threads=3", "-3"}},
+			{"zstd -T 0 capped", "zstd -T 0 -f", 2, ".zst", "zstd", []string{"-T", "2", "-f"}},
+			{"zstd --threads 0 capped", "zstd --threads 0 -f", 2, ".zst", "zstd", []string{"--threads", "2", "-f"}},
+			{"xz -T0 capped", "xz -f -0 -T0", 4, ".xz", "xz", []string{"-f", "-0", "-T4"}},
+			{"explicit -T2 preserved", "zstd -f --rm -T2 -3", 4, ".zst", "zstd", []string{"-f", "--rm", "-T2", "-3"}},
+			{"gzip untouched", "gzip -f", 4, ".gz", "gzip", []string{"-f"}},
+			{"zero threads leaves -T0", "zstd -f --rm -T0 -3", 0, ".zst", "zstd", []string{"-f", "--rm", "-T0", "-3"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpDir := t.TempDir()
+				imgPath := filepath.Join(tmpDir, "test.img")
+				if err := os.WriteFile(imgPath+tc.ext, []byte("compressed"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				cfg := baseImageConfig()
+				cfg.Items["Imager.Compressor"] = []string{tc.cmd}
+				mr := runner.NewMockRunner()
+				im := newTestImagerWithRunner(cfg, &ostree.MockOstree{}, mr)
+				im.imagePath = imgPath
+				im.mode = ModeCreateImageFile
+				im.compressorThreads = tc.threads
+				if err := im.CompressImage(); err != nil {
+					t.Fatalf("CompressImage() error: %v", err)
+				}
+				wantArgs := append(tc.wantArg, imgPath)
+				if mr.Calls[0].Name != tc.wantBin || !slices.Equal(mr.Calls[0].Args, wantArgs) {
+					t.Fatalf("got %s %v, want %s %v", mr.Calls[0].Name, mr.Calls[0].Args, tc.wantBin, wantArgs)
+				}
+			})
+		}
+	})
 }
 
 // --- ExtractReleaseVersion Tests ---

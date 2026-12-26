@@ -29,11 +29,12 @@ const (
 
 // NewImagerOptions contains device configuration for image creation.
 type NewImagerOptions struct {
-	EfiDevice  string
-	BootDevice string
-	RootDevice string
-	DevicePath string
-	Mode       ImageMode
+	EfiDevice         string
+	BootDevice        string
+	RootDevice        string
+	DevicePath        string
+	Mode              ImageMode
+	CompressorThreads int
 }
 
 // IImager defines the interface for image operations used by command-level
@@ -75,23 +76,24 @@ var _ IImager = (*Imager)(nil)
 type Imager struct {
 	*ImagerConfig
 	worker.IO
-	ostree         ostree.IOstree
-	fsenc          filesystems.IFsenc
-	runner         runner.Func
-	outputRunner   runner.OutputFunc
-	bootloader     Bootloader
-	bootloaderName string
-	imageLayout    *imagePartitionLayout
-	efiDevice      string
-	bootDevice     string
-	rootDevice     string
-	realRootDevice string // if encrypted, devicePath is replaced.
-	devicePath     string
-	imagePath      string
-	mode           ImageMode
-	rootfs         string
-	ref            string
-	encrypted      bool
+	ostree            ostree.IOstree
+	fsenc             filesystems.IFsenc
+	runner            runner.Func
+	outputRunner      runner.OutputFunc
+	bootloader        Bootloader
+	bootloaderName    string
+	imageLayout       *imagePartitionLayout
+	efiDevice         string
+	bootDevice        string
+	rootDevice        string
+	realRootDevice    string // if encrypted, devicePath is replaced.
+	devicePath        string
+	imagePath         string
+	mode              ImageMode
+	compressorThreads int
+	rootfs            string
+	ref               string
+	encrypted         bool
 
 	// Mount points, set by Mount* methods on success.
 	efifsMount  string
@@ -335,6 +337,7 @@ func NewImager(cfg config.IConfig, ot ostree.IOstree, fsenc filesystems.IFsenc, 
 		im.rootDevice = opts.RootDevice
 		im.devicePath = opts.DevicePath
 		im.mode = opts.Mode
+		im.compressorThreads = opts.CompressorThreads
 	}
 	return im, nil
 }

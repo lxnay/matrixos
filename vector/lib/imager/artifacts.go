@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,12 +187,49 @@ func (im *Imager) CompressedImagePath() (string, error) {
 	return im.imagePath + compressorExtension(parts[0]), nil
 }
 
+func applyCompressorThreads(parts []string, threads int) []string {
+	if threads <= 0 || len(parts) == 0 {
+		return parts
+	}
+	base := filepath.Base(parts[0])
+	if base != "zstd" && base != "xz" {
+		return parts
+	}
+	tStr := strconv.Itoa(threads)
+	out := slices.Clone(parts)
+	for i := 1; i < len(out); i++ {
+		if out[i] == "--" {
+			break
+		}
+		switch out[i] {
+		case "-T0":
+			out[i] = "-T" + tStr
+		case "--threads=0":
+			out[i] = "--threads=" + tStr
+		case "-T", "--threads":
+			if i+1 < len(out) && out[i+1] == "0" {
+				out[i+1] = tStr
+				i++
+			}
+		}
+	}
+	return out
+}
+
+func (im *Imager) compressorCmdParts() ([]string, error) {
+	parts, err := im.compressorParts()
+	if err != nil {
+		return nil, err
+	}
+	return applyCompressorThreads(parts, im.compressorThreads), nil
+}
+
 func (im *Imager) CompressImage() error {
 	imagePathWithExt, err := im.CompressedImagePath()
 	if err != nil {
 		return err
 	}
-	parts, err := im.compressorParts()
+	parts, err := im.compressorCmdParts()
 	if err != nil {
 		return err
 	}

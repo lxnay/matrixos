@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"time"
 
+	"matrixos/vector/lib/cgroups"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/ostree"
@@ -178,7 +180,16 @@ func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) (r
 	}
 
 	// Create the imager instance.
-	imOpts := &NewImagerOptions{}
+	hostCPUs := runtime.NumCPU()
+	threads := cgroups.CompressorThreads(
+		opts.Parallelism,
+		len(opts.Refs),
+		cgroups.EffectiveCPUs("", "", hostCPUs),
+		hostCPUs,
+	)
+	imOpts := &NewImagerOptions{
+		CompressorThreads: threads,
+	}
 	im, err := NewImager(workerCfg, workerOt, fsenc, imOpts)
 	if err != nil {
 		return fmt.Errorf(

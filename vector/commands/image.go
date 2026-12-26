@@ -3,8 +3,10 @@ package commands
 import (
 	"flag"
 	"fmt"
+	"runtime"
 	"time"
 
+	"matrixos/vector/lib/cgroups"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/imager"
@@ -184,7 +186,11 @@ func initImagerRuntime(
 
 	im := existingIm
 	if im == nil {
-		im, err = imager.NewImager(cfg, ot, fsenc, &imager.NewImagerOptions{})
+		hostCPUs := runtime.NumCPU()
+		threads := cgroups.CompressorThreads(1, 1, cgroups.EffectiveCPUs("", "", hostCPUs), hostCPUs)
+		im, err = imager.NewImager(cfg, ot, fsenc, &imager.NewImagerOptions{
+			CompressorThreads: threads,
+		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to initialize imager: %w", err)
 		}
