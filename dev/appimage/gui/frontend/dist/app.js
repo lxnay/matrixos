@@ -8,6 +8,9 @@
   let bootableDisks = [];
   let flashRunning = false;
   let bootRunning = false;
+  let convertRunning = false;
+  let convertPending = false;
+  let qemuImgFound = true;
   let buildRunning = false;
   let cleanRunning = false;
   let stage0Action = "";
@@ -616,6 +619,8 @@
     add(pf.kvmAvailable ? "KVM OK" : "KVM Off (TCG)", pf.kvmAvailable ? "ok" : "warn");
     add(pf.qemuFound ? "QEMU OK" : "QEMU Missing", pf.qemuFound ? "ok" : "err");
     add(pf.assetsReady ? "Stage 0 OK" : "Stage 0 Missing", pf.assetsReady ? "ok" : "err");
+    if (typeof pf.qemuImgFound === "boolean") qemuImgFound = pf.qemuImgFound;
+    syncBootControls();
     setHostLimits(pf);
     const ramBadge = pf.hostRAMGiB > 0 && pf.hostHasAvailRAM
       ? `${pf.hostAvailRAMGiB}/${pf.hostRAMGiB} GiB RAM`
@@ -714,26 +719,43 @@
     syncStage0Controls();
   }
 
-  function setBootRunning(running) {
-    bootRunning = running;
-    $("btn-boot-start").disabled = running;
-    $("btn-boot-stop").disabled = !running;
-    $("bootImageSelect").disabled = running;
-    $("bootDisplayMode").disabled = running;
-    $("bootMemoryRange").disabled = running;
-    $("bootMemoryGiB").disabled = running;
-    $("bootCPUsRange").disabled = running;
-    $("bootCPUs").disabled = running;
-    $("bootSSHPort").disabled = running;
-    $("bootUseKVM").disabled = running;
-    $("btn-boot-refresh").disabled = running;
-    $("btn-boot-browse").disabled = running;
-    if (running) {
+  function isConvertibleImagePath(val) {
+    return !!val && !isPhysicalDiskPath(val) && isFlashableArtifact(val);
+  }
+
+  function syncBootControls() {
+    const busy = bootRunning || convertRunning || convertPending;
+    $("btn-boot-start").disabled = busy;
+    $("btn-boot-convert").disabled = busy || !qemuImgFound || !isConvertibleImagePath($("bootImageSelect").value);
+    $("btn-boot-stop").disabled = !(bootRunning || convertRunning);
+    $("btn-boot-stop").textContent = convertRunning ? "Stop" : "Stop VM";
+    $("bootImageSelect").disabled = busy;
+    $("bootDisplayMode").disabled = busy;
+    $("bootMemoryRange").disabled = busy;
+    $("bootMemoryGiB").disabled = busy;
+    $("bootCPUsRange").disabled = busy;
+    $("bootCPUs").disabled = busy;
+    $("bootSSHPort").disabled = busy;
+    $("bootUseKVM").disabled = busy;
+    $("convertCompress").disabled = busy || !qemuImgFound;
+    $("btn-boot-refresh").disabled = busy;
+    $("btn-boot-browse").disabled = busy;
+    if (busy) {
       $("bootSnapshot").disabled = true;
     } else {
       syncBootSnapshotControl();
     }
-    $("boot-state").textContent = running ? "Running" : "Idle";
+    $("boot-state").textContent = convertRunning ? "Converting..." : (bootRunning ? "Running" : "Idle");
+  }
+
+  function setBootRunning(running) {
+    bootRunning = running;
+    syncBootControls();
+  }
+
+  function setConvertRunning(running) {
+    convertRunning = running;
+    syncBootControls();
   }
 
   function setFlashRunning(running) {
@@ -822,7 +844,7 @@
             bootBtn.className = "btn btn-small";
             bootBtn.textContent = "Boot";
             bootBtn.addEventListener("click", () => {
-              if (!bootRunning) {
+              if (!bootRunning && !convertRunning && !convertPending) {
                 pickedBootPath = a.path;
                 addPickedImage("bootImageSelect", a.path);
                 syncBootSnapshotControl();
@@ -977,10 +999,12 @@
       if (lockSnap) {
         snap.checked = true;
         snap.disabled = true;
-      } else if (!bootRunning) {
+      } else if (!bootRunning && !convertRunning) {
         snap.disabled = false;
       }
     }
+    const convBtn = $("btn-boot-convert");
+    if (convBtn) convBtn.disabled = bootRunning || convertRunning || convertPending || !qemuImgFound || !isConvertibleImagePath(val);
     if (!warn) return;
     if (!isDisk) {
       warn.hidden = true;
@@ -1337,6 +1361,29 @@
         const modeText = res.persistWrites ? "persistent read-write mode" : "non-destructive RAM snapshot mode";
         $("boot-summary-body").textContent = res.error || `Booted ${res.imagePath} in ${modeText}.`;
         refreshCleanupUsage();
+      });
+
+      rt().EventsOn("convert:line", (l) => appendLineTo($("boot-terminal"), l));
+      rt().EventsOn("convert:status", setConvertRunning);
+      rt().EventsOn("convert:complete", (res) => {
+        const card = $("boot-summary");
+        card.hidden = false;
+        if (res.cancelled) {
+          card.className = "card summary-card";
+          $("boot-summary-title").textContent = "QCOW2 conversion cancelled";
+          $("boot-summary-meta").textContent = res.duration || "";
+          $("boot-summary-body").textContent = "Conversion was cancelled before finalizing output.";
+          return;
+        }
+        card.className = "card summary-card " + (res.success ? "ok" : "err");
+        $("boot-summary-title").textContent = res.success ? "QCOW2 conversion complete" : "QCOW2 conversion failed";
+        $("boot-summary-meta").textContent = res.duration || "";
+        $("boot-summary-body").textContent = res.error
+          || `Created ${res.outputPath}${res.sizeHuman ? ` (${res.sizeHuman})` : ""}.`;
+        if (res.success) {
+          refreshOutputImages();
+          refreshCleanupUsage();
+        }
       });
 
       rt().EventsOn("flash:line", (l) => appendLineTo($("flash-terminal"), l));
@@ -1699,7 +1746,7 @@
       }
     });
     $("btn-boot-start").addEventListener("click", async () => {
-      if (bootRunning) return;
+      if (bootRunning || convertRunning) return;
       $("boot-summary").hidden = true;
       setBootRunning(true);
       try {
@@ -1718,7 +1765,54 @@
         appendLineTo($("boot-terminal"), `[error] ${err}`);
       }
     });
-    $("btn-boot-stop").addEventListener("click", () => goApp().StopTestVM());
+    $("btn-boot-convert").addEventListener("click", async () => {
+      if (bootRunning || convertRunning || convertPending || !qemuImgFound) return;
+      const imagePath = $("bootImageSelect").value;
+      const outputDir = $("outputDir").value.trim();
+      const cacheDir = $("cacheDir").value.trim();
+      const compress = $("convertCompress").checked;
+      if (!isConvertibleImagePath(imagePath)) {
+        appendLineTo($("boot-terminal"), "[error] Select an .img, .img.xz, .img.gz, or .img.bz2 image to convert.");
+        return;
+      }
+      convertPending = true;
+      syncBootControls();
+      let started = false;
+      try {
+        const preview = await goApp().PreviewConvertQCOW2(imagePath, outputDir);
+        if (preview && preview.error) {
+          appendLineTo($("boot-terminal"), `[error] ${preview.error}`);
+          return;
+        }
+        if (preview && preview.exists && !confirm(`Overwrite existing QCOW2 file?\n\n${preview.outputPath}`)) {
+          return;
+        }
+        if (bootRunning || convertRunning) return;
+        $("boot-summary").hidden = true;
+        started = true;
+        convertPending = false;
+        setConvertRunning(true);
+        await goApp().StartConvertQCOW2({
+          imagePath,
+          outputDir,
+          cacheDir,
+          compress,
+          overwrite: !!(preview && preview.exists),
+        });
+      } catch (err) {
+        if (started) setConvertRunning(false);
+        appendLineTo($("boot-terminal"), `[error] ${err}`);
+      } finally {
+        if (convertPending) {
+          convertPending = false;
+          syncBootControls();
+        }
+      }
+    });
+    $("btn-boot-stop").addEventListener("click", () => {
+      if (convertRunning) goApp().StopConvert();
+      else goApp().StopTestVM();
+    });
     $("btn-boot-copy").addEventListener("click", () => copyText($("boot-terminal").innerText, $("boot-terminal"), "Test VM console output"));
     $("btn-boot-clear").addEventListener("click", () => { $("boot-terminal").textContent = ""; });
 

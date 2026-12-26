@@ -357,6 +357,14 @@ verify images immediately without manually decompressing them:
   host `qemu-system-x86_64` when available) and also supports `serial`
   (embedded console) and `vnc` (`127.0.0.1:5900` via bundled QEMU), plus
   optional localhost SSH port forwarding (`hostfwd=tcp:127.0.0.1:<port>-:22`).
+- **On-demand QCOW2 conversion (`dev/appimage/gui/convert.go`)**: bundles
+  `qemu-img` (`matrixos-qemu-img` wrapper alongside `matrixos-qemu`, resolved
+  portably for Linux and future Windows builds) so `Imager.CreateQcow2` can
+  default to `false` in `conf/matrixos.conf`. Converts `.img`, `.img.xz`,
+  `.img.gz`, or `.img.bz2` (reusing `boot-cache` for compressed inputs) via
+  canonical `imager.Qcow2ConvertArgs` / `imager.Qcow2OutputName` into a temp
+  file, atomically renames to `<name>.img.qcow2`, and writes `<name>.img.qcow2.sha256`.
+  Available in the **Boot & Test** tab and via `--headless --action=convert-qcow2`.
 
 ## Security Model
 

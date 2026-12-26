@@ -206,7 +206,7 @@
       <div id="tab-boot" class="tab-pane">
         <div class="card">
           <h2>Boot Image or USB/EFI Drive</h2>
-          <p class="hint">Boots via bundled OVMF UEFI firmware. With RAM snapshot checked (default), writes stay in memory and the original image or drive hash is never modified. Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and are reused while unchanged.</p>
+          <p class="hint">Boots via bundled OVMF UEFI firmware (RAM snapshot keeps the original image/drive hash intact). Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and can be converted on demand with <strong>Convert to QCOW2</strong>.</p>
           <div class="output-dir-bar">
             <span>Output folder:</span>
             <code id="boot-output-dir"></code>
@@ -252,10 +252,15 @@
             <input type="checkbox" id="bootSnapshot" checked>
             Discard writes on exit (RAM snapshot, preserves image hash)
           </label>
+          <label class="inline-check">
+            <input type="checkbox" id="convertCompress" checked>
+            Compress QCOW2 output (smaller file)
+          </label>
         </div>
 
         <div class="run-bar">
           <button id="btn-boot-start" class="btn btn-primary">Boot Image</button>
+          <button type="button" id="btn-boot-convert" class="btn btn-secondary" disabled>Convert to QCOW2</button>
           <button id="btn-boot-stop" class="btn btn-danger" disabled>Stop VM</button>
           <span id="boot-state" class="run-state">Idle</span>
         </div>

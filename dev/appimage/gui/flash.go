@@ -23,6 +23,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/imager"
 )
 
 var (
@@ -33,9 +34,9 @@ var (
 		"/root": true, "/srv": true, "/sysroot": true, "/usr": true,
 		"/var": true,
 	}
-	compressedRawExts  = []string{".img.xz", ".img.gz", ".img.bz2"}
-	flashableImageExts = []string{".img.xz", ".img.gz", ".img.bz2", ".img"}
-	bootableImageExts  = []string{".qcow2", ".img", ".img.xz", ".img.gz", ".img.bz2"}
+	compressedRawExts  = imager.CompressedRawImageExts()
+	flashableImageExts = append(imager.CompressedRawImageExts(), ".img")
+	bootableImageExts  = append([]string{".qcow2", ".img"}, imager.CompressedRawImageExts()...)
 )
 
 func isCompressedRawImage(path string) bool {

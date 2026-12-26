@@ -61,7 +61,7 @@ RUN KVER="$(ls -1 /lib/modules | sort -V | tail -n 1)" \
 FROM debian:trixie-slim AS qemu-bundle
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends qemu-system-x86 \
+    && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0755 dev/appimage/packaging/bundle-qemu.sh /tmp/bundle-qemu.sh
 RUN /tmp/bundle-qemu.sh /bundle

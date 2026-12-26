@@ -48,7 +48,10 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   sliders defaulting to `min(available/2, 8)` GiB and `min(CPUs/2, 8)` saved as
   `BootMemoryGiB`/`BootCPUs` under `[AppImage]`, preserving the original
   image/drive SHA-256 hash; optional persistent writes toggle for
-  `.qcow2`/`.img`).
+  `.qcow2`/`.img`). Also includes **Convert to QCOW2** (bundled `qemu-img`,
+  optional compression, `.sha256` sidecar, overwrite prompt; also available via
+  `--headless --action=convert-qcow2 --image=<path> [--compress=true|false]
+  [--overwrite]`).
 - **Flash USB**: filters strictly to removable USB whole disks (excluding OS
   mounts via `/proc/self/mountinfo` and holder/protected disks), unmounts
   partitions via `udisksctl` (falling back to `umount` / `pkexec umount`), opens
@@ -63,7 +66,8 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   host Portage caches `host-binpkgs`, `host-distfiles`, `host-downloads` —
   preserved unless explicitly selected), plus **Wipe Workspace Disk**.
   Unrelated files in Output Dir are always preserved.
-- **System Theme**: automatically adapts between dark and light mode via
+- **System Theme**: automatically adapts between dark and light mode via the
+  XDG Desktop Portal (`color-scheme`), `GTK_THEME`, `gsettings`, and
   `prefers-color-scheme`.
 
 ## Screenshots

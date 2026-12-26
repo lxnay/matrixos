@@ -831,6 +831,39 @@ EOF
         --cpus=2 \
         --disk-gib=20
 
+    echo "==> Live headless convert-qcow2 check (bundled matrixos-qemu-img)"
+    CONV_SRC="${TMP_TEST}/out/qcow-smoke.img.xz"
+    CONV_RAW="${TMP_TEST}/qcow-smoke.img"
+    CONV_DST="${TMP_TEST}/out/qcow-smoke.img.qcow2"
+    truncate -s 1M "${CONV_RAW}"
+    xz -c "${CONV_RAW}" > "${CONV_SRC}"
+    rm -f -- "${CONV_RAW}"
+    "${APPRUN}" --headless \
+        --action=convert-qcow2 \
+        --image="${CONV_SRC}" \
+        --out="${TMP_TEST}/out" \
+        --cache="${TMP_TEST}/cache"
+    if [[ ! -f "${CONV_DST}" ]] || [[ ! -f "${CONV_DST}.sha256" ]]; then
+        echo "ERROR: expected ${CONV_DST} and .sha256 after convert-qcow2" >&2
+        exit 1
+    fi
+    (cd "${TMP_TEST}/out" && sha256sum -c qcow-smoke.img.qcow2.sha256)
+    if "${APPRUN}" --headless \
+        --action=convert-qcow2 \
+        --image="${CONV_SRC}" \
+        --out="${TMP_TEST}/out" \
+        --cache="${TMP_TEST}/cache" >/dev/null 2>&1; then
+        echo "ERROR: expected convert-qcow2 without --overwrite to fail" >&2
+        exit 1
+    fi
+    "${APPRUN}" --headless \
+        --action=convert-qcow2 \
+        --image="${CONV_SRC}" \
+        --out="${TMP_TEST}/out" \
+        --cache="${TMP_TEST}/cache" \
+        --overwrite
+    rm -f -- "${CONV_SRC}" "${CONV_DST}" "${CONV_DST}.sha256"
+
     echo "==> Live headless Stage 0 selective clean action check"
     touch \
         "${TMP_TEST}/out/dummy.img.xz" \

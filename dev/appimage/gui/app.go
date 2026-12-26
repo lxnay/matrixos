@@ -28,6 +28,7 @@ type App struct {
 	runner             *Stage0Runner
 	flasher            *FlashRunner
 	testVM             *TestVMRunner
+	converter          *ConvertRunner
 	emitFn             func(context.Context, string, ...any)
 	openPathFn         func(string) error
 	wg                 sync.WaitGroup
@@ -72,6 +73,7 @@ func NewApp() *App {
 		runner:     NewStage0Runner(assets),
 		flasher:    &FlashRunner{},
 		testVM:     NewTestVMRunner(assets),
+		converter:  NewConvertRunner(assets),
 		emitFn:     wailsRuntime.EventsEmit,
 		openPathFn: launchDesktopOpen,
 	}
@@ -149,6 +151,7 @@ func (a *App) shutdown(_ context.Context) {
 	a.StopBuild()
 	a.StopFlash()
 	a.StopTestVM()
+	a.StopConvert()
 	a.wg.Wait()
 	a.themeWG.Wait()
 }
@@ -465,13 +468,13 @@ func (a *App) StartClean(req CleanRequest) error {
 		a.mu.Unlock()
 		return errors.New("application is shutting down")
 	}
-	if cleansHostImages && (a.flasher.IsRunning() || a.testVM.IsRunning()) {
+	if cleansHostImages && (a.flasher.IsRunning() || a.testVM.IsRunning() || a.converter.IsRunning()) {
 		a.mu.Unlock()
-		return errors.New("cannot delete host images while Boot & Test or Flash USB is running")
+		return errors.New("cannot delete host images while Boot & Test, Convert to QCOW2, or Flash USB is running")
 	}
-	if cleansBootCache && a.testVM.IsRunning() {
+	if cleansBootCache && (a.testVM.IsRunning() || a.converter.IsRunning()) {
 		a.mu.Unlock()
-		return errors.New("cannot delete boot cache while Boot & Test is running")
+		return errors.New("cannot delete boot cache while Boot & Test or Convert to QCOW2 is running")
 	}
 	runCtx, cancel, ok := a.runner.tryStart(a.ctx, "clean")
 	if !ok {
@@ -773,6 +776,10 @@ func (a *App) StartTestVM(opts TestVMOptions) error {
 		a.mu.Unlock()
 		return errors.New("cannot start Boot & Test while host image or boot cache cleanup is running")
 	}
+	if a.converter.IsRunning() {
+		a.mu.Unlock()
+		return errors.New("cannot start Boot & Test while a QCOW2 conversion is running")
+	}
 	runCtx, cancel, ok := a.testVM.tryStart(a.ctx)
 	if !ok {
 		a.mu.Unlock()
@@ -799,4 +806,55 @@ func (a *App) StartTestVM(opts TestVMOptions) error {
 // StopTestVM stops the running test VM, if any.
 func (a *App) StopTestVM() {
 	a.testVM.Stop()
+}
+
+// PreviewConvertQCOW2 returns the resolved .img.qcow2 destination path and whether it exists.
+func (a *App) PreviewConvertQCOW2(imagePath, outputDir string) ConvertPreview {
+	return PreviewConvertOutput(imagePath, outputDir)
+}
+
+// StartConvertQCOW2 converts an .img/.img.xz/.img.gz/.img.bz2 image into QCOW2 format.
+func (a *App) StartConvertQCOW2(opts ConvertOptions) error {
+	if _, err := ValidateConvertOptions(opts, a.assets.QemuImgBin); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return errors.New("application is shutting down")
+	}
+	if a.cleaningHostImages || a.cleaningBootCache {
+		a.mu.Unlock()
+		return errors.New("cannot convert to QCOW2 while host image or boot cache cleanup is running")
+	}
+	if a.testVM.IsRunning() {
+		a.mu.Unlock()
+		return errors.New("cannot convert to QCOW2 while Boot & Test is running")
+	}
+	runCtx, cancel, ok := a.converter.tryStart(a.ctx)
+	if !ok {
+		a.mu.Unlock()
+		return errors.New("a QCOW2 conversion is already running")
+	}
+	a.wg.Add(1)
+	a.mu.Unlock()
+	a.emit("convert:status", true)
+	go func() {
+		defer a.wg.Done()
+		var once sync.Once
+		finish := func() { once.Do(func() { a.converter.finish(cancel) }) }
+		defer finish()
+		res := a.converter.runWithCtx(runCtx, opts, func(line string) {
+			a.emit("convert:line", line)
+		})
+		finish()
+		a.emit("convert:status", false)
+		a.emit("convert:complete", res)
+	}()
+	return nil
+}
+
+// StopConvert cancels the running QCOW2 conversion, if any.
+func (a *App) StopConvert() {
+	a.converter.Stop()
 }

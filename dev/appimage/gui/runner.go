@@ -25,16 +25,17 @@ import (
 
 const stage0ExitPrefix = "__MATRIXOS_STAGE0_EXIT="
 
-// AssetPaths locates Stage 0 kernel, initrd, squashfs, OVMF firmware, and QEMU binary.
+// AssetPaths locates Stage 0 kernel, initrd, squashfs, OVMF firmware, and QEMU binaries.
 type AssetPaths struct {
-	AssetsDir string `json:"assetsDir"`
-	RepoDir   string `json:"repoDir"`
-	Kernel    string `json:"kernel"`
-	Initrd    string `json:"initrd"`
-	Rootfs    string `json:"rootfs"`
-	OVMFCode  string `json:"ovmfCode"`
-	OVMFVars  string `json:"ovmfVars"`
-	QemuBin   string `json:"qemuBin"`
+	AssetsDir  string `json:"assetsDir"`
+	RepoDir    string `json:"repoDir"`
+	Kernel     string `json:"kernel"`
+	Initrd     string `json:"initrd"`
+	Rootfs     string `json:"rootfs"`
+	OVMFCode   string `json:"ovmfCode"`
+	OVMFVars   string `json:"ovmfVars"`
+	QemuBin    string `json:"qemuBin"`
+	QemuImgBin string `json:"qemuImgBin"`
 }
 
 // PreflightResult summarizes host readiness without requiring any host edits.
@@ -43,6 +44,8 @@ type PreflightResult struct {
 	KVMDetail       string   `json:"kvmDetail"`
 	QemuFound       bool     `json:"qemuFound"`
 	QemuPath        string   `json:"qemuPath"`
+	QemuImgFound    bool     `json:"qemuImgFound"`
+	QemuImgPath     string   `json:"qemuImgPath"`
 	AssetsReady     bool     `json:"assetsReady"`
 	AssetsDir       string   `json:"assetsDir"`
 	HostCPUs        int      `json:"hostCPUs"`
@@ -89,7 +92,37 @@ type QemuOptions struct {
 	ShellSocket   string
 }
 
-// ResolveAssets locates Stage 0 images and QEMU from env, APPDIR, or exe path.
+func resolveBundledBinary(bundledName, fallbackName string) string {
+	names := []string{bundledName}
+	if runtime.GOOS == "windows" {
+		names = []string{bundledName + ".exe", fallbackName + ".exe"}
+	}
+	var dirs []string
+	if appDir := os.Getenv("APPDIR"); appDir != "" {
+		dirs = append(dirs, filepath.Join(appDir, "usr", "bin"))
+	}
+	if exe, err := os.Executable(); err == nil {
+		dirs = append(dirs, filepath.Dir(exe))
+	}
+	for _, dir := range dirs {
+		for _, name := range names {
+			c := filepath.Join(dir, name)
+			st, err := os.Stat(c)
+			if err != nil || st.IsDir() {
+				continue
+			}
+			if runtime.GOOS == "windows" || st.Mode()&0o111 != 0 {
+				return c
+			}
+		}
+	}
+	if found, err := exec.LookPath(fallbackName); err == nil {
+		return found
+	}
+	return ""
+}
+
+// ResolveAssets locates Stage 0 images and QEMU binaries from env, APPDIR, or exe path.
 func ResolveAssets() AssetPaths {
 	assetsDir := os.Getenv("MATRIXOS_APPIMAGE_ASSETS")
 	if assetsDir == "" {
@@ -100,40 +133,21 @@ func ResolveAssets() AssetPaths {
 		}
 	}
 
-	qemuBin := ""
-	candidates := []string{}
-	if appDir := os.Getenv("APPDIR"); appDir != "" {
-		candidates = append(candidates, filepath.Join(appDir, "usr", "bin", "matrixos-qemu"))
-	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "matrixos-qemu"))
-	}
-	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
-			qemuBin = c
-			break
-		}
-	}
-	if qemuBin == "" {
-		if found, err := exec.LookPath("qemu-system-x86_64"); err == nil {
-			qemuBin = found
-		}
-	}
-
 	repoDir := ""
 	if assetsDir != "" {
 		repoDir = filepath.Join(assetsDir, "repo")
 	}
 
 	return AssetPaths{
-		AssetsDir: assetsDir,
-		RepoDir:   repoDir,
-		Kernel:    filepath.Join(assetsDir, "vmlinuz"),
-		Initrd:    filepath.Join(assetsDir, "initrd.img"),
-		Rootfs:    filepath.Join(assetsDir, "rootfs.squashfs"),
-		OVMFCode:  filepath.Join(assetsDir, "ovmf", "OVMF_CODE.fd"),
-		OVMFVars:  filepath.Join(assetsDir, "ovmf", "OVMF_VARS.fd"),
-		QemuBin:   qemuBin,
+		AssetsDir:  assetsDir,
+		RepoDir:    repoDir,
+		Kernel:     filepath.Join(assetsDir, "vmlinuz"),
+		Initrd:     filepath.Join(assetsDir, "initrd.img"),
+		Rootfs:     filepath.Join(assetsDir, "rootfs.squashfs"),
+		OVMFCode:   filepath.Join(assetsDir, "ovmf", "OVMF_CODE.fd"),
+		OVMFVars:   filepath.Join(assetsDir, "ovmf", "OVMF_VARS.fd"),
+		QemuBin:    resolveBundledBinary("matrixos-qemu", "qemu-system-x86_64"),
+		QemuImgBin: resolveBundledBinary("matrixos-qemu-img", "qemu-img"),
 	}
 }
 
@@ -183,6 +197,8 @@ func PreflightCheck(assets AssetPaths) PreflightResult {
 	res := PreflightResult{
 		QemuPath:        assets.QemuBin,
 		QemuFound:       assets.QemuBin != "",
+		QemuImgPath:     assets.QemuImgBin,
+		QemuImgFound:    assets.QemuImgBin != "",
 		AssetsDir:       assets.AssetsDir,
 		HostCPUs:        runtime.NumCPU(),
 		HostRAMGiB:      totalRAM,
@@ -202,6 +218,9 @@ func PreflightCheck(assets AssetPaths) PreflightResult {
 
 	if !res.QemuFound {
 		res.Warnings = append(res.Warnings, "QEMU binary not found (bundled matrixos-qemu or host qemu-system-x86_64).")
+	}
+	if !res.QemuImgFound {
+		res.Warnings = append(res.Warnings, "qemu-img binary not found (bundled matrixos-qemu-img or host qemu-img); Convert to QCOW2 disabled.")
 	}
 
 	res.AssetsReady = filesystems.FileExists(assets.Kernel) && filesystems.FileExists(assets.Initrd) && filesystems.FileExists(assets.Rootfs)

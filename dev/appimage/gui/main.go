@@ -58,11 +58,14 @@ func runAttach(args []string) int {
 func runHeadless(args []string) int {
 	fsFlags := flag.NewFlagSet("headless", flag.ContinueOnError)
 	fsFlags.SetOutput(io.Discard)
-	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, grow-workspace, enter, shell")
+	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, grow-workspace, convert-qcow2, enter, shell")
 	cleanTargets := fsFlags.String("clean-targets", "", "Comma-separated cleanup targets for --action=clean: chroots,releases,ostree,images,logs,host-images,host-logs,boot-cache,host-binpkgs,host-distfiles,host-downloads")
 	cleanChroots := fsFlags.String("clean-chroots", "", "Optional comma-separated seed chroot directory names to remove when chroots is in --clean-targets")
 	cleanImages := fsFlags.String("clean-images", "", "Optional comma-separated staged image file names to remove when images is in --clean-targets")
 	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter for --action=enter")
+	imagePath := fsFlags.String("image", "", "Source .img/.img.xz/.img.gz/.img.bz2 image path for --action=convert-qcow2")
+	compress := fsFlags.Bool("compress", true, "Enable QCOW2 compression for --action=convert-qcow2")
+	overwrite := fsFlags.Bool("overwrite", false, "Overwrite existing QCOW2 file for --action=convert-qcow2")
 	cfgPath := fsFlags.String("config", "", "Optional INI config file to load")
 	outDir := fsFlags.String("out", "", "Host output directory for exported artifacts")
 	cacheDir := fsFlags.String("cache", "", "Host cache directory storing workspace.img")
@@ -153,6 +156,42 @@ func runHeadless(args []string) int {
 	if *action != "enter" && strings.TrimSpace(*chrootTarget) != "" {
 		fmt.Fprintln(os.Stderr, "ERROR: --chroot is only valid with --action=enter")
 		return 2
+	}
+	if *action != "convert-qcow2" && (seen["image"] || seen["compress"] || seen["overwrite"]) {
+		fmt.Fprintln(os.Stderr, "ERROR: --image, --compress, and --overwrite are only valid with --action=convert-qcow2")
+		return 2
+	}
+	if *action == "convert-qcow2" {
+		if strings.TrimSpace(*imagePath) == "" {
+			fmt.Fprintln(os.Stderr, "ERROR: --image is required for --action=convert-qcow2")
+			return 2
+		}
+		out := ""
+		if seen["out"] {
+			out = *outDir
+		}
+		conv := NewConvertRunner(ResolveAssets())
+		res := conv.Run(ctx, ConvertOptions{
+			ImagePath: strings.TrimSpace(*imagePath),
+			OutputDir: out,
+			CacheDir:  cfg.CacheDir,
+			Compress:  *compress,
+			Overwrite: *overwrite,
+		}, func(line string) {
+			fmt.Println(line)
+		})
+		if res.Cancelled {
+			fmt.Fprintln(os.Stderr, "CANCELLED: QCOW2 conversion cancelled")
+			return 130
+		}
+		if !res.Success {
+			if res.Error != "" {
+				fmt.Fprintf(os.Stderr, "ERROR: %s\n", res.Error)
+			}
+			return 1
+		}
+		fmt.Printf("OK: converted %s -> %s (%s) in %s\n", res.SourcePath, res.OutputPath, res.SizeHuman, res.Duration)
+		return 0
 	}
 	runner := NewStage0Runner(ResolveAssets())
 	if *action == "enter" {
