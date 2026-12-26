@@ -213,12 +213,15 @@ func main() {
 		fmt.Fprintf(os.Stderr, "ERROR: failed to load embedded UI: %v\n", err)
 		os.Exit(1)
 	}
+	releaseSIGUSR1ForWebKit()
+
 	err = wails.Run(&options.App{
-		Title:     "matrixOS Builder",
-		Width:     1280,
-		Height:    820,
-		MinWidth:  980,
-		MinHeight: 680,
+		Title:                    "matrixOS Builder",
+		Width:                    1280,
+		Height:                   820,
+		MinWidth:                 980,
+		MinHeight:                680,
+		EnableDefaultContextMenu: true,
 		AssetServer: &assetserver.Options{
 			Assets: distFS,
 		},
