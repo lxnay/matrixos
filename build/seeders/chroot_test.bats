@@ -46,8 +46,11 @@ teardown() {
 _load_chroot_script() {
     local script="${1}"
     local tmp="${TEST_TMPDIR}/_chroot_$$.sh"
+    local saved_path="${PATH}"
     sed '/^main "\${@}"$/d' "${script}" > "${tmp}"
     source "${tmp}"
+    # /etc/profile sourced by chroot.sh can reset PATH and drop STUB_BIN.
+    export PATH="${saved_path}"
 }
 
 # ===========================================================================
@@ -139,11 +142,53 @@ _load_chroot_script() {
         gnome.build_everything
         gnome.tweak_nsswitch
         gnome.tweak_resolved
+        gnome.update_dconf
     )
 
     for phase in "${expected_phases[@]}"; do
         declare -F "${phase}" >/dev/null 2>&1
     done
+}
+
+@test "gnome chroot: main schedules gnome.update_dconf after gnome.build_everything" {
+    local phases_block
+    phases_block="$(awk '/local phases=\(/,/\)/' "${BATS_TEST_DIRNAME}/20-gnome/chroot.sh")"
+
+    local build_line update_line
+    build_line="$(printf '%s\n' "${phases_block}" | grep -n '^[[:space:]]*gnome\.build_everything$' | cut -d: -f1)"
+    update_line="$(printf '%s\n' "${phases_block}" | grep -n '^[[:space:]]*gnome\.update_dconf$' | cut -d: -f1)"
+
+    [ -n "${build_line}" ]
+    [ -n "${update_line}" ]
+    [ "${update_line}" -gt "${build_line}" ]
+}
+
+@test "gnome chroot: gnome.update_dconf runs dconf update" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+printf '%s' "\$*" > "${TEST_TMPDIR}/dconf.args"
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/20-gnome/chroot.sh"
+
+    gnome.update_dconf
+    [ "$(cat "${TEST_TMPDIR}/dconf.args")" = "update" ]
+}
+
+@test "gnome chroot: gnome.update_dconf fails when dconf fails" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+touch "${TEST_TMPDIR}/dconf.called"
+exit 1
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/20-gnome/chroot.sh"
+
+    run gnome.update_dconf
+    [ -f "${TEST_TMPDIR}/dconf.called" ]
+    [ "$status" -ne 0 ]
 }
 
 @test "gnome chroot: UPSTREAM_PORTAGE_REPOS includes steam-overlay and guru" {
