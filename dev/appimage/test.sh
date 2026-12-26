@@ -266,7 +266,7 @@ HOME="${WORK_DIR}/home" \
     XDG_DATA_HOME="${WORK_DIR}/data" \
     XDG_RUNTIME_DIR="${WORK_DIR}/run" \
     WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    xvfb-run -a -s "-screen 0 1280x820x24" \
+    xvfb-run -a -s "-screen 0 1280x960x24" \
     dbus-run-session -- bash -c '
         set -eu
         app_run="$1"
@@ -305,7 +305,7 @@ HOME="${WORK_DIR}/home" \
             cat "${err_log}" >&2 || true
             exit 1
         fi
-        xdotool windowmove "${win}" 0 0 windowsize "${win}" 1280 820
+        xdotool windowmove "${win}" 0 0 windowsize "${win}" 1280 960
         sleep 1.2
         # Navigate every tab and open the Bootable Target GTK3 select menu.
         xdotool mousemove --window "${win}" 740 88 click 1
@@ -511,10 +511,30 @@ EOF
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
 
-    echo "==> Live headless Stage 0 clean chroots check (populated workspace)"
+    BUILT_CHROOT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["name"])' "${CHROOTS_JSON}")"
+    if [[ -z "${BUILT_CHROOT}" ]]; then
+        echo "ERROR: could not extract built chroot name from ${CHROOTS_JSON}" >&2
+        exit 1
+    fi
+
+    echo "==> Live headless Stage 0 selective clean chroots (non-matching leaves built chroot intact)"
     "${APPIMAGE}" --appimage-extract-and-run --headless \
         --action=clean \
         --clean-targets=chroots \
+        --clean-chroots=nonexistent-chroot \
+        --private-keys="" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20
+    _assert_chroots_json_contains "${CHROOTS_JSON}" "\"name\":\"${BUILT_CHROOT}\""
+
+    echo "==> Live headless Stage 0 selective clean chroots (removes ${BUILT_CHROOT})"
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=clean \
+        --clean-targets=chroots \
+        --clean-chroots="${BUILT_CHROOT}" \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
         --out="${TMP_TEST}/out" \
@@ -522,6 +542,86 @@ EOF
         --cpus=2 \
         --disk-gib=20
     _assert_chroots_json_contains "${CHROOTS_JSON}" '[]'
+
+    echo "==> Live headless Stage 0 interactive shell smoke check"
+    python3 - "${APPIMAGE}" "${TMP_TEST}/cache" "${TMP_TEST}/out" <<'EOF'
+import os, pty, select, subprocess, sys, time
+
+appimage, cache_dir, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    [
+        appimage, "--appimage-extract-and-run", "--headless",
+        "--action=shell",
+        "--private-keys=",
+        f"--cache={cache_dir}",
+        f"--out={out_dir}",
+        "--mem=2",
+        "--cpus=2",
+        "--disk-gib=20",
+    ],
+    stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+)
+os.close(slave)
+buf = b""
+sent = False
+deadline = time.monotonic() + 60.0
+try:
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([master], [], [], 0.25)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if not sent and b"Interactive Stage 0 shell" in buf:
+                os.write(master, b'mkdir -p /workspace/matrixos/out/images && printf keep > /workspace/matrixos/out/images/keep-20261221.img.xz && printf drop > /workspace/matrixos/out/images/drop-20261221.img.xz && echo STAGE0_SHELL_LIVE_"OK"\nexit 0\n')
+                sent = True
+        elif proc.poll() is not None:
+            break
+    rc = proc.wait(timeout=15.0)
+    if not sent or b"STAGE0_SHELL_LIVE_OK" not in buf or rc != 0:
+        sys.stderr.write(f"ERROR: Stage 0 shell check failed (sent={sent}, rc={rc}):\n{buf.decode(errors='replace')}\n")
+        sys.exit(1)
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=5.0)
+    os.close(master)
+EOF
+
+    echo "==> Live headless Stage 0 selective clean staged images check"
+    STAGE0_IMAGES_JSON="${TMP_TEST}/cache/stage0-images.json"
+    rm -f -- "${STAGE0_IMAGES_JSON}"
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=list-chroots \
+        --private-keys="" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20
+    _assert_chroots_json_contains "${STAGE0_IMAGES_JSON}" '"name":"keep-20261221.img.xz"'
+    _assert_chroots_json_contains "${STAGE0_IMAGES_JSON}" '"name":"drop-20261221.img.xz"'
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=clean \
+        --clean-targets=images \
+        --clean-images=drop-20261221.img.xz \
+        --private-keys="" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20
+    _assert_chroots_json_contains "${STAGE0_IMAGES_JSON}" '"name":"keep-20261221.img.xz"'
+    if grep -qF 'drop-20261221.img.xz' "${STAGE0_IMAGES_JSON}"; then
+        echo "ERROR: expected drop-20261221.img.xz to be removed from ${STAGE0_IMAGES_JSON}" >&2
+        cat "${STAGE0_IMAGES_JSON}" >&2
+        exit 1
+    fi
 
     echo "==> Live headless Stage 0 clean-chroots action check (CLI alias)"
     "${APPIMAGE}" --appimage-extract-and-run --headless \

@@ -26,14 +26,17 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   **Open Output Folder** buttons, and an actionable completion summary
   (**Open Output Folder**, **Open Log**, **Copy Output Path**, plus **Boot** /
   **Flash** quick-jump actions on finished artifacts).
-- **Chroot Shell**: Build-tab chroot selector (`Workspace Chroots` +
-  `Flavors (latest chroot)`), `Refresh` (runs the Stage 0 `list-chroots`
-  action), and **Open Shell** button that launches your host terminal directly
-  into `./vector/vector dev enter` (sanitized `$TERM` defaulting to
-  `xterm-256color`, `COLORTERM=truecolor`, raw TTY, and job control) — booting
-  Stage 0 interactively when idle or live-attaching over a `virtconsole` UNIX
-  socket inside a `0700` runtime directory (`--skiplock`) while a build is
-  running.
+- **Chroot & Stage 0 Shell**: Build-tab chroot selector (built
+  `Workspace Chroots`, plus `Flavors (live build)` while a build is active),
+  `Refresh` (runs the Stage 0 `list-chroots` action), **Open Chroot**
+  (launches `./vector/vector dev enter` in your host terminal), and **Stage 0
+  Shell** (opens a login bash shell inside the Stage 0 VM for manual
+  operations). Both use sanitized `$TERM` defaulting to `xterm-256color`,
+  `COLORTERM=truecolor`, raw TTY, and job control — booting Stage 0
+  interactively when idle or live-attaching over a `virtconsole` UNIX socket
+  inside a `0700` runtime directory (`--skiplock` for chroots) during a build.
+  (Type `exit` to detach from a live attached session so the console listener
+  returns to idle.)
 - **Boot & Test**: non-destructively boots generated `.qcow2`, `.img`,
   `.img.xz`, `.img.gz`, or `.img.bz2` images (transparently unpacking compressed
   images to a temporary sparse file cleaned up on exit) or non-OS USB/EFI
@@ -47,8 +50,10 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   the block device directly with `O_EXCL` or via `UDisks2` D-Bus `OpenDevice`
   (falling back to `pkexec dd` when `UDisks2` is unavailable), and streams
   `.img`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression unprivileged.
-- **Cleanup**: selective cleanup tab for Stage 0 workspace targets (`chroots`,
-  `releases`, `ostree`, `images`, `logs` with `fstrim` to reclaim sparse blocks)
+- **Cleanup**: selective cleanup tab for Stage 0 workspace targets (`chroots`
+  with per-chroot checkboxes from `chroots.json` / `Refresh`, `releases`,
+  `ostree`, `images` with per-file checkboxes from `stage0-images.json` /
+  `Refresh`, and `logs`, with `fstrim` to reclaim sparse blocks)
   and host targets (`host-images`, `host-logs`), plus **Wipe Workspace Disk**.
   Host Portage caches (`binpkgs`, `distfiles`, `downloads`) and unrelated files
   in Output Dir are always preserved.
@@ -132,10 +137,13 @@ When launched standalone outside any repository, defaults fall back to
   `workspace.img`.
 - **`vector dev enter` scope**: running `vector dev enter` directly on the host
   operates on host/Docker chroots under `out/seeder/chroots/`, not chroots
-  stored inside `workspace.img`. To enter chroots inside `workspace.img`, use
-  the GUI **Chroot Shell** bar (`Refresh` / **Open Shell**), or run
-  `--headless --action=enter --chroot=<target>` (when idle) or
-  `--attach --chroot=<target>` (during an active build).
+  stored inside `workspace.img`. To enter chroots or run manual commands inside
+  `workspace.img`, use the GUI **Chroot Shell** bar (`Refresh`, **Open
+  Chroot**, **Stage 0 Shell**), or run `--headless --action=enter --chroot=<target>` /
+  `--headless --action=shell` (when idle) or `--attach --chroot=<target>` /
+  `--attach --stage0` (during an active build). For selective CLI cleanup,
+  pass `--headless --action=clean --clean-targets=chroots --clean-chroots=<csv>`
+  and/or `--clean-targets=images --clean-images=<csv>`.
 
 ## Requirements (Runtime)
 
