@@ -6,8 +6,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"sync"
 )
+
+// ansiStripRe matches all common ANSI escape sequences: CSI, DCS, and OSC.
+var ansiStripRe = regexp.MustCompile(
+	`\x1b\[[0-9;?]*[a-zA-Z]` + // CSI sequences (including SGR)
+		`|\x1bP[^\x1b]*\x1b\\` + // DCS (Device Control Strings)
+		`|\x1b\][^\x07]*\x07`, // OSC (Operating System Commands)
+)
+
+// StripANSI removes common ANSI escape sequences (CSI, DCS, and OSC) from s.
+func StripANSI(s string) string {
+	return ansiStripRe.ReplaceAllString(s, "")
+}
 
 // IO holds synchronized stdout and stderr writers and provides formatted
 // printing helpers. It is intended to be embedded in worker structs (Imager,

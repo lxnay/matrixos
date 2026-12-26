@@ -2,10 +2,13 @@ package seeder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 	"testing"
+
+	"matrixos/vector/lib/worker"
 )
 
 // --- Test helpers ---
@@ -898,5 +901,80 @@ func TestParallelSeedBoostDiamond(t *testing.T) {
 	}
 	if len(bt.unboosts) != 2 {
 		t.Fatalf("expected 2 unboosts, got %d", len(bt.unboosts))
+	}
+}
+
+type tailTestSeeder struct {
+	*MockSeeder
+	seedFn func(*SeedOptions) error
+}
+
+func (s *tailTestSeeder) Seed(opts *SeedOptions) error {
+	return s.seedFn(opts)
+}
+
+func TestParallelSeedFailureIncludesWorkerTailOnly(t *testing.T) {
+	names := []string{"00-good", "01-fail"}
+	infos, chrootDirs := setupParallelSeeders(t, names)
+	paramsMap := map[string]*SeederParams{
+		"00-good": {ChrootName: "good", PreferredChrootDir: chrootDirs["00-good"]},
+		"01-fail": {ChrootName: "fail", PreferredChrootDir: chrootDirs["01-fail"]},
+	}
+	sentinel := errors.New("exit status 1")
+
+	opts := &ParallelSeedOptions{
+		Seeders:      infos,
+		ParamsByName: paramsMap,
+		Parallelism:  2,
+		NewSeeder: func(sopts *NewSeederOptions) (ISeeder, error) {
+			base := DefaultMockSeeder()
+			base.SetStdout(sopts.Stdout)
+			base.SetStderr(sopts.Stderr)
+			return &tailTestSeeder{
+				MockSeeder: base,
+				seedFn: func(o *SeedOptions) error {
+					if o.Info.Name == "00-good" {
+						base.Print("sibling-output-should-not-leak\n")
+						return nil
+					}
+					for i := 1; i <= 100; i++ {
+						base.Print("gnome line %d\n", i)
+					}
+					base.PrintError("fatal patch missing\n")
+					return sentinel
+				},
+			}, nil
+		},
+		NewStdoutWriter: noopWriter,
+		NewStderrWriter: noopWriter,
+		PushCleanup:     noopCleanup,
+	}
+
+	err := ParallelSeed(context.Background(), opts)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("errors.Is(err, sentinel) = false, got: %v", err)
+	}
+	var te *worker.TailError
+	if !errors.As(err, &te) {
+		t.Fatalf("expected *worker.TailError, got %T: %v", err, err)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"--- last 80 lines of seeds:01-fail ---",
+		"gnome line 100",
+		"fatal patch missing",
+		"--- end of seeds:01-fail ---",
+	} {
+		if !contains(msg, want) {
+			t.Errorf("error missing %q:\n%s", want, msg)
+		}
+	}
+	for _, forbid := range []string{
+		"gnome line 1\n",
+		"sibling-output-should-not-leak",
+	} {
+		if contains(msg, forbid) {
+			t.Errorf("error should not contain %q:\n%s", forbid, msg)
+		}
 	}
 }

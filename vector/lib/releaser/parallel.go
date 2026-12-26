@@ -60,25 +60,28 @@ func ParallelRelease(ctx context.Context, opts *ParallelReleaseOptions) error {
 		Items:       opts.Seeders,
 		Parallelism: opts.Parallelism,
 		Run: func(poolCtx context.Context, info seeder.SeederInfo) error {
-			if err := releaseWorker(poolCtx, opts, info, &onReleaseDoneMu); err != nil {
-				return fmt.Errorf("seeder %s release failed: %w", info.Name, err)
-			}
-			return nil
+			return releaseWorker(poolCtx, opts, info, &onReleaseDoneMu)
 		},
 	})
 }
 
 // releaseWorker processes a single seeder release.
-func releaseWorker(ctx context.Context, opts *ParallelReleaseOptions, info seeder.SeederInfo, onReleaseDoneMu *sync.Mutex) error {
+func releaseWorker(ctx context.Context, opts *ParallelReleaseOptions, info seeder.SeederInfo, onReleaseDoneMu *sync.Mutex) (retErr error) {
 	seederName := info.Name
 	branchShortname := seeder.SeederNameWithoutOrderPrefix(
 		seederName,
 	)
 
+	label := fmt.Sprintf("releases:%s", seederName)
+	tail := worker.NewTailBuffer(worker.DefaultTailLines)
+	defer func() {
+		if retErr != nil {
+			retErr = tail.WrapError(label, fmt.Errorf("seeder %s release failed: %w", seederName, retErr))
+		}
+	}()
+
 	// Create per-worker stdout writer.
-	workerStdout := opts.NewStdoutWriter(
-		fmt.Sprintf("releases:%s", seederName),
-	)
+	workerStdout := tail.Tee(opts.NewStdoutWriter(label))
 	defer worker.FlushWriters(workerStdout)
 	workerPrint := func(format string, args ...any) {
 		fmt.Fprintf(workerStdout, format, args...)
@@ -134,12 +137,12 @@ func releaseWorker(ctx context.Context, opts *ParallelReleaseOptions, info seede
 	if opts.ShortRef != nil {
 		shortRef = opts.ShortRef(branch)
 	}
-	relStdout := opts.NewStdoutWriter(
+	relStdout := tail.Tee(opts.NewStdoutWriter(
 		fmt.Sprintf("release:%s", shortRef),
-	)
-	relStderr := opts.NewStderrWriter(
+	))
+	relStderr := tail.Tee(opts.NewStderrWriter(
 		fmt.Sprintf("release:%s", shortRef),
-	)
+	))
 	flushWriters := func() {
 		worker.FlushWriters(relStdout, relStderr, workerStdout)
 	}

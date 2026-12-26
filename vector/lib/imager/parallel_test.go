@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"matrixos/vector/lib/ostree"
+	"matrixos/vector/lib/worker"
 )
 
 // --- parallel_test.go helpers ---
@@ -159,14 +160,24 @@ func TestParallelImage_AllErrorsPrinted(t *testing.T) {
 	}
 	stderrMu.Unlock()
 
-	// The first ref's error should be in the returned error.
+	// The first ref's error should be in the returned error with its tail.
 	if got := err.Error(); !strings.Contains(got, "image failed") {
 		t.Errorf("returned error should mention image failure, got: %s", got)
 	}
+	var te *worker.TailError
+	if !errors.As(err, &te) {
+		t.Fatalf("expected *worker.TailError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "--- last ") || !strings.Contains(err.Error(), "Image started") {
+		t.Errorf("returned error should include worker tail, got:\n%s", err.Error())
+	}
 
-	// The first ref's error should also be printed to stderr.
+	// OnError prints only the concise summary without the tail banner.
 	if !strings.Contains(allStderr, "image failed") {
 		t.Errorf("stderr should contain the first error, got:\n%s", allStderr)
+	}
+	if strings.Contains(allStderr, "--- last ") {
+		t.Errorf("stderr should not duplicate worker tail banner, got:\n%s", allStderr)
 	}
 
 	// Remaining refs should be reported as skipped.

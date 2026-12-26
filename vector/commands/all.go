@@ -241,19 +241,35 @@ func (c *AllCommand) run() error {
 
 	// Flush buffered output, detach printers/global log, and close logF once
 	// before sendMail attaches c.logFile (and on signal/panic/early return).
+	var logFileMu sync.Mutex
+	var logClosed bool
 	closeLog := sync.OnceFunc(func() {
 		c.FlushPrinters()
 		c.SetLogWriter(nil)
 		ClearGlobalLogWriter()
+		logFileMu.Lock()
+		logClosed = true
 		_ = logF.Close()
+		logFileMu.Unlock()
 	})
 	defer closeLog()
 	c.PushCleanup(closeLog)
 
 	c.Printf("Logfile at: %s\n", c.logFile)
 
-	// Run the pipeline, flush & close the log, then send mail.
+	// Run the pipeline, persist final error (with any worker tail) into the
+	// log file before closing it, then send mail.
 	runErr := c.runPipeline()
+	if runErr != nil {
+		c.FlushPrinters()
+		logFileMu.Lock()
+		if !logClosed {
+			globalLogMu.Lock()
+			_, _ = fmt.Fprintf(logF, "Error: %v\n", runErr)
+			globalLogMu.Unlock()
+		}
+		logFileMu.Unlock()
+	}
 	closeLog()
 
 	c.sendMail(runErr)

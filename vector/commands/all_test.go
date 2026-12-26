@@ -2,13 +2,16 @@ package commands
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/worker"
 )
 
 func TestAllCommandName(t *testing.T) {
@@ -439,5 +442,55 @@ func TestGlobalLogWriterSubCommandsCleared(t *testing.T) {
 	if strings.Contains(logStr, "after clear") {
 		t.Errorf("log should NOT contain post-clear output, got %q",
 			logStr)
+	}
+}
+
+func TestAllCommandWritesFinalErrorTailToLogFile(t *testing.T) {
+	tmp := t.TempDir()
+	logsDir := filepath.Join(tmp, "logs")
+	locksDir := filepath.Join(tmp, "locks")
+	cfg := &config.MockConfig{
+		Items: map[string][]string{
+			"matrixOS.LogsDir":  {logsDir},
+			"matrixOS.LocksDir": {locksDir},
+		},
+	}
+
+	cmd := NewAllCommand()
+	cmd.cfg = cfg
+	cmd.buildID = "test"
+	cmd.disableMail = true
+	cmd.onlyImages = true
+	cmd.forceImages = true
+	cmd.subprocessFn = func(_ string, _ []string) error {
+		tb := worker.NewTailBuffer(4)
+		_, _ = tb.Write([]byte("build line 1\nbuild line 2\n"))
+		return tb.WrapError("images:test-ref", errors.New("boom"))
+	}
+	origEuid := getEuid
+	getEuid = func() int { return 1000 }
+	defer func() { getEuid = origEuid }()
+	cmd.StartUI()
+
+	err := cmd.run()
+	if err == nil {
+		t.Fatal("expected error from failing pipeline")
+	}
+
+	data, readErr := os.ReadFile(cmd.logFile)
+	if readErr != nil {
+		t.Fatalf("ReadFile(%s): %v", cmd.logFile, readErr)
+	}
+	logStr := string(data)
+	for _, want := range []string{
+		"Error: boom",
+		"--- last 2 lines of images:test-ref ---",
+		"build line 1",
+		"build line 2",
+		"--- end of images:test-ref ---",
+	} {
+		if !strings.Contains(logStr, want) {
+			t.Errorf("log file missing %q:\n%s", want, logStr)
+		}
 	}
 }

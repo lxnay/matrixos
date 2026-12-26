@@ -357,9 +357,11 @@ func runOneSeed(
 	info := wp.infoByName[seederName]
 
 	// Create an isolated ISeeder for this worker.
+	label := fmt.Sprintf("seeds:%s", seederName)
+	tail := worker.NewTailBuffer(worker.DefaultTailLines)
 	sopts := &NewSeederOptions{
-		Stdout: wp.opts.NewStdoutWriter(fmt.Sprintf("seeds:%s", seederName)),
-		Stderr: wp.opts.NewStderrWriter(fmt.Sprintf("seeds:%s", seederName)),
+		Stdout: tail.Tee(wp.opts.NewStdoutWriter(label)),
+		Stderr: tail.Tee(wp.opts.NewStderrWriter(label)),
 	}
 	flushWriters := func() {
 		worker.FlushWriters(sopts.Stdout, sopts.Stderr)
@@ -419,7 +421,7 @@ func runOneSeed(
 	)
 
 	if err != nil {
-		setError(fmt.Errorf("seeder %s failed: %w", seederName, err))
+		setError(tail.WrapError(label, fmt.Errorf("seeder %s failed: %w", seederName, err)))
 		return false
 	}
 

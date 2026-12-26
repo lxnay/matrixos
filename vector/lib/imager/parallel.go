@@ -66,13 +66,10 @@ func ParallelImage(ctx context.Context, opts *ParallelImageOptions) error {
 		Items:       opts.Refs,
 		Parallelism: opts.Parallelism,
 		Run: func(poolCtx context.Context, ref string) error {
-			if err := imageWorker(poolCtx, opts, ref); err != nil {
-				return fmt.Errorf("ref %s image failed: %w", ref, err)
-			}
-			return nil
+			return imageWorker(poolCtx, opts, ref)
 		},
 		OnError: func(err error) {
-			fmt.Fprintf(poolStderr, "%v\n", err)
+			fmt.Fprintf(poolStderr, "%v\n", worker.SummaryError(err))
 		},
 		OnSkip: func(ref string) {
 			fmt.Fprintf(poolStderr, "Skipping ref %s due to earlier failure.\n", ref)
@@ -81,11 +78,17 @@ func ParallelImage(ctx context.Context, opts *ParallelImageOptions) error {
 }
 
 // imageWorker processes a single image build.
-func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) error {
+func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) (retErr error) {
+	label := fmt.Sprintf("images:%s", ref)
+	tail := worker.NewTailBuffer(worker.DefaultTailLines)
+	defer func() {
+		if retErr != nil {
+			retErr = tail.WrapError(label, fmt.Errorf("ref %s image failed: %w", ref, retErr))
+		}
+	}()
+
 	// Create per-worker stdout writer.
-	workerStdout := opts.NewStdoutWriter(
-		fmt.Sprintf("images:%s", ref),
-	)
+	workerStdout := tail.Tee(opts.NewStdoutWriter(label))
 	defer worker.FlushWriters(workerStdout)
 	workerPrint := func(format string, args ...any) {
 		fmt.Fprintf(workerStdout, format, args...)
@@ -116,12 +119,12 @@ func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) er
 	if opts.ShortRef != nil {
 		shortRef = opts.ShortRef(ref)
 	}
-	imgStdout := opts.NewStdoutWriter(
+	imgStdout := tail.Tee(opts.NewStdoutWriter(
 		fmt.Sprintf("image:%s", shortRef),
-	)
-	imgStderr := opts.NewStderrWriter(
+	))
+	imgStderr := tail.Tee(opts.NewStderrWriter(
 		fmt.Sprintf("image:%s", shortRef),
-	)
+	))
 	flushWriters := func() {
 		worker.FlushWriters(imgStdout, imgStderr, workerStdout)
 	}
