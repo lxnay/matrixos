@@ -96,6 +96,10 @@ cosmic.tweak_resolved() {
     fi
 }
 
+cosmic.update_dconf() {
+    chroots_lib.update_dconf
+}
+
 main() {
     cd /
 
@@ -107,6 +111,7 @@ main() {
         cosmic.build_everything
         cosmic.tweak_nsswitch
         cosmic.tweak_resolved
+        cosmic.update_dconf
         cosmic.clean_temporary_artifacts
     )
 
