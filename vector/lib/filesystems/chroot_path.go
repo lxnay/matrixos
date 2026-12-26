@@ -1,6 +1,7 @@
 package filesystems
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +33,50 @@ func CanonicalPath(p string) string {
 		return filepath.Join(CanonicalPath(dir), filepath.Base(abs))
 	}
 	return abs
+}
+
+// ResolveExistingAncestor walks up from abs until filepath.EvalSymlinks
+// succeeds, returning the existing ancestor path, its resolved path, and any
+// non-existent trailing path segments (in leaf-to-parent order). Dangling
+// symlinks along the path return an error.
+func ResolveExistingAncestor(abs string) (probe, realPath string, tail []string, err error) {
+	probe = filepath.Clean(abs)
+	for {
+		realPath, err = filepath.EvalSymlinks(probe)
+		if err == nil {
+			return probe, realPath, tail, nil
+		}
+		if fi, lerr := os.Lstat(probe); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return probe, "", nil, fmt.Errorf("traverses dangling symlink %q", probe)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return probe, "", nil, err
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", "", nil, fmt.Errorf("no existing ancestor for %q", abs)
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
+}
+
+// CanonicalPathStrict resolves symlinks on the nearest existing ancestor of p
+// and appends any non-existent trailing segments, failing closed on dangling
+// symlinks or stat errors.
+func CanonicalPathStrict(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	_, realPath, tail, err := ResolveExistingAncestor(abs)
+	if err != nil {
+		return "", err
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		realPath = filepath.Join(realPath, tail[i])
+	}
+	return filepath.Clean(realPath), nil
 }
 
 // ResolvePathInRoot resolves virtual path p strictly inside chroot root and
