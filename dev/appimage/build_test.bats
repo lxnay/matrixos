@@ -182,3 +182,127 @@ _dockerignore_covers() {
         return 1
     fi
 }
+
+_make_fake_appimage() {
+    local dir="${1}"
+    local repo_root="${2}"
+    local mode="${3:-ok}" # ok | leak | fail | sleep
+    local app="${dir}/fake.AppImage"
+    cat > "${app}" <<EOF
+#!/bin/bash
+set -eu
+if [[ "\${1:-}" != "--appimage-extract" ]] || [[ "\${2:-}" != "usr/share/matrixos-builder/repo" ]]; then
+    echo "unexpected extract args: \$*" >&2
+    exit 1
+fi
+case "\${PWD}" in
+    "${repo_root}/out/t/"*/extract) ;;
+    *)
+        echo "unexpected extract PWD: \${PWD}" >&2
+        exit 1
+        ;;
+esac
+case "\${TMPDIR:-}" in
+    "${repo_root}/out/t/"*/tmp) ;;
+    *)
+        echo "unexpected TMPDIR: \${TMPDIR:-}" >&2
+        exit 1
+        ;;
+esac
+printf '%s\n' "\${TMPDIR%/tmp}" > "${dir}/run-dir.txt"
+if [[ "${mode}" == "fail" ]]; then
+    echo "simulated extract failure" >&2
+    exit 1
+fi
+if [[ "${mode}" == "sleep" ]]; then
+    touch "${dir}/ready"
+    exec sleep 30
+fi
+repo="squashfs-root/usr/share/matrixos-builder/repo"
+mkdir -p -- "\${repo}/conf" "\${repo}/build/seeders"
+touch -- "\${repo}/.matrixos" "\${repo}/conf/matrixos.conf"
+if [[ "${mode}" == "leak" ]]; then
+    mkdir -p -- "\${repo}/private"
+fi
+EOF
+    chmod 0755 "${app}"
+    (
+        cd "${dir}"
+        sha256sum fake.AppImage > fake.AppImage.sha256
+    )
+    printf '%s' "${app}"
+}
+
+_run_verify_appimage_case() {
+    local mode="${1}"
+    local repo_root=""
+    local work_dir="${BATS_TEST_TMPDIR}/work"
+    local sentinel_tmp="${BATS_TEST_TMPDIR}/sentinel"
+    local fake_app=""
+    mkdir -p -- "${work_dir}" "${sentinel_tmp}"
+    repo_root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+    fake_app="$(_make_fake_appimage "${work_dir}" "${repo_root}" "${mode}")"
+
+    run env TMPDIR="${sentinel_tmp}" "${SCRIPT_DIR}/test.sh" --skip-unit --verify-appimage --appimage="${fake_app}"
+    RECORDED_RUN_DIR=""
+    if [[ -f "${work_dir}/run-dir.txt" ]]; then
+        RECORDED_RUN_DIR="$(cat "${work_dir}/run-dir.txt")"
+    fi
+    SENTINEL_CONTENTS="$(find "${sentinel_tmp}" -mindepth 1 2>/dev/null || true)"
+}
+
+@test "test.sh --verify-appimage uses disk-backed out/t and cleans up on exit" {
+    _run_verify_appimage_case "ok"
+    [ "${status}" -eq 0 ]
+    [ -n "${RECORDED_RUN_DIR}" ]
+    [ ! -e "${RECORDED_RUN_DIR}" ]
+    [ -z "${SENTINEL_CONTENTS}" ]
+}
+
+@test "test.sh --verify-appimage cleans up out/t on verification failure" {
+    _run_verify_appimage_case "leak"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"forbidden path leaked"* ]]
+    [ -n "${RECORDED_RUN_DIR}" ]
+    [ ! -e "${RECORDED_RUN_DIR}" ]
+    [ -z "${SENTINEL_CONTENTS}" ]
+}
+
+@test "test.sh --verify-appimage cleans up out/t on extract failure" {
+    _run_verify_appimage_case "fail"
+    [ "${status}" -ne 0 ]
+    [ -n "${RECORDED_RUN_DIR}" ]
+    [ ! -e "${RECORDED_RUN_DIR}" ]
+    [ -z "${SENTINEL_CONTENTS}" ]
+}
+
+@test "test.sh --verify-appimage cleans up out/t on SIGTERM" {
+    local repo_root=""
+    local work_dir="${BATS_TEST_TMPDIR}/work"
+    local sentinel_tmp="${BATS_TEST_TMPDIR}/sentinel"
+    local fake_app=""
+    mkdir -p -- "${work_dir}" "${sentinel_tmp}"
+    repo_root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+    fake_app="$(_make_fake_appimage "${work_dir}" "${repo_root}" "sleep")"
+
+    setsid env TMPDIR="${sentinel_tmp}" "${SCRIPT_DIR}/test.sh" --skip-unit --verify-appimage --appimage="${fake_app}" >/dev/null 2>&1 &
+    local pid=$!
+    local waited=0
+    while [[ ! -f "${work_dir}/ready" ]] && [[ "${waited}" -lt 50 ]]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    [ -f "${work_dir}/ready" ]
+    kill -TERM -- "-${pid}"
+    local rc=0
+    wait "${pid}" || rc=$?
+    local recorded=""
+    recorded="$(cat "${work_dir}/run-dir.txt")"
+    local sentinel_contents=""
+    sentinel_contents="$(find "${sentinel_tmp}" -mindepth 1 2>/dev/null || true)"
+
+    [ "${rc}" -eq 143 ]
+    [ -n "${recorded}" ]
+    [ ! -e "${recorded}" ]
+    [ -z "${sentinel_contents}" ]
+}

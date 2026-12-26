@@ -5,10 +5,25 @@ set -eu
 SCRIPT_DIR="$(dirname "$(realpath "${0}")")"
 REPO_ROOT="$(realpath "${SCRIPT_DIR}/../..")"
 APPIMAGE="${REPO_ROOT}/out/appimage/matrixOS-Builder-x86_64.AppImage"
+# Keep ephemeral path short so Unix domain sockets (sun_path <= 107 bytes,
+# e.g. ${TMP_TEST}/cache/run/stage0-shell.sock and XDG_RUNTIME_DIR) fit comfortably.
+TEST_TMP_BASE="${REPO_ROOT}/out/t"
+TMP_TEST=""
+APPDIR_EXTRACTED=""
+APPRUN=""
 VERIFY_APPIMAGE="false"
 LIVE="false"
 UI_TEST="false"
 SKIP_UNIT="false"
+
+_cleanup_tmp_test() {
+    if [[ -n "${TMP_TEST}" ]]; then
+        if ! rm -rf -- "${TMP_TEST}"; then
+            echo "WARNING: failed to remove ephemeral test dir: ${TMP_TEST}" >&2
+        fi
+        rmdir -- "${TEST_TMP_BASE}" 2>/dev/null || true
+    fi
+}
 
 while [[ "${#}" -gt 0 ]]; do
     case "${1}" in
@@ -88,11 +103,23 @@ _verify_appimage() {
     fi
 
     echo "==> Verifying embedded repo snapshot contains no ignored/secret paths"
-    mkdir -p "${TMP_TEST}/extract"
+    mkdir -p -- "${TMP_TEST}/extract"
+    local -a extract_args=("usr/share/matrixos-builder/repo")
+    if [[ "${LIVE}" == "true" ]] || [[ "${UI_TEST}" == "true" ]]; then
+        extract_args=()
+    fi
     (
         cd "${TMP_TEST}/extract"
-        "${APPIMAGE}" --appimage-extract usr/share/matrixos-builder/repo >/dev/null
+        "${APPIMAGE}" --appimage-extract "${extract_args[@]}" >/dev/null
     )
+    if [[ "${LIVE}" == "true" ]] || [[ "${UI_TEST}" == "true" ]]; then
+        APPDIR_EXTRACTED="${TMP_TEST}/extract/squashfs-root"
+        APPRUN="${APPDIR_EXTRACTED}/AppRun"
+        if [[ ! -x "${APPRUN}" ]]; then
+            echo "ERROR: extracted AppRun not found or not executable: ${APPRUN}" >&2
+            exit 1
+        fi
+    fi
     EMBED_REPO="${TMP_TEST}/extract/squashfs-root/usr/share/matrixos-builder/repo"
     for req in ".matrixos" "conf/matrixos.conf" "build/seeders"; do
         if [[ ! -e "${EMBED_REPO}/${req}" ]]; then
@@ -277,17 +304,19 @@ _write_ui_smoke_script() {
     cat > "${dst}" <<'EOF'
 #!/bin/bash
 set -eu
-APPIMAGE_PATH="${1}"
-WORK_DIR="$(mktemp -d)"
+APPRUN_PATH="${1}"
+WORK_BASE="${2:-${TMPDIR:-/tmp}}"
+mkdir -p -- "${WORK_BASE}"
+WORK_DIR=""
+trap 'if [[ -n "${WORK_DIR}" ]]; then rm -rf -- "${WORK_DIR}"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+WORK_DIR="$(mktemp -d "${WORK_BASE}/ui.XXXXXX")"
 ERR_LOG="${WORK_DIR}/gui.err"
-trap 'rm -rf -- "${WORK_DIR}"' EXIT
 
-mkdir -p "${WORK_DIR}/home" "${WORK_DIR}/config" "${WORK_DIR}/cache" "${WORK_DIR}/data" "${WORK_DIR}/run" "${WORK_DIR}/extract"
+mkdir -p "${WORK_DIR}/home" "${WORK_DIR}/config" "${WORK_DIR}/cache" "${WORK_DIR}/data" "${WORK_DIR}/run"
 chmod 0700 "${WORK_DIR}/run"
-(
-    cd "${WORK_DIR}/extract"
-    "${APPIMAGE_PATH}" --appimage-extract >/dev/null
-)
 
 HOME="${WORK_DIR}/home" \
     XDG_CONFIG_HOME="${WORK_DIR}/config" \
@@ -354,7 +383,7 @@ HOME="${WORK_DIR}/home" \
             cat "${err_log}" >&2 || true
             exit 1
         fi
-    ' _ "${WORK_DIR}/extract/squashfs-root/AppRun" "${ERR_LOG}"
+    ' _ "${APPRUN_PATH}" "${ERR_LOG}"
 
 bad_re='(Gtk-WARNING.*(Failed to set text from markup|error parsing markup)|Gtk-CRITICAL|GLib-CRITICAL|GLib-GObject-CRITICAL|Gdk-CRITICAL|WebKit.*CRITICAL|Overriding existing handler for signal|invalid option: JSC_SIGNAL_FOR_GC|panic:|fatal error:|SIGSEGV|SIGABRT)'
 if grep -qE "${bad_re}" "${ERR_LOG}"; then
@@ -375,7 +404,7 @@ _test_ui_load() {
         && command -v xdotool >/dev/null 2>&1 \
         && command -v dbus-run-session >/dev/null 2>&1; then
         echo "==> UI loading integration test (native Xvfb)"
-        bash "${smoke_script}" "${APPIMAGE}"
+        bash "${smoke_script}" "${APPRUN}" "${TMP_TEST}"
         return 0
     fi
 
@@ -395,9 +424,9 @@ EOF
         fi
         echo "==> UI loading integration test (Docker Xvfb)"
         docker run --rm \
-            -v "${APPIMAGE}:/app/matrixOS-Builder-x86_64.AppImage:ro" \
+            -v "${APPDIR_EXTRACTED}:/appdir:ro" \
             -v "${smoke_script}:/ui-smoke.sh:ro" \
-            "${ui_img}" bash /ui-smoke.sh /app/matrixOS-Builder-x86_64.AppImage
+            "${ui_img}" bash /ui-smoke.sh /appdir/AppRun
         return 0
     fi
 
@@ -421,8 +450,20 @@ if [[ "${SKIP_UNIT}" != "true" ]]; then
 fi
 
 if [[ "${VERIFY_APPIMAGE}" == "true" ]] || [[ "${LIVE}" == "true" ]] || [[ "${UI_TEST}" == "true" ]]; then
-    TMP_TEST="$(mktemp -d)"
-    trap 'rm -rf -- "${TMP_TEST}"' EXIT
+    trap _cleanup_tmp_test EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    mkdir -p -- "${TEST_TMP_BASE}"
+    TMP_TEST="$(mktemp -d "${TEST_TMP_BASE}/XXXXXX")"
+    # Isolate TMP_TEST from the parent repo's .matrixos marker:
+    # findCacheRepoRoot() walks up via config.FindMarkerDir and requires a
+    # regular .matrixos file, so a directory here stops the walk and keeps
+    # --cache="${TMP_TEST}/cache" standalone instead of auto-mounting the
+    # host checkout's out/seeder/{distfiles,downloads}. Fake repos created
+    # under ${TMP_TEST}/fake-repo* have their own regular .matrixos file.
+    mkdir -p -- "${TMP_TEST}/tmp" "${TMP_TEST}/.matrixos"
+    export TMPDIR="${TMP_TEST}/tmp"
     _verify_appimage
 fi
 
@@ -434,7 +475,8 @@ if [[ "${LIVE}" == "true" ]]; then
     mkdir -p "${TMP_TEST}/cache" "${TMP_TEST}/out"
 
     echo "==> Live headless Stage 0 MicroVM check (base runtime)"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    mkdir -p -- "${TMP_TEST}/runtime-tmp"
+    TMPDIR="${TMP_TEST}/runtime-tmp" "${APPIMAGE}" --appimage-extract-and-run --headless \
         --action=check \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
@@ -442,6 +484,7 @@ if [[ "${LIVE}" == "true" ]]; then
         --mem=2 \
         --cpus=2 \
         --disk-gib=20
+    rm -rf -- "${TMP_TEST}/runtime-tmp"
 
     CHECK_FILE="${TMP_TEST}/out/stage0-check-ok.txt"
     if [[ ! -f "${CHECK_FILE}" ]]; then
@@ -450,6 +493,11 @@ if [[ "${LIVE}" == "true" ]]; then
     fi
     echo "==> Stage 0 base check output:"
     cat "${CHECK_FILE}"
+    if ! grep -qx 'host_caches=none' "${CHECK_FILE}"; then
+        echo "ERROR: expected base Stage 0 check to keep host_caches=none (isolated from parent repo):" >&2
+        cat "${CHECK_FILE}" >&2
+        exit 1
+    fi
     MY_UID="$(id -u)"
     FILE_UID="$(stat -c %u "${CHECK_FILE}")"
     if [[ "${FILE_UID}" != "${MY_UID}" ]]; then
@@ -459,7 +507,7 @@ if [[ "${LIVE}" == "true" ]]; then
 
     echo "==> Live headless Stage 0 MicroVM check (unsigned local repo -> vector dev check)"
     rm -f -- "${CHECK_FILE}"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=check \
         --local-repo="${REPO_ROOT}" \
         --private-keys="" \
@@ -481,7 +529,7 @@ if [[ "${LIVE}" == "true" ]]; then
     echo "==> Live headless Stage 0 MicroVM check (with local repo + dummy private -> vector dev check)"
     rm -f -- "${CHECK_FILE}"
     mkdir -p "${TMP_TEST}/dummy-private"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=check \
         --local-repo="${REPO_ROOT}" \
         --private-keys="${TMP_TEST}/dummy-private" \
@@ -514,7 +562,7 @@ Subcommand=seeds
 Flavors=99-stage0test
 EOF
     rm -f -- "${CHROOTS_JSON}"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=build \
         --config="${FAKE_CFG}" \
         --local-repo="${FAKE_REPO}" \
@@ -535,7 +583,7 @@ EOF
     AUTO_CACHE="${FAKE_REPO}/out/appimage/cache"
     mkdir -p "${AUTO_CACHE}"
     rm -f -- "${AUTO_CACHE}/logs"/check-*.log
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=check \
         --local-repo="" \
         --private-keys="${FAKE_PRIV}" \
@@ -579,7 +627,7 @@ EOF
     ALL_OUT="${TMP_TEST}/all-subcmd.out"
     # vector build all is expected to exit non-zero in releases (no release config for fake 99-stage0test);
     # assertions below verify Stage 1 args, detector filtering, and 99-stage0test selection.
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=build \
         --config="${FAKE_CFG}" \
         --local-repo="${FAKE_REPO_MAIN}" \
@@ -630,7 +678,7 @@ EOF
 
     echo "==> Live headless Stage 0 list-chroots action check (populated workspace)"
     rm -f -- "${CHROOTS_JSON}" "${SPACE_JSON}"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=list-chroots \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
@@ -642,14 +690,14 @@ EOF
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
 
     echo "==> Live headless Stage 0 grow-workspace rejects missing flag and --disk-gib=0"
-    if "${APPIMAGE}" --appimage-extract-and-run --headless \
+    if "${APPRUN}" --headless \
         --action=grow-workspace \
         --cache="${TMP_TEST}/cache" \
         --out="${TMP_TEST}/out" >/dev/null 2>&1; then
         echo "ERROR: expected grow-workspace without --disk-gib/--config to fail" >&2
         exit 1
     fi
-    if "${APPIMAGE}" --appimage-extract-and-run --headless \
+    if "${APPRUN}" --headless \
         --action=grow-workspace \
         --cache="${TMP_TEST}/cache" \
         --out="${TMP_TEST}/out" \
@@ -660,7 +708,7 @@ EOF
 
     echo "==> Live headless Stage 0 grow-workspace action check (20G -> 24G + strict btrfs resize)"
     rm -f -- "${SPACE_JSON}"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=grow-workspace \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
@@ -681,7 +729,7 @@ assert 0 < data["freeBytes"] <= data["totalBytes"], data
 EOF
 
     echo "==> Live headless Stage 0 grow-workspace rejects shrink (24G -> 20G)"
-    if shrink_out="$("${APPIMAGE}" --appimage-extract-and-run --headless \
+    if shrink_out="$("${APPRUN}" --headless \
         --action=grow-workspace \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
@@ -704,7 +752,7 @@ EOF
     fi
 
     echo "==> Live headless Stage 0 selective clean chroots (non-matching leaves built chroot intact)"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=clean \
         --clean-targets=chroots \
         --clean-chroots=nonexistent-chroot \
@@ -717,7 +765,7 @@ EOF
     _assert_chroots_json_contains "${CHROOTS_JSON}" "\"name\":\"${BUILT_CHROOT}\""
 
     echo "==> Live headless Stage 0 selective clean chroots (removes ${BUILT_CHROOT})"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=clean \
         --clean-targets=chroots \
         --clean-chroots="${BUILT_CHROOT}" \
@@ -730,14 +778,14 @@ EOF
     _assert_chroots_json_contains "${CHROOTS_JSON}" '[]'
 
     echo "==> Live headless Stage 0 interactive shell smoke check"
-    python3 - "${APPIMAGE}" "${TMP_TEST}/cache" "${TMP_TEST}/out" <<'EOF'
+    python3 - "${APPRUN}" "${TMP_TEST}/cache" "${TMP_TEST}/out" <<'EOF'
 import os, pty, select, subprocess, sys, time
 
-appimage, cache_dir, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+apprun, cache_dir, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 master, slave = pty.openpty()
 proc = subprocess.Popen(
     [
-        appimage, "--appimage-extract-and-run", "--headless",
+        apprun, "--headless",
         "--action=shell",
         "--private-keys=",
         f"--cache={cache_dir}",
@@ -782,7 +830,7 @@ EOF
     echo "==> Live headless Stage 0 selective clean staged images check"
     STAGE0_IMAGES_JSON="${TMP_TEST}/cache/stage0-images.json"
     rm -f -- "${STAGE0_IMAGES_JSON}"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=list-chroots \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
@@ -792,7 +840,7 @@ EOF
         --disk-gib=20
     _assert_chroots_json_contains "${STAGE0_IMAGES_JSON}" '"name":"keep-20261221.img.xz"'
     _assert_chroots_json_contains "${STAGE0_IMAGES_JSON}" '"name":"drop-20261221.img.xz"'
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=clean \
         --clean-targets=images \
         --clean-images=drop-20261221.img.xz \
@@ -810,7 +858,7 @@ EOF
     fi
 
     echo "==> Live headless Stage 0 clean-chroots action check (CLI alias)"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=clean-chroots \
         --private-keys="" \
         --cache="${TMP_TEST}/cache" \
@@ -827,7 +875,7 @@ EOF
         "${TMP_TEST}/out/keep.asc"
     mkdir -p "${TMP_TEST}/cache/logs"
     touch "${TMP_TEST}/cache/logs/old-test.log"
-    "${APPIMAGE}" --appimage-extract-and-run --headless \
+    "${APPRUN}" --headless \
         --action=clean \
         --clean-targets=chroots,releases,ostree,images,logs,host-images,host-logs \
         --private-keys="" \
