@@ -357,16 +357,16 @@
           <div class="two-col cleanup-groups">
             <div class="cleanup-group">
               <span class="cleanup-group-title">Stage 0 Workspace (inside workspace.img)</span>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="chroots" data-scope="workspace"> Seed chroots (<code>out/seeder/chroots</code>)</label>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="releases" data-scope="workspace"> Release staging (<code>*.ostree_rootfs</code>)</label>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="ostree" data-scope="workspace"> OSTree repo &amp; GPG home</label>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="images" data-scope="workspace"> Stage 0 image staging (<code>out/images</code>)</label>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="logs" data-scope="workspace"> Stage 0 build logs (<code>logs/</code>)</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="chroots" data-scope="workspace"> <span>Seed chroots (<code>out/seeder/chroots</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="releases" data-scope="workspace"> <span>Release staging (<code>*.ostree_rootfs</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="ostree" data-scope="workspace"> <span>OSTree repo &amp; GPG home</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="images" data-scope="workspace"> <span>Stage 0 image staging (<code>out/images</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="logs" data-scope="workspace"> <span>Stage 0 build logs (<code>logs/</code>)</span></label>
             </div>
             <div class="cleanup-group">
               <span class="cleanup-group-title">Host Output &amp; Logs</span>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-images" data-scope="host"> Exported images in Output Dir (<code>.img*</code>, <code>.qcow2</code>, checksums/sigs)</label>
-              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-logs" data-scope="host"> Stage 0 run logs (<code>Cache Dir/logs/*.log</code>)</label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-images" data-scope="host"> <span>Exported images in Output Dir (<code>.img*</code>, <code>.qcow2</code>, checksums/sigs)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-logs" data-scope="host"> <span>Stage 0 run logs (<code>Cache Dir/logs/*.log</code>)</span></label>
             </div>
           </div>
         </div>

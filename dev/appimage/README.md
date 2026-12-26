@@ -73,6 +73,10 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 
 ![Flash USB tab](screenshots/flash-usb.png)
 
+### Cleanup
+
+![Cleanup tab](screenshots/cleanup.png)
+
 ## Default Paths
 
 When launched inside (or stored under) a matrixOS repository containing a
