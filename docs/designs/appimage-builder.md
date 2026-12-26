@@ -207,10 +207,12 @@ on `tmpfs`).
     settings render natively.
   - Four-tab workflow in the main panel: **Build**, **Boot & Test**,
     **Flash USB**, and **Cleanup**.
-  - Stage 0 VM RAM & vCPU graphical sliders paired with numeric inputs
-    (defaulting to `MemAvailable / 2` — falling back to `MemTotal / 2` — and
-    `runtime.NumCPU() / 2`, warning if set above available host RAM or host
-    CPUs, and persisted as `VMMemoryGiB` / `VMCPUs` under `[AppImage]` in
+  - Stage 0 VM and **Boot & Test** VM RAM & vCPU graphical sliders paired with
+    numeric inputs (Stage 0 defaults to `MemAvailable / 2` — falling back to
+    `MemTotal / 2` — and `runtime.NumCPU() / 2`; **Boot & Test** caps those
+    defaults at `8` GiB / `8` vCPUs, both warn if set above available host RAM
+    or host CPUs, share `validateVMResources`, and persist as
+    `VMMemoryGiB`/`VMCPUs` and `BootMemoryGiB`/`BootCPUs` under `[AppImage]` in
     Load/Save `.ini` profiles).
   - Flavor checkboxes discovered dynamically via `vector/lib/seeder` (falling
     back to the loaded config's flavor list when no repo is found), bootloader

@@ -49,6 +49,15 @@ func TestValidateTestVMOptions(t *testing.T) {
 	if _, err := ValidateTestVMOptions(TestVMOptions{ImagePath: qcow, MemoryGiB: 1, CPUs: 2, DisplayMode: "serial"}); err == nil {
 		t.Fatal("expected error for low memory")
 	}
+	if _, err := ValidateTestVMOptions(TestVMOptions{ImagePath: qcow, MemoryGiB: maxVMMemoryGiB + 1, CPUs: 2, DisplayMode: "serial"}); err == nil {
+		t.Fatal("expected error for memory above maxVMMemoryGiB")
+	}
+	if _, err := ValidateTestVMOptions(TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 0, DisplayMode: "serial"}); err == nil {
+		t.Fatal("expected error for zero CPUs")
+	}
+	if _, err := ValidateTestVMOptions(TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: maxVMCPUs + 1, DisplayMode: "serial"}); err == nil {
+		t.Fatal("expected error for CPUs above maxVMCPUs")
+	}
 	if _, err := ValidateTestVMOptions(TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "bogus"}); err == nil {
 		t.Fatal("expected error for invalid display mode")
 	}

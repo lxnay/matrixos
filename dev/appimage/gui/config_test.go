@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -699,6 +700,146 @@ func TestValidateAndRenderEnterAndListActions(t *testing.T) {
 	} {
 		if !strings.Contains(env, want) {
 			t.Errorf("missing %q in:\n%s", want, env)
+		}
+	}
+}
+
+func TestDefaultBootVMResources(t *testing.T) {
+	if got := defaultBootMemoryGiB(4, true, 16); got != 2 {
+		t.Fatalf("low avail RAM: got %d, want 2", got)
+	}
+	if got := defaultBootMemoryGiB(12, true, 32); got != 6 {
+		t.Fatalf("mid avail RAM: got %d, want 6", got)
+	}
+	if got := defaultBootMemoryGiB(64, true, 128); got != 8 {
+		t.Fatalf("high avail RAM should cap at 8, got %d", got)
+	}
+	if got := defaultBootMemoryGiB(0, false, 0); got != defaultFallbackBootMemoryGiB {
+		t.Fatalf("unreadable meminfo fallback: got %d, want %d", got, defaultFallbackBootMemoryGiB)
+	}
+	if got := defaultBootMemoryGiB(0, true, 32); got != minVMMemoryGiB {
+		t.Fatalf("zero avail with hasAvail=true: got %d, want %d", got, minVMMemoryGiB)
+	}
+	if got := defaultBootMemoryGiB(0, false, 12); got != 6 {
+		t.Fatalf("MemTotal fallback (12 GiB): got %d, want 6", got)
+	}
+	if got := defaultBootCPUs(1); got != minVMCPUs {
+		t.Fatalf("1-core host: got %d, want %d", got, minVMCPUs)
+	}
+	if got := defaultBootCPUs(2); got != 1 {
+		t.Fatalf("2-core host: got %d, want 1", got)
+	}
+	if got := defaultBootCPUs(12); got != 6 {
+		t.Fatalf("12-core host: got %d, want 6", got)
+	}
+	if got := defaultBootCPUs(32); got != 8 {
+		t.Fatalf("32-core host should cap at 8, got %d", got)
+	}
+	if got := defaultBootCPUs(0); got != defaultFallbackVMCPUs {
+		t.Fatalf("unknown CPU fallback: got %d, want %d", got, defaultFallbackVMCPUs)
+	}
+}
+
+func TestBootVMConfigSaveLoadAndValidate(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.CacheDir = filepath.Join(dir, "cache")
+	cfg.OutputDir = filepath.Join(dir, "out")
+	cfg.BootMemoryGiB = 6
+	cfg.BootCPUs = 5
+
+	cfgPath := filepath.Join(dir, "profile.conf")
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if loaded.BootMemoryGiB != 6 || loaded.BootCPUs != 5 {
+		t.Fatalf("loaded Boot=(%d GiB, %d CPUs), want (6, 5)", loaded.BootMemoryGiB, loaded.BootCPUs)
+	}
+
+	// RenderDropInConf (Stage 0 99-appimage.conf) must never include Boot VM keys.
+	dropIn, err := RenderDropInConf(cfg)
+	if err != nil {
+		t.Fatalf("RenderDropInConf failed: %v", err)
+	}
+	if strings.Contains(dropIn, "BootMemoryGiB") || strings.Contains(dropIn, "BootCPUs") {
+		t.Fatalf("unexpected Boot VM keys in drop-in:\n%s", dropIn)
+	}
+
+	// Exact boundary round-trips.
+	for _, tc := range []struct{ mem, cpus int }{
+		{minVMMemoryGiB, minVMCPUs},
+		{maxVMMemoryGiB, maxVMCPUs},
+	} {
+		bc := cfg
+		bc.BootMemoryGiB, bc.BootCPUs = tc.mem, tc.cpus
+		bp := filepath.Join(dir, fmt.Sprintf("b-%d-%d.conf", tc.mem, tc.cpus))
+		if err := SaveConfig(bp, bc); err != nil {
+			t.Fatalf("SaveConfig boundary (%d,%d): %v", tc.mem, tc.cpus, err)
+		}
+		bl, err := LoadConfig(bp)
+		if err != nil {
+			t.Fatalf("LoadConfig boundary (%d,%d): %v", tc.mem, tc.cpus, err)
+		}
+		if bl.BootMemoryGiB != tc.mem || bl.BootCPUs != tc.cpus {
+			t.Fatalf("boundary round-trip got (%d,%d), want (%d,%d)", bl.BootMemoryGiB, bl.BootCPUs, tc.mem, tc.cpus)
+		}
+	}
+
+	// Zero-value struct literal passes Validate and omits keys in SaveConfig.
+	zeroCfg := cfg
+	zeroCfg.BootMemoryGiB, zeroCfg.BootCPUs = 0, 0
+	zeroPath := filepath.Join(dir, "zero.conf")
+	if err := SaveConfig(zeroPath, zeroCfg); err != nil {
+		t.Fatalf("SaveConfig(zero) failed: %v", err)
+	}
+	zeroBytes, err := os.ReadFile(zeroPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(zeroBytes), "BootMemoryGiB") || strings.Contains(string(zeroBytes), "BootCPUs") {
+		t.Fatalf("expected zero Boot VM keys omitted from INI:\n%s", string(zeroBytes))
+	}
+
+	// Older / invalid INI files omitting or corrupting BootMemoryGiB/BootCPUs keep dynamic defaults.
+	def := DefaultConfig()
+	for _, body := range []string{
+		"[AppImage]\nSubcommand=all\n",
+		"[AppImage]\nSubcommand=all\nBootMemoryGiB=0\nBootCPUs=0\n",
+		"[AppImage]\nSubcommand=all\nBootMemoryGiB=-2\nBootCPUs=abc\n",
+	} {
+		oldPath := filepath.Join(dir, "old.conf")
+		if err := os.WriteFile(oldPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		oldCfg, err := LoadConfig(oldPath)
+		if err != nil {
+			t.Fatalf("LoadConfig(%q) failed: %v", body, err)
+		}
+		if oldCfg.BootMemoryGiB != def.BootMemoryGiB || oldCfg.BootCPUs != def.BootCPUs {
+			t.Fatalf("body=%q Boot=(%d, %d), want defaults (%d, %d)", body, oldCfg.BootMemoryGiB, oldCfg.BootCPUs, def.BootMemoryGiB, def.BootCPUs)
+		}
+	}
+
+	for _, bad := range []struct {
+		name string
+		mem  int
+		cpus int
+	}{
+		{"negative mem", -1, 4},
+		{"too low mem", 1, 4},
+		{"too high mem", maxVMMemoryGiB + 1, 4},
+		{"negative cpus", 4, -1},
+		{"too high cpus", 4, maxVMCPUs + 1},
+	} {
+		bc := cfg
+		bc.BootMemoryGiB = bad.mem
+		bc.BootCPUs = bad.cpus
+		if err := bc.Validate("build"); err == nil {
+			t.Errorf("expected Validate error for %s", bad.name)
 		}
 	}
 }

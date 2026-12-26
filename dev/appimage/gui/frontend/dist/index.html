@@ -221,7 +221,7 @@
             </div>
           </div>
           <div id="boot-disk-warn" class="warnings" hidden></div>
-          <div class="three-col">
+          <div class="two-col">
             <label class="field">
               <span>Display Mode</span>
               <select id="bootDisplayMode">
@@ -231,21 +231,23 @@
               </select>
             </label>
             <label class="field">
-              <span>RAM (GiB)</span>
-              <input type="number" id="bootMemoryGiB" min="2" max="128" value="4">
-            </label>
-            <label class="field">
-              <span>vCPUs</span>
-              <input type="number" id="bootCPUs" min="1" max="64" value="4">
-            </label>
-          </div>
-          <div class="two-col">
-            <label class="field">
               <span>SSH Port Forward (0 = off, 1024–65535)</span>
               <input type="number" id="bootSSHPort" min="0" max="65535" value="2222">
             </label>
-            <label class="inline-check align-end"><input type="checkbox" id="bootUseKVM" checked> Use KVM acceleration</label>
           </div>
+          <div class="knob-row">
+            <label class="knob-label" for="bootMemoryRange">RAM (GiB)</label>
+            <input type="range" id="bootMemoryRange" min="2" max="256" step="1" value="4">
+            <input type="number" id="bootMemoryGiB" min="2" max="256" value="4" aria-label="Boot &amp; Test VM RAM in GiB">
+            <span id="boot-ram-cap" class="knob-cap"></span>
+          </div>
+          <div class="knob-row">
+            <label class="knob-label" for="bootCPUsRange">vCPUs</label>
+            <input type="range" id="bootCPUsRange" min="1" max="128" step="1" value="4">
+            <input type="number" id="bootCPUs" min="1" max="128" value="4" aria-label="Boot &amp; Test VM vCPUs">
+            <span id="boot-cpu-cap" class="knob-cap"></span>
+          </div>
+          <label class="inline-check"><input type="checkbox" id="bootUseKVM" checked> Use KVM acceleration</label>
           <label class="inline-check">
             <input type="checkbox" id="bootSnapshot" checked>
             Discard writes on exit (RAM snapshot, preserves image hash)

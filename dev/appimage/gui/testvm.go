@@ -256,11 +256,8 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid display mode %q (want serial|graphical|vnc)", opts.DisplayMode)
 	}
-	if opts.MemoryGiB < 2 {
-		return "", fmt.Errorf("memoryGiB must be >= 2 (got %d)", opts.MemoryGiB)
-	}
-	if opts.CPUs < 1 {
-		return "", fmt.Errorf("CPUs must be >= 1 (got %d)", opts.CPUs)
+	if err := validateVMResources(opts.MemoryGiB, opts.CPUs); err != nil {
+		return "", err
 	}
 	if opts.SSHPort != 0 && (opts.SSHPort < 1024 || opts.SSHPort > 65535) {
 		return "", fmt.Errorf("sshPort must be 0 or between 1024 and 65535 (got %d)", opts.SSHPort)

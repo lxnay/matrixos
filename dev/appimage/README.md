@@ -44,7 +44,9 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   under `<CacheDir>/boot-cache/` so unchanged compressed images skip
   re-decompression) or non-OS USB/EFI physical drives using bundled OVMF UEFI
   firmware and RAM-backed QEMU `-snapshot` (`graphical` by default, plus
-  `serial` and `vnc`, optional SSH port forwarding, preserving the original
+  `serial` and `vnc`, optional SSH port forwarding, graphical RAM & vCPU
+  sliders defaulting to `min(available/2, 8)` GiB and `min(CPUs/2, 8)` saved as
+  `BootMemoryGiB`/`BootCPUs` under `[AppImage]`, preserving the original
   image/drive SHA-256 hash; optional persistent writes toggle for
   `.qcow2`/`.img`).
 - **Flash USB**: filters strictly to removable USB whole disks (excluding OS

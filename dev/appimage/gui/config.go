@@ -29,9 +29,14 @@ const (
 	defaultFallbackVMMemoryGiB = 8
 	maxVMMemoryGiB             = 256
 
+	defaultFallbackBootMemoryGiB = 4
+	defaultMaxBootMemoryGiB      = 8
+
 	minVMCPUs             = 1
 	defaultFallbackVMCPUs = 4
 	maxVMCPUs             = 128
+
+	defaultMaxBootCPUs = 8
 )
 
 var (
@@ -68,20 +73,22 @@ type BuilderConfig struct {
 	Encryption         bool   `json:"encryption"`
 	EncryptionKey      string `json:"encryptionKey"`
 
-	// Stage 0 VM & host storage
-	VMMemoryGiB  int      `json:"vmMemoryGiB"`
-	VMCPUs       int      `json:"vmCPUs"`
-	DiskSizeGiB  int      `json:"diskSizeGiB"`
-	UseKVM       bool     `json:"useKVM"`
-	CacheDir     string   `json:"cacheDir"`
-	OutputDir    string   `json:"outputDir"`
-	CleanTargets []string `json:"cleanTargets,omitempty"` // ephemeral for action="clean"; not saved to INI
-	CleanChroots []string `json:"cleanChroots,omitempty"` // ephemeral for action="clean"; not saved to INI
-	CleanImages  []string `json:"cleanImages,omitempty"`  // ephemeral for action="clean"; not saved to INI
-	EnterTarget  string   `json:"-"`                      // ephemeral for action="enter"
-	EnterTerm    string   `json:"-"`                      // ephemeral for action="enter"|"shell"
-	EnterRows    int      `json:"-"`                      // ephemeral for action="enter"|"shell"
-	EnterCols    int      `json:"-"`                      // ephemeral for action="enter"|"shell"
+	// Stage 0 VM, Boot & Test VM, and host storage
+	VMMemoryGiB   int      `json:"vmMemoryGiB"`
+	VMCPUs        int      `json:"vmCPUs"`
+	BootMemoryGiB int      `json:"bootMemoryGiB"`
+	BootCPUs      int      `json:"bootCPUs"`
+	DiskSizeGiB   int      `json:"diskSizeGiB"`
+	UseKVM        bool     `json:"useKVM"`
+	CacheDir      string   `json:"cacheDir"`
+	OutputDir     string   `json:"outputDir"`
+	CleanTargets  []string `json:"cleanTargets,omitempty"` // ephemeral for action="clean"; not saved to INI
+	CleanChroots  []string `json:"cleanChroots,omitempty"` // ephemeral for action="clean"; not saved to INI
+	CleanImages   []string `json:"cleanImages,omitempty"`  // ephemeral for action="clean"; not saved to INI
+	EnterTarget   string   `json:"-"`                      // ephemeral for action="enter"
+	EnterTerm     string   `json:"-"`                      // ephemeral for action="enter"|"shell"
+	EnterRows     int      `json:"-"`                      // ephemeral for action="enter"|"shell"
+	EnterCols     int      `json:"-"`                      // ephemeral for action="enter"|"shell"
 }
 
 // loadBaseMatrixConfig discovers conf/matrixos.conf via the .matrixos marker
@@ -237,14 +244,25 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 	}
 }
 
-func validateVMResources(memGiB, cpus int) error {
+func validateVMMemoryGiB(memGiB int) error {
 	if memGiB < minVMMemoryGiB || memGiB > maxVMMemoryGiB {
-		return fmt.Errorf("vmMemoryGiB must be between %d and %d (got %d)", minVMMemoryGiB, maxVMMemoryGiB, memGiB)
-	}
-	if cpus < minVMCPUs || cpus > maxVMCPUs {
-		return fmt.Errorf("vmCPUs must be between %d and %d (got %d)", minVMCPUs, maxVMCPUs, cpus)
+		return fmt.Errorf("memoryGiB must be between %d and %d (got %d)", minVMMemoryGiB, maxVMMemoryGiB, memGiB)
 	}
 	return nil
+}
+
+func validateVMCPUs(cpus int) error {
+	if cpus < minVMCPUs || cpus > maxVMCPUs {
+		return fmt.Errorf("CPUs must be between %d and %d (got %d)", minVMCPUs, maxVMCPUs, cpus)
+	}
+	return nil
+}
+
+func validateVMResources(memGiB, cpus int) error {
+	if err := validateVMMemoryGiB(memGiB); err != nil {
+		return err
+	}
+	return validateVMCPUs(cpus)
 }
 
 func defaultVMMemoryGiB(availGiB int, hasAvail bool, totalGiB int) int {
@@ -267,16 +285,30 @@ func defaultVMCPUs(hostCPUs int) int {
 	return min(max(hostCPUs/2, minVMCPUs), maxVMCPUs)
 }
 
+func defaultBootMemoryGiB(availGiB int, hasAvail bool, totalGiB int) int {
+	if !hasAvail && totalGiB <= 0 {
+		return defaultFallbackBootMemoryGiB
+	}
+	return min(defaultVMMemoryGiB(availGiB, hasAvail, totalGiB), defaultMaxBootMemoryGiB)
+}
+
+func defaultBootCPUs(hostCPUs int) int {
+	return min(defaultVMCPUs(hostCPUs), defaultMaxBootCPUs)
+}
+
 // DefaultConfig returns defaults derived from the detected matrixOS root (or
 // the embedded repo snapshot) and conf/matrixos.conf.
 func DefaultConfig() BuilderConfig {
 	totalRAM, availRAM, hasAvail := hostMemoryGiB()
+	hostCPUs := runtime.NumCPU()
 	cfg := BuilderConfig{
-		Subcommand:  "all",
-		VMMemoryGiB: defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
-		VMCPUs:      defaultVMCPUs(runtime.NumCPU()),
-		DiskSizeGiB: defaultDiskSizeGiB,
-		UseKVM:      true,
+		Subcommand:    "all",
+		VMMemoryGiB:   defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
+		VMCPUs:        defaultVMCPUs(hostCPUs),
+		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
+		BootCPUs:      defaultBootCPUs(hostCPUs),
+		DiskSizeGiB:   defaultDiskSizeGiB,
+		UseKVM:        true,
 	}
 
 	if base, root, isLocal := loadBaseMatrixConfig(); base != nil {
@@ -404,6 +436,16 @@ func (c BuilderConfig) Validate(action string) error {
 	}
 	if err := validateVMResources(c.VMMemoryGiB, c.VMCPUs); err != nil {
 		return err
+	}
+	if c.BootMemoryGiB != 0 {
+		if err := validateVMMemoryGiB(c.BootMemoryGiB); err != nil {
+			return fmt.Errorf("boot %w", err)
+		}
+	}
+	if c.BootCPUs != 0 {
+		if err := validateVMCPUs(c.BootCPUs); err != nil {
+			return fmt.Errorf("boot %w", err)
+		}
 	}
 	if _, err := validateDiskSizeGiB(c.DiskSizeGiB); err != nil {
 		return err
@@ -606,6 +648,8 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 	setStr(&cfg.PrivateKeysDir, sec, "PrivateKeysDir", true)
 	setPosInt(&cfg.VMMemoryGiB, sec, "VMMemoryGiB")
 	setPosInt(&cfg.VMCPUs, sec, "VMCPUs")
+	setPosInt(&cfg.BootMemoryGiB, sec, "BootMemoryGiB")
+	setPosInt(&cfg.BootCPUs, sec, "BootCPUs")
 	setPosInt(&cfg.DiskSizeGiB, sec, "DiskSizeGiB")
 	setBool(&cfg.UseKVM, sec, "UseKVM")
 	setStr(&cfg.CacheDir, sec, "CacheDir", false)
@@ -636,6 +680,12 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	fmt.Fprintf(&b, "PrivateKeysDir=%s\n", cfg.PrivateKeysDir)
 	fmt.Fprintf(&b, "VMMemoryGiB=%d\n", cfg.VMMemoryGiB)
 	fmt.Fprintf(&b, "VMCPUs=%d\n", cfg.VMCPUs)
+	if cfg.BootMemoryGiB > 0 {
+		fmt.Fprintf(&b, "BootMemoryGiB=%d\n", cfg.BootMemoryGiB)
+	}
+	if cfg.BootCPUs > 0 {
+		fmt.Fprintf(&b, "BootCPUs=%d\n", cfg.BootCPUs)
+	}
 	fmt.Fprintf(&b, "DiskSizeGiB=%d\n", cfg.DiskSizeGiB)
 	fmt.Fprintf(&b, "UseKVM=%t\n", cfg.UseKVM)
 	fmt.Fprintf(&b, "CacheDir=%s\n", cfg.CacheDir)

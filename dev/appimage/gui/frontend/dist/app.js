@@ -28,6 +28,8 @@
   let defaultDiskSizeGiB = 300;
   let defaultVMMemoryGiB = 8;
   let defaultVMCPUs = 4;
+  let defaultBootMemoryGiB = 4;
+  let defaultBootCPUs = 4;
   let hostLimits = { ramGiB: 0, availRamGiB: 0, hasAvailRam: false, cpus: 0 };
 
   function setHostLimits(pf) {
@@ -172,6 +174,11 @@
     return Number.isNaN(n) ? fallback : n;
   }
 
+  function readStrictKnobInt(id, invalidVal, rejectZero = false) {
+    const n = parseStrictInt($(id));
+    return Number.isInteger(n) && (!rejectZero || n > 0) ? n : invalidVal;
+  }
+
   function readForm() {
     const flavors = Array.from(document.querySelectorAll("#flavors input:checked")).map((el) => el.value);
     return {
@@ -194,14 +201,10 @@
       imageTests: $("imageTests").checked,
       encryption: $("encryption").checked,
       encryptionKey: $("encryptionKey").value,
-      vmMemoryGiB: (() => {
-        const n = parseStrictInt($("vmMemoryGiB"));
-        return Number.isInteger(n) ? n : 0;
-      })(),
-      vmCPUs: (() => {
-        const n = parseStrictInt($("vmCPUs"));
-        return Number.isInteger(n) ? n : 0;
-      })(),
+      vmMemoryGiB: readStrictKnobInt("vmMemoryGiB", 0),
+      vmCPUs: readStrictKnobInt("vmCPUs", 0),
+      bootMemoryGiB: readStrictKnobInt("bootMemoryGiB", -1, true),
+      bootCPUs: readStrictKnobInt("bootCPUs", -1, true),
       diskSizeGiB: parseIntOr("diskSizeGiB", defaultDiskSizeGiB),
       useKVM: $("useKVM").checked,
       cacheDir: $("cacheDir").value.trim(),
@@ -482,30 +485,18 @@
 
   function syncVMKnobs(shrinkMax = true) {
     const ramBasis = hostLimits.hasAvailRam ? hostLimits.availRamGiB : hostLimits.ramGiB;
-    syncVMKnob(
-      "vmMemoryRange",
-      "vmMemoryGiB",
-      "vm-ram-cap",
-      defaultVMMemoryGiB,
-      hostLimits.ramGiB,
-      () => (hostLimits.hasAvailRam ? `/ ${hostLimits.availRamGiB}G free` : (hostLimits.ramGiB > 0 ? `/ ${hostLimits.ramGiB}G` : "")),
-      (val) => ((hostLimits.hasAvailRam || ramBasis > 0) && val > ramBasis
-        ? `Exceeds currently available host RAM (${ramBasis} GiB); host may swap or OOM.`
-        : ""),
-      shrinkMax,
-    );
-    syncVMKnob(
-      "vmCPUsRange",
-      "vmCPUs",
-      "vm-cpu-cap",
-      defaultVMCPUs,
-      hostLimits.cpus,
-      () => (hostLimits.cpus > 0 ? `/ ${hostLimits.cpus}` : ""),
-      (val) => (hostLimits.cpus > 0 && val > hostLimits.cpus
-        ? `Exceeds host CPU count (${hostLimits.cpus}).`
-        : ""),
-      shrinkMax,
-    );
+    const fmtRamCap = () => (hostLimits.hasAvailRam ? `/ ${hostLimits.availRamGiB}G free` : (hostLimits.ramGiB > 0 ? `/ ${hostLimits.ramGiB}G` : ""));
+    const warnRam = (val) => ((hostLimits.hasAvailRam || ramBasis > 0) && val > ramBasis
+      ? `Exceeds currently available host RAM (${ramBasis} GiB); host may swap or OOM.`
+      : "");
+    const fmtCpuCap = () => (hostLimits.cpus > 0 ? `/ ${hostLimits.cpus}` : "");
+    const warnCpu = (val) => (hostLimits.cpus > 0 && val > hostLimits.cpus
+      ? `Exceeds host CPU count (${hostLimits.cpus}).`
+      : "");
+    syncVMKnob("vmMemoryRange", "vmMemoryGiB", "vm-ram-cap", defaultVMMemoryGiB, hostLimits.ramGiB, fmtRamCap, warnRam, shrinkMax);
+    syncVMKnob("vmCPUsRange", "vmCPUs", "vm-cpu-cap", defaultVMCPUs, hostLimits.cpus, fmtCpuCap, warnCpu, shrinkMax);
+    syncVMKnob("bootMemoryRange", "bootMemoryGiB", "boot-ram-cap", defaultBootMemoryGiB, hostLimits.ramGiB, fmtRamCap, warnRam, shrinkMax);
+    syncVMKnob("bootCPUsRange", "bootCPUs", "boot-cpu-cap", defaultBootCPUs, hostLimits.cpus, fmtCpuCap, warnCpu, shrinkMax);
   }
 
   function applyForm(cfg) {
@@ -534,6 +525,8 @@
     $("encKeyField").hidden = !cfg.encryption;
     $("vmMemoryGiB").value = cfg.vmMemoryGiB || defaultVMMemoryGiB;
     $("vmCPUs").value = cfg.vmCPUs || defaultVMCPUs;
+    $("bootMemoryGiB").value = cfg.bootMemoryGiB || defaultBootMemoryGiB;
+    $("bootCPUs").value = cfg.bootCPUs || defaultBootCPUs;
     $("diskSizeGiB").value = cfg.diskSizeGiB || defaultDiskSizeGiB;
     $("useKVM").checked = cfg.useKVM !== false;
     $("cacheDir").value = cfg.cacheDir || "";
@@ -644,7 +637,9 @@
     $("btn-boot-stop").disabled = !running;
     $("bootImageSelect").disabled = running;
     $("bootDisplayMode").disabled = running;
+    $("bootMemoryRange").disabled = running;
     $("bootMemoryGiB").disabled = running;
+    $("bootCPUsRange").disabled = running;
     $("bootCPUs").disabled = running;
     $("bootSSHPort").disabled = running;
     $("bootUseKVM").disabled = running;
@@ -1253,6 +1248,8 @@
     };
     bindVMKnob("vmMemoryRange", "vmMemoryGiB");
     bindVMKnob("vmCPUsRange", "vmCPUs");
+    bindVMKnob("bootMemoryRange", "bootMemoryGiB");
+    bindVMKnob("bootCPUsRange", "bootCPUs");
     $("diskSizeGiB").addEventListener("input", updateGrowWorkspaceButton);
     $("diskSizeGiB").addEventListener("change", refreshCleanupUsage);
     $("btn-grow-workspace").addEventListener("click", async () => {
@@ -1522,8 +1519,8 @@
         await goApp().StartTestVM({
           imagePath: $("bootImageSelect").value,
           displayMode: $("bootDisplayMode").value,
-          memoryGiB: parseIntOr("bootMemoryGiB", 4),
-          cpus: parseIntOr("bootCPUs", 4),
+          memoryGiB: readStrictKnobInt("bootMemoryGiB", 0),
+          cpus: readStrictKnobInt("bootCPUs", 0),
           sshPort: parseIntOr("bootSSHPort", 0),
           useKVM: $("bootUseKVM").checked,
           cacheDir: $("cacheDir").value.trim(),
@@ -1592,6 +1589,8 @@
       if (cfg && cfg.diskSizeGiB) defaultDiskSizeGiB = cfg.diskSizeGiB;
       if (cfg && cfg.vmMemoryGiB) defaultVMMemoryGiB = cfg.vmMemoryGiB;
       if (cfg && cfg.vmCPUs) defaultVMCPUs = cfg.vmCPUs;
+      if (cfg && cfg.bootMemoryGiB) defaultBootMemoryGiB = cfg.bootMemoryGiB;
+      if (cfg && cfg.bootCPUs) defaultBootCPUs = cfg.bootCPUs;
       await refreshFlavors(cfg.localRepoPath, cfg.flavors);
       setHostLimits(pf);
       applyForm(cfg);
