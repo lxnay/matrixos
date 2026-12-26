@@ -323,8 +323,8 @@ func TestFsSync(t *testing.T) {
 		want    bool
 		wantErr bool
 	}{
-		{"unset defaults true", false, "", true, false},
-		{"empty defaults true", true, "", true, false},
+		{"unset defaults false", false, "", false, false},
+		{"empty defaults false", true, "", false, false},
 		{"true", true, "true", true, false},
 		{"false", true, "false", false, false},
 		{"whitespace trimmed false", true, " false ", false, false},

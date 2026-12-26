@@ -1095,6 +1095,7 @@ func TestSeed_Success(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1152,6 +1153,7 @@ func TestSeed_DefaultDevDirError(t *testing.T) {
 	mr := runner.NewMockRunner()
 	cfg := workerTestConfig()
 	cfg.Items["matrixOS.DefaultRoot"] = []string{""} // empty → error
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1172,6 +1174,7 @@ func TestSeed_PhasesStateDirError(t *testing.T) {
 	cfg := workerTestConfig()
 	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
 	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{""} // empty → error
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1194,6 +1197,7 @@ func TestSeed_SeedsVersioningCadenceError(t *testing.T) {
 	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
 	cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
 	cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"invalid-cadence"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1235,6 +1239,7 @@ func TestSeed_FiltersExistingEnvVars(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1356,6 +1361,7 @@ func TestSeed_ChrootRunnerError(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -2391,6 +2397,7 @@ func TestRunInChroot_PreservesHostPath(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -2548,36 +2555,69 @@ func TestSeedFsSyncEnvIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("true and unset omit nosync env and dirty marker", func(t *testing.T) {
-		for _, val := range []string{"", "true"} {
-			chrootDir := t.TempDir()
-			cfg := makeCfg()
-			if val != "" {
-				cfg.Items["Seeder.FsSync"] = []string{val}
-			}
-			mr := runner.NewMockRunner()
-			var dirtyDuringSeed bool
-			sd := &Seeder{
-				SeederConfig: NewSeederConfig(cfg),
-				runner:       mr.Run,
-				chrootRunner: func(cmd *runner.ChrootCmd) error {
-					dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
-					dirtyDuringSeed = filesystems.FileExists(dirtyPath)
-					return mr.ChrootRun(cmd)
-				},
-			}
-			sd.SetStdout(&bytes.Buffer{})
-			sd.SetStderr(&bytes.Buffer{})
-			if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err != nil {
-				t.Fatalf("Seed(FsSync=%q): %v", val, err)
-			}
-			if dirtyDuringSeed {
-				t.Errorf("FsSync=%q must not create dirty marker", val)
-			}
-			for _, e := range mr.Calls[0].Env {
-				if strings.HasPrefix(e, "SEEDER_FS_SYNC=") || strings.HasPrefix(e, "NOSYNC_CHROOT_BIN=") {
-					t.Errorf("FsSync=%q must not set %q", val, e)
-				}
+	t.Run("unset defaults to nosync with dirty marker", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		cfg := makeCfg()
+		mr := runner.NewMockRunner()
+		var dirtyDuringSeed bool
+		sd := &Seeder{
+			SeederConfig: NewSeederConfig(cfg),
+			runner:       mr.Run,
+			chrootRunner: func(cmd *runner.ChrootCmd) error {
+				dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
+				dirtyDuringSeed = filesystems.FileExists(dirtyPath)
+				return mr.ChrootRun(cmd)
+			},
+		}
+		sd.SetStdout(&bytes.Buffer{})
+		sd.SetStderr(&bytes.Buffer{})
+		dirtyPath, err := sd.SeederNoSyncDirtyFlagFile("00-bedrock", chrootDir)
+		if err != nil {
+			t.Fatalf("SeederNoSyncDirtyFlagFile: %v", err)
+		}
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err != nil {
+			t.Fatalf("Seed(unset FsSync): %v", err)
+		}
+		if !dirtyDuringSeed {
+			t.Error("expected dirty marker to exist during unset FsSync Seed()")
+		}
+		if filesystems.FileExists(dirtyPath) {
+			t.Error("expected dirty marker to be cleared after unset FsSync Seed()")
+		}
+		if !slices.Contains(mr.Calls[0].Env, "SEEDER_FS_SYNC=false") {
+			t.Errorf("expected SEEDER_FS_SYNC=false for unset FsSync, got %v", mr.Calls[0].Env)
+		}
+		if !slices.Contains(mr.Calls[0].Env, "NOSYNC_CHROOT_BIN=/opt/vector/bin/nosync-chroot") {
+			t.Errorf("expected NOSYNC_CHROOT_BIN for unset FsSync, got %v", mr.Calls[0].Env)
+		}
+	})
+
+	t.Run("true omits nosync env and dirty marker", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		cfg := makeCfg()
+		cfg.Items["Seeder.FsSync"] = []string{"true"}
+		mr := runner.NewMockRunner()
+		var dirtyDuringSeed bool
+		sd := &Seeder{
+			SeederConfig: NewSeederConfig(cfg),
+			runner:       mr.Run,
+			chrootRunner: func(cmd *runner.ChrootCmd) error {
+				dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
+				dirtyDuringSeed = filesystems.FileExists(dirtyPath)
+				return mr.ChrootRun(cmd)
+			},
+		}
+		sd.SetStdout(&bytes.Buffer{})
+		sd.SetStderr(&bytes.Buffer{})
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err != nil {
+			t.Fatalf("Seed(FsSync=true): %v", err)
+		}
+		if dirtyDuringSeed {
+			t.Error("FsSync=true must not create dirty marker")
+		}
+		for _, e := range mr.Calls[0].Env {
+			if strings.HasPrefix(e, "SEEDER_FS_SYNC=") || strings.HasPrefix(e, "NOSYNC_CHROOT_BIN=") {
+				t.Errorf("FsSync=true must not set %q", e)
 			}
 		}
 	})

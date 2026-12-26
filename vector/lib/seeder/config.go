@@ -55,10 +55,14 @@ func (c *SeederConfig) Parallelism() (int, error) {
 // all parallel workers. 0 means use all available system memory.
 func (c *SeederConfig) MaxMemoryGiB() (int, error) {
 	v, err := c.cfg.GetItem("Seeder.MaxMemoryGiB")
-	if err != nil || v == "" {
+	if err != nil {
 		return 0, nil
 	}
-	n, err := strconv.Atoi(v)
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(trimmed)
 	if err != nil {
 		return 0, fmt.Errorf("invalid Seeder.MaxMemoryGiB %q: %w", v, err)
 	}
@@ -72,10 +76,14 @@ func (c *SeederConfig) MaxMemoryGiB() (int, error) {
 // workers. 0 means use all available cores.
 func (c *SeederConfig) MaxCores() (int, error) {
 	v, err := c.cfg.GetItem("Seeder.MaxCores")
-	if err != nil || v == "" {
+	if err != nil {
 		return 0, nil
 	}
-	n, err := strconv.Atoi(v)
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(trimmed)
 	if err != nil {
 		return 0, fmt.Errorf("invalid Seeder.MaxCores %q: %w", v, err)
 	}
@@ -104,25 +112,25 @@ func (c *SeederConfig) CoresMultiplier() (float64, error) {
 }
 
 // ParseFsSync parses a Seeder.FsSync configuration string. Empty or
-// whitespace-only values default to true.
+// whitespace-only values default to false.
 func ParseFsSync(v string) (bool, error) {
 	trimmed := strings.TrimSpace(v)
 	switch trimmed {
-	case "", "true":
-		return true, nil
-	case "false":
+	case "", "false":
 		return false, nil
+	case "true":
+		return true, nil
 	default:
 		return true, fmt.Errorf("invalid Seeder.FsSync %q (expected \"true\" or \"false\")", v)
 	}
 }
 
 // FsSync reports whether sync syscalls should execute normally inside
-// ephemeral seeder chroots. Defaults to true if unset or empty.
+// ephemeral seeder chroots. Defaults to false if unset or empty.
 func (c *SeederConfig) FsSync() (bool, error) {
 	v, err := c.cfg.GetItem("Seeder.FsSync")
 	if err != nil {
-		return true, nil
+		return false, nil
 	}
 	return ParseFsSync(v)
 }
