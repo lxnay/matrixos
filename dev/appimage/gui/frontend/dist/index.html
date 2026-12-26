@@ -378,7 +378,7 @@
               <button type="button" id="btn-clean-clear-sel" class="btn btn-small">Clear</button>
             </div>
           </div>
-          <p class="hint">Select exactly what to remove. Host Portage caches (<code>binpkgs</code>, <code>distfiles</code>, <code>downloads</code>) and unrelated files in Output Dir are always preserved.</p>
+          <p class="hint">Select exactly what to remove. Host Portage caches (<code>binpkgs</code>, <code>distfiles</code>, <code>downloads</code>) are preserved unless explicitly checked below; unrelated files in Output Dir are always preserved.</p>
           <div class="two-col cleanup-groups">
             <div class="cleanup-group">
               <span class="cleanup-group-title">Stage 0 Workspace (inside workspace.img)</span>
@@ -411,10 +411,14 @@
               <label class="inline-check"><input type="checkbox" class="clean-target" value="logs" data-scope="workspace"> <span>Stage 0 build logs (<code>logs/</code>)</span></label>
             </div>
             <div class="cleanup-group">
-              <span class="cleanup-group-title">Host Output &amp; Logs</span>
+              <span class="cleanup-group-title">Host Output, Logs &amp; Caches</span>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="host-images" data-scope="host"> <span>Exported images in Output Dir (<code>.img*</code>, <code>.qcow2</code>, checksums/sigs)</span></label>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="host-logs" data-scope="host"> <span>Stage 0 run logs (<code>Cache Dir/logs/*.log</code>)</span></label>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="boot-cache" data-scope="host"> <span id="clean-boot-cache-label">Decompressed boot image cache (<code>Cache Dir/boot-cache</code>)</span></label>
+              <span class="cleanup-subgroup-title">Host Portage Caches (re-downloaded / recompiled if removed)</span>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-binpkgs" data-scope="host-cache"> <span id="clean-binpkgs-label">Binary packages (<code>binpkgs</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-distfiles" data-scope="host-cache"> <span id="clean-distfiles-label">Distfiles / distdir (<code>distfiles</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-downloads" data-scope="host-cache"> <span id="clean-downloads-label">Stage3 downloads (<code>downloads</code>)</span></label>
             </div>
           </div>
         </div>

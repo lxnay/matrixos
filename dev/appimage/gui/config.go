@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -348,6 +347,22 @@ func validateTermOptions(term string, rows, cols int) error {
 	return nil
 }
 
+func resolveEffectiveBootloader(localRepoPath string) string {
+	var ini *config.IniConfig
+	if trimmed := strings.TrimSpace(localRepoPath); trimmed != "" {
+		ini, _ = loadMatrixConfigFromDir(trimmed)
+	}
+	if ini == nil {
+		ini, _, _ = loadBaseMatrixConfig()
+	}
+	if ini != nil {
+		if v, err := imager.NewImagerConfig(ini).Bootloader(); err == nil {
+			return v
+		}
+	}
+	return imager.SupportedBootloaders()[0]
+}
+
 // Validate checks all fields before serializing to run.env or 99-appimage.conf.
 func (c BuilderConfig) Validate(action string) error {
 	switch action {
@@ -391,11 +406,12 @@ func (c BuilderConfig) Validate(action string) error {
 	default:
 		return fmt.Errorf("invalid subcommand %q (want all|seeds|releases|images)", c.Subcommand)
 	}
-	if c.Bootloader != "" && !slices.Contains(imager.SupportedBootloaders(), c.Bootloader) {
-		return fmt.Errorf("invalid bootloader %q (want %s)", c.Bootloader, strings.Join(imager.SupportedBootloaders(), "|"))
+	effectiveBL := c.Bootloader
+	if effectiveBL == "" {
+		effectiveBL = resolveEffectiveBootloader(c.LocalRepoPath)
 	}
-	if c.BootFilesystemType != "" && !slices.Contains(imager.SupportedBootFilesystems(), c.BootFilesystemType) {
-		return fmt.Errorf("invalid boot filesystem type %q (want %s)", c.BootFilesystemType, strings.Join(imager.SupportedBootFilesystems(), "|"))
+	if err := imager.ValidateBootloaderAndFilesystem(effectiveBL, c.BootFilesystemType); err != nil {
+		return err
 	}
 	if c.ImageSize != "" {
 		if hasControlChars(c.ImageSize) || strings.TrimSpace(c.ImageSize) != c.ImageSize ||

@@ -288,4 +288,115 @@ func TestParseAndCacheWorkspaceSpace(t *testing.T) {
 	if err := SaveWorkspaceSpaceCache(dir, WorkspaceSpace{TotalBytes: 10, FreeBytes: 20}); err == nil {
 		t.Fatal("expected error for invalid free > total")
 	}
+	if err := SaveWorkspaceSpaceCache(dir, WorkspaceSpace{TotalBytes: 10, FreeBytes: 5, HostAllocatedBytes: -1}); err == nil {
+		t.Fatal("expected error for negative hostAllocatedBytes")
+	}
+
+	wsPath := filepath.Join(dir, "workspace.img")
+	wsFile, err := os.Create(wsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsFile.Truncate(4 * 1024 * 1024); err != nil {
+		_ = wsFile.Close()
+		t.Fatal(err)
+	}
+	_ = wsFile.Close()
+
+	// Legacy cache (no hasHostAllocated) gets stamped with current sparse allocation (0).
+	legacy := WorkspaceSpace{TotalBytes: 4 * 1024 * 1024, FreeBytes: 3 * 1024 * 1024}
+	if err := SaveWorkspaceSpaceCache(dir, legacy); err != nil {
+		t.Fatalf("SaveWorkspaceSpaceCache legacy: %v", err)
+	}
+	stampLegacyWorkspaceSpaceAllocated(dir)
+	stamped, ok := LoadWorkspaceSpaceCache(dir)
+	if !ok || !stamped.HasHostAllocated || stamped.HostAllocatedBytes != 0 {
+		t.Fatalf("stamped legacy cache = (%+v, %v), want HasHostAllocated=true HostAllocatedBytes=0", stamped, ok)
+	}
+
+	// Write real data so host allocation grows, verify stampLegacy leaves already-stamped cache intact.
+	if err := os.WriteFile(wsPath, make([]byte, 128*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allocNow, ok := workspaceAllocatedBytes(dir)
+	if !ok || allocNow <= 0 {
+		t.Fatalf("workspaceAllocatedBytes = (%d, %v), want > 0", allocNow, ok)
+	}
+	stampLegacyWorkspaceSpaceAllocated(dir)
+	unchanged, ok := LoadWorkspaceSpaceCache(dir)
+	if !ok || !unchanged.HasHostAllocated || unchanged.HostAllocatedBytes != 0 {
+		t.Fatalf("stampLegacy overwrote already-stamped cache: (%+v, %v)", unchanged, ok)
+	}
+
+	// saveWorkspaceSpaceSnapshot records current host allocation.
+	if err := saveWorkspaceSpaceSnapshot(dir, legacy); err != nil {
+		t.Fatalf("saveWorkspaceSpaceSnapshot: %v", err)
+	}
+	snap, ok := LoadWorkspaceSpaceCache(dir)
+	if !ok || !snap.HasHostAllocated || snap.HostAllocatedBytes != allocNow {
+		t.Fatalf("saveWorkspaceSpaceSnapshot = (%+v, %v), want HostAllocatedBytes=%d", snap, ok, allocNow)
+	}
+
+	// Negative hostAllocatedBytes in JSON on disk must be rejected by LoadWorkspaceSpaceCache.
+	if err := os.WriteFile(filepath.Join(dir, workspaceSpaceCacheFile), []byte(`{"totalBytes":100,"freeBytes":50,"hostAllocatedBytes":-1,"hasHostAllocated":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := LoadWorkspaceSpaceCache(dir); ok {
+		t.Fatal("expected LoadWorkspaceSpaceCache to reject negative hostAllocatedBytes")
+	}
+
+	// Missing or symlinked workspace.img clears stale allocation fields instead of keeping them.
+	missingDir := t.TempDir()
+	if _, ok := workspaceAllocatedBytes(missingDir); ok {
+		t.Fatal("expected workspaceAllocatedBytes false for missing workspace.img")
+	}
+	if err := saveWorkspaceSpaceSnapshot(missingDir, snap); err != nil {
+		t.Fatalf("saveWorkspaceSpaceSnapshot missing: %v", err)
+	}
+	cleared, ok := LoadWorkspaceSpaceCache(missingDir)
+	if !ok || cleared.HasHostAllocated || cleared.HostAllocatedBytes != 0 {
+		t.Fatalf("expected HasHostAllocated cleared when workspace.img missing, got (%+v, %v)", cleared, ok)
+	}
+	stampLegacyWorkspaceSpaceAllocated(missingDir)
+	stillUnstamped, ok := LoadWorkspaceSpaceCache(missingDir)
+	if !ok || stillUnstamped.HasHostAllocated {
+		t.Fatalf("expected stampLegacy no-op when workspace.img missing, got (%+v, %v)", stillUnstamped, ok)
+	}
+
+	symDir := t.TempDir()
+	if err := os.Symlink(wsPath, filepath.Join(symDir, "workspace.img")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := workspaceAllocatedBytes(symDir); ok {
+		t.Fatal("expected workspaceAllocatedBytes false for symlink workspace.img")
+	}
+	if err := saveWorkspaceSpaceSnapshot(symDir, snap); err != nil {
+		t.Fatalf("saveWorkspaceSpaceSnapshot symDir: %v", err)
+	}
+	symCleared, ok := LoadWorkspaceSpaceCache(symDir)
+	if !ok || symCleared.HasHostAllocated || symCleared.HostAllocatedBytes != 0 {
+		t.Fatalf("expected HasHostAllocated cleared for symlinked workspace.img, got (%+v, %v)", symCleared, ok)
+	}
+	stampLegacyWorkspaceSpaceAllocated(symDir)
+	if symAfter, ok := LoadWorkspaceSpaceCache(symDir); !ok || symAfter.HasHostAllocated {
+		t.Fatalf("expected stampLegacy no-op for symlinked workspace.img, got (%+v, %v)", symAfter, ok)
+	}
+
+	// clearWorkspaceMetadataCaches removes all three metadata caches and keeps unrelated files.
+	metaDir := t.TempDir()
+	keep := filepath.Join(metaDir, "keep.txt")
+	for _, f := range []string{"chroots.json", "stage0-images.json", workspaceSpaceCacheFile, "keep.txt"} {
+		if err := os.WriteFile(filepath.Join(metaDir, f), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clearWorkspaceMetadataCaches(metaDir)
+	for _, gone := range []string{"chroots.json", "stage0-images.json", workspaceSpaceCacheFile} {
+		if _, err := os.Stat(filepath.Join(metaDir, gone)); !os.IsNotExist(err) {
+			t.Errorf("expected %s removed by clearWorkspaceMetadataCaches", gone)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("expected %s preserved: %v", keep, err)
+	}
 }

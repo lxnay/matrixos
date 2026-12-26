@@ -31,12 +31,17 @@ type App struct {
 	emitFn             func(context.Context, string, ...any)
 	openPathFn         func(string) error
 	wg                 sync.WaitGroup
+	themeWG            sync.WaitGroup
+	themeCtx           context.Context
+	themeCancel        context.CancelFunc
 }
 
 // ImagerOptions exposes canonical bootloader and boot filesystem choices from vector/lib/imager.
 type ImagerOptions struct {
-	Bootloaders     []string `json:"bootloaders"`
-	BootFilesystems []string `json:"bootFilesystems"`
+	Bootloaders                 []string            `json:"bootloaders"`
+	BootFilesystems             []string            `json:"bootFilesystems"`
+	BootFilesystemsByBootloader map[string][]string `json:"bootFilesystemsByBootloader"`
+	DefaultBootloader           string              `json:"defaultBootloader"`
 }
 
 // OutputImages groups bootable images, flashable images, and non-OS USB/EFI drives.
@@ -79,25 +84,93 @@ func (a *App) getCtx() context.Context {
 }
 
 func (a *App) emit(event string, data ...any) {
-	if ctx := a.getCtx(); ctx != nil && a.emitFn != nil {
-		a.emitFn(ctx, event, data...)
+	a.mu.Lock()
+	closed := a.closed
+	ctx := a.ctx
+	emitFn := a.emitFn
+	a.mu.Unlock()
+	if !closed && ctx != nil && emitFn != nil {
+		emitFn(ctx, event, data...)
 	}
 }
 
-func (a *App) startup(ctx context.Context) {
+func (a *App) isClosed() bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closed
+}
+
+func (a *App) startup(ctx context.Context) {
+	themeCtx, themeCancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		themeCancel()
+		return
+	}
 	a.ctx = ctx
+	prevCancel := a.themeCancel
+	a.themeCtx = themeCtx
+	a.themeCancel = themeCancel
+	a.themeWG.Add(1)
 	a.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
+	go func() {
+		defer a.themeWG.Done()
+		if themeCtx.Err() != nil {
+			return
+		}
+		if scheme := DetectSystemColorScheme(themeCtx); themeCtx.Err() == nil && !a.isClosed() {
+			applyGTKDarkTheme(scheme)
+		}
+		watchSystemColorScheme(themeCtx, func(scheme string) {
+			if themeCtx.Err() != nil || a.isClosed() {
+				return
+			}
+			applyGTKDarkTheme(scheme)
+			a.emit("theme:changed", scheme)
+		})
+	}()
 }
 
 func (a *App) shutdown(_ context.Context) {
 	a.mu.Lock()
 	a.closed = true
+	cancel := a.themeCancel
+	a.themeCancel = nil
+	a.themeCtx = nil
 	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	a.StopBuild()
 	a.StopFlash()
 	a.StopTestVM()
 	a.wg.Wait()
+	a.themeWG.Wait()
+}
+
+// GetSystemTheme returns the detected desktop color scheme ("dark", "light", or "")
+// and synchronizes GTK3's dark-theme preference with it.
+func (a *App) GetSystemTheme() string {
+	a.mu.Lock()
+	ctx := a.themeCtx
+	closed := a.closed
+	a.mu.Unlock()
+	if closed {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	scheme := DetectSystemColorScheme(ctx)
+	if ctx.Err() == nil && !a.isClosed() {
+		applyGTKDarkTheme(scheme)
+	}
+	return scheme
 }
 
 // Preflight checks KVM, QEMU, Stage 0 assets, and host resources.
@@ -112,10 +185,23 @@ func (a *App) DefaultConfig() BuilderConfig {
 
 // GetImagerOptions returns supported bootloader and boot filesystem options.
 func (a *App) GetImagerOptions() ImagerOptions {
-	return ImagerOptions{
-		Bootloaders:     imager.SupportedBootloaders(),
-		BootFilesystems: imager.SupportedBootFilesystems(),
+	bootloaders := imager.SupportedBootloaders()
+	byBootloader := make(map[string][]string, len(bootloaders))
+	for _, bl := range bootloaders {
+		byBootloader[bl] = imager.SupportedBootFilesystemsForBootloader(bl)
 	}
+	return ImagerOptions{
+		Bootloaders:                 bootloaders,
+		BootFilesystems:             imager.SupportedBootFilesystems(),
+		BootFilesystemsByBootloader: byBootloader,
+		DefaultBootloader:           resolveEffectiveBootloader(""),
+	}
+}
+
+// GetDefaultBootloader returns the effective default bootloader for localRepoPath
+// (falling back to the host/bundled matrixos.conf and imager default).
+func (a *App) GetDefaultBootloader(localRepoPath string) string {
+	return resolveEffectiveBootloader(localRepoPath)
 }
 
 // ListFlavors returns available seed flavors discovered from localRepoPath, a
@@ -320,8 +406,8 @@ func (a *App) RunEnvCheck(cfg BuilderConfig) error {
 }
 
 // GetCleanupUsage returns reclaimable space across workspace.img and host dirs.
-func (a *App) GetCleanupUsage(cacheDir, outputDir string) CleanupUsage {
-	return InspectCleanupUsage(cacheDir, outputDir)
+func (a *App) GetCleanupUsage(cacheDir, outputDir, localRepoPath string) CleanupUsage {
+	return InspectCleanupUsage(cacheDir, outputDir, localRepoPath)
 }
 
 // StartClean executes selective Stage 0 and/or host cleanup.
@@ -366,6 +452,9 @@ func (a *App) StartClean(req CleanRequest) error {
 			if hasControlChars(pair.val) {
 				return fmt.Errorf("%s contains forbidden control character", pair.name)
 			}
+		}
+		if hasControlChars(req.Config.LocalRepoPath) {
+			return errors.New("localRepoPath contains forbidden control character")
 		}
 	}
 	cleansHostImages := slices.Contains(hostTargets, "host-images")
@@ -508,7 +597,7 @@ func (a *App) GrowWorkspace(cfg BuilderConfig) (CleanupUsage, error) {
 	if err != nil {
 		return CleanupUsage{}, err
 	}
-	usage := InspectCleanupUsage(cfg.CacheDir, cfg.OutputDir)
+	usage := InspectCleanupUsage(cfg.CacheDir, cfg.OutputDir, cfg.LocalRepoPath)
 	if !res.Success {
 		return usage, errors.New(res.Error)
 	}

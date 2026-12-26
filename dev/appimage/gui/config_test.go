@@ -241,6 +241,56 @@ func TestRenderRunEnvAndDropInConf(t *testing.T) {
 		t.Fatalf("drop-in must not contain [AppImage] section:\n%s", dropIn)
 	}
 
+	t.Run("bootloader and boot filesystem compatibility", func(t *testing.T) {
+		grubRepo := t.TempDir()
+		if err := os.WriteFile(filepath.Join(grubRepo, ".matrixos"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(grubRepo, "conf"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(grubRepo, "conf", "matrixos.conf"), []byte("[Imager]\nBootloader=grub\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		unsetRepo := t.TempDir()
+		if err := os.WriteFile(filepath.Join(unsetRepo, ".matrixos"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(unsetRepo, "conf"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unsetRepo, "conf", "matrixos.conf"), []byte("[matrixOS]\nOsName=matrixos\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			bl, fs, localRepo string
+			wantErr           bool
+		}{
+			{"", "", "", false},
+			{"", "btrfs", "", true},        // default matrixos.conf uses systemd-boot
+			{"", "btrfs", grubRepo, false}, // local repo defaults to grub
+			{"", "btrfs", unsetRepo, true}, // local repo omitting Bootloader uses systemd-boot (never falls through)
+			{"systemd-boot", "", "", false},
+			{"systemd-boot", "vfat", "", false},
+			{"grub", "vfat", "", false},
+			{"grub", "btrfs", "", false},
+			{"systemd-boot", "btrfs", "", true},
+			{"grub", "ext4", "", true},
+			{"lilo", "vfat", "", true},
+		} {
+			c := cfg
+			c.Bootloader = tc.bl
+			c.BootFilesystemType = tc.fs
+			c.LocalRepoPath = tc.localRepo
+			err := c.Validate("build")
+			if tc.wantErr && err == nil {
+				t.Errorf("Validate(%q, %q, localRepo=%q): expected error, got nil", tc.bl, tc.fs, tc.localRepo)
+			} else if !tc.wantErr && err != nil {
+				t.Errorf("Validate(%q, %q, localRepo=%q): unexpected error: %v", tc.bl, tc.fs, tc.localRepo, err)
+			}
+		}
+	})
+
 	t.Run("empty imager fields validate and omit overrides", func(t *testing.T) {
 		emptyCfg := cfg
 		emptyCfg.Bootloader = ""

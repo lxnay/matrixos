@@ -68,14 +68,20 @@ type Stage0ImageEntry struct {
 	Size int64  `json:"size"`
 }
 
-// WorkspaceSpace holds the last reported btrfs total and available bytes inside workspace.img.
+// WorkspaceSpace holds the last reported btrfs total and available bytes inside workspace.img,
+// optionally paired with the host allocated byte count at snapshot time for live delta estimates.
 type WorkspaceSpace struct {
-	TotalBytes int64 `json:"totalBytes"`
-	FreeBytes  int64 `json:"freeBytes"`
+	TotalBytes         int64 `json:"totalBytes"`
+	FreeBytes          int64 `json:"freeBytes"`
+	HostAllocatedBytes int64 `json:"hostAllocatedBytes,omitempty"`
+	HasHostAllocated   bool  `json:"hasHostAllocated,omitempty"`
 }
 
+var errWorkspaceNotFound = errors.New("no workspace.img found; run a build first")
+
 func (s WorkspaceSpace) valid() bool {
-	return s.TotalBytes > 0 && s.FreeBytes >= 0 && s.FreeBytes <= s.TotalBytes
+	return s.TotalBytes > 0 && s.FreeBytes >= 0 && s.FreeBytes <= s.TotalBytes &&
+		s.HostAllocatedBytes >= 0 && (s.HasHostAllocated || s.HostAllocatedBytes == 0)
 }
 
 func isValidChrootTarget(target string) bool {
@@ -414,6 +420,58 @@ func SaveWorkspaceSpaceCache(cacheDir string, space WorkspaceSpace) error {
 	return writeJSONCacheFile(cacheDir, workspaceSpaceCacheFile, space)
 }
 
+func clearWorkspaceMetadataCaches(cacheDir string) {
+	for _, cacheFile := range []string{"chroots.json", "stage0-images.json", workspaceSpaceCacheFile} {
+		removeCacheFile(cacheDir, cacheFile)
+	}
+}
+
+func statRegularWorkspace(cleanCache string) (string, os.FileInfo, error) {
+	wsPath := filepath.Join(cleanCache, "workspace.img")
+	info, err := os.Lstat(wsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, errWorkspaceNotFound
+		}
+		return "", nil, fmt.Errorf("cannot stat workspace disk: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("refusing non-regular workspace path: %s", wsPath)
+	}
+	return wsPath, info, nil
+}
+
+func workspaceAllocatedBytes(cacheDir string) (int64, bool) {
+	cleanCache, exists, err := validateSafeHostDir(cacheDir)
+	if err != nil || !exists {
+		return 0, false
+	}
+	_, info, err := statRegularWorkspace(cleanCache)
+	if err != nil {
+		return 0, false
+	}
+	return fileAllocatedBytes(info), true
+}
+
+func saveWorkspaceSpaceSnapshot(cacheDir string, space WorkspaceSpace) error {
+	if alloc, ok := workspaceAllocatedBytes(cacheDir); ok {
+		space.HostAllocatedBytes = alloc
+		space.HasHostAllocated = true
+	} else {
+		space.HostAllocatedBytes = 0
+		space.HasHostAllocated = false
+	}
+	return SaveWorkspaceSpaceCache(cacheDir, space)
+}
+
+func stampLegacyWorkspaceSpaceAllocated(cacheDir string) {
+	space, ok := LoadWorkspaceSpaceCache(cacheDir)
+	if !ok || space.HasHostAllocated {
+		return
+	}
+	_ = saveWorkspaceSpaceSnapshot(cacheDir, space)
+}
+
 func resolveSelfExecutable() (string, error) {
 	if appImage := strings.TrimSpace(os.Getenv("APPIMAGE")); appImage != "" {
 		if info, err := os.Stat(appImage); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
@@ -490,20 +548,10 @@ func ensureExistingWorkspace(cacheDir string) (string, error) {
 		return "", err
 	}
 	if !exists {
-		return "", errors.New("no workspace.img found; run a build first")
+		return "", errWorkspaceNotFound
 	}
-	wsPath := filepath.Join(cleanCache, "workspace.img")
-	info, err := os.Lstat(wsPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", errors.New("no workspace.img found; run a build first")
-		}
-		return "", fmt.Errorf("cannot stat workspace disk: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("refusing non-regular workspace path: %s", wsPath)
-	}
-	return wsPath, nil
+	wsPath, _, err := statRegularWorkspace(cleanCache)
+	return wsPath, err
 }
 
 func (r *Stage0Runner) runInteractiveStage0(ctx context.Context, action string, cfg BuilderConfig) error {

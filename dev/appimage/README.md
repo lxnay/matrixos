@@ -59,9 +59,10 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   with per-chroot checkboxes from `chroots.json` / `Refresh`, `releases`,
   `ostree`, `images` with per-file checkboxes from `stage0-images.json` /
   `Refresh`, and `logs`, with `fstrim` to reclaim sparse blocks)
-  and host targets (`host-images`, `host-logs`, `boot-cache`), plus **Wipe Workspace Disk**.
-  Host Portage caches (`binpkgs`, `distfiles`, `downloads`) and unrelated files
-  in Output Dir are always preserved.
+  and host targets (`host-images`, `host-logs`, `boot-cache`, plus optional
+  host Portage caches `host-binpkgs`, `host-distfiles`, `host-downloads` —
+  preserved unless explicitly selected), plus **Wipe Workspace Disk**.
+  Unrelated files in Output Dir are always preserved.
 - **System Theme**: automatically adapts between dark and light mode via
   `prefers-color-scheme`.
 
@@ -227,7 +228,7 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
     --config=/path/to/matrixos-builder.conf \
     --out=/path/to/images
 
-# Selective cleanup (preserves host binpkgs/distfiles/downloads and unrelated files):
+# Selective cleanup (add host-binpkgs,host-distfiles,host-downloads to clear Portage caches):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless \
     --action=clean \
     --clean-targets=chroots,releases,ostree,images,logs,host-images,host-logs,boot-cache

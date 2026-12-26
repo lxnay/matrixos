@@ -343,42 +343,6 @@ func isSensitiveRepoRel(rel string) (string, bool) {
 	return "", false
 }
 
-// resolveExistingAncestor walks up from abs until filepath.EvalSymlinks succeeds,
-// returning the existing ancestor path, its resolved path, and any non-existent
-// trailing path segments (in leaf-to-parent order).
-func resolveExistingAncestor(abs string) (probe, realPath string, tail []string, err error) {
-	probe = filepath.Clean(abs)
-	for {
-		realPath, err = filepath.EvalSymlinks(probe)
-		if err == nil {
-			return probe, realPath, tail, nil
-		}
-		if fi, lerr := os.Lstat(probe); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return probe, "", nil, fmt.Errorf("traverses dangling symlink %q", probe)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return probe, "", nil, err
-		}
-		parent := filepath.Dir(probe)
-		if parent == probe {
-			return "", "", nil, fmt.Errorf("no existing ancestor for %q", abs)
-		}
-		tail = append(tail, filepath.Base(probe))
-		probe = parent
-	}
-}
-
-func resolvePathSymlinks(abs string) (string, error) {
-	_, realPath, tail, err := resolveExistingAncestor(abs)
-	if err != nil {
-		return "", err
-	}
-	for i := len(tail) - 1; i >= 0; i-- {
-		realPath = filepath.Join(realPath, tail[i])
-	}
-	return filepath.Clean(realPath), nil
-}
-
 func isWithinDir(target, base string) bool {
 	rel, err := filepath.Rel(base, target)
 	if err != nil {
@@ -415,7 +379,7 @@ func validateInRepoPath(key, raw, absRepo string, blockSensitive bool) (string, 
 		}
 		return abs, nil
 	}
-	probe, realPath, _, err := resolveExistingAncestor(abs)
+	probe, realPath, _, err := filesystems.ResolveExistingAncestor(abs)
 	if err != nil {
 		return "", fmt.Errorf("%s path %q %w", key, raw, err)
 	}
@@ -451,7 +415,7 @@ func findCacheRepoRoot(cacheDir string) (*config.IniConfig, string) {
 	if err != nil {
 		return nil, ""
 	}
-	realCache, err := resolvePathSymlinks(abs)
+	realCache, err := filesystems.CanonicalPathStrict(abs)
 	if err != nil {
 		return nil, ""
 	}
@@ -489,53 +453,86 @@ func findCacheRepoRoot(cacheDir string) (*config.IniConfig, string) {
 	if verr != nil {
 		return nil, ""
 	}
-	realArtifacts, err := resolvePathSymlinks(cleanArtifacts)
+	realArtifacts, err := filesystems.CanonicalPathStrict(cleanArtifacts)
 	if err != nil || !isWithinDir(realCache, realArtifacts) {
 		return nil, ""
 	}
 	return ini, root
 }
 
-// resolveHostSeederCaches resolves host binpkgs, distfiles, and downloads
-// directories from LocalRepoPath (or the user-owned .matrixos checkout whose
-// ArtifactsRoot contains CacheDir when LocalRepoPath is empty), falling back
-// to CacheDir/seeder/* for standalone runs.
-// Host binpkgs is only shared when PrivateKeysDir is set so throwaway-key runs
-// never mix into a real-key binpkgs cache; distfiles and downloads remain shared.
-func resolveHostSeederCaches(cfg BuilderConfig) (binpkgs, distfiles, downloads string, err error) {
-	shareBinpkgs := strings.TrimSpace(cfg.PrivateKeysDir) != ""
-	var repo string
-	var repoIni *config.IniConfig
-	if trimmed := strings.TrimSpace(cfg.LocalRepoPath); trimmed != "" {
+type seederCacheLayout struct {
+	baseDir        string
+	artifactsRoot  string
+	protectedPaths []string
+	binpkgs        string
+	distfiles      string
+	downloads      string
+	isRepoBase     bool
+}
+
+var protectedConfigKeys = []string{
+	"Ostree.RepoDir",
+	"Ostree.DevGpgHomeDir",
+	"Seeder.PortageReposDir",
+	"Seeder.GpgKeysDir",
+	"Imager.MountDir",
+	"matrixOS.LogsDir",
+	"matrixOS.LocksDir",
+}
+
+// resolveHostSeederCacheLayout resolves host binpkgs, distfiles, downloads,
+// base directory, and ArtifactsRoot from localRepoPath (or the user-owned
+// .matrixos checkout whose ArtifactsRoot contains cacheDir when localRepoPath
+// is empty), falling back to <cacheDir>/seeder/* for standalone runs.
+func resolveHostSeederCacheLayout(cacheDir, localRepoPath string, includeBinpkgs bool) (seederCacheLayout, error) {
+	var (
+		layout  seederCacheLayout
+		repo    string
+		repoIni *config.IniConfig
+	)
+	if trimmed := strings.TrimSpace(localRepoPath); trimmed != "" {
 		repo = trimmed
 	} else {
-		repoIni, repo = findCacheRepoRoot(cfg.CacheDir)
+		repoIni, repo = findCacheRepoRoot(cacheDir)
 	}
 	if repo != "" {
 		absRepo, err := filepath.Abs(repo)
 		if err != nil {
-			return "", "", "", fmt.Errorf("invalid localRepoPath %q: %w", repo, err)
+			return seederCacheLayout{}, fmt.Errorf("invalid localRepoPath %q: %w", repo, err)
 		}
 		absRepo = filepath.Clean(absRepo)
+		layout.baseDir = absRepo
+		layout.isRepoBase = true
 		type cacheSpec struct {
 			key  string
 			name string
 			dst  *string
 		}
 		var specs []cacheSpec
-		if shareBinpkgs {
-			specs = append(specs, cacheSpec{"Seeder.BinpkgsDir", "binpkgs", &binpkgs})
+		if includeBinpkgs {
+			specs = append(specs, cacheSpec{"Seeder.BinpkgsDir", "binpkgs", &layout.binpkgs})
 		}
 		specs = append(specs,
-			cacheSpec{"Seeder.DistfilesDir", "distfiles", &distfiles},
-			cacheSpec{"Seeder.DownloadsDir", "downloads", &downloads},
+			cacheSpec{"Seeder.DistfilesDir", "distfiles", &layout.distfiles},
+			cacheSpec{"Seeder.DownloadsDir", "downloads", &layout.downloads},
 		)
 		// Require .matrixos directly inside absRepo so FindMarkerDir cannot walk up
 		// to an unrelated parent checkout's conf/matrixos.conf.
 		if repoIni == nil && filesystems.FileExists(filepath.Join(absRepo, config.MarkerFileName)) {
 			repoIni, _ = loadMatrixConfigFromDir(absRepo)
 		}
+		artifactsRoot := filepath.Join(absRepo, "out")
 		if repoIni != nil {
+			if v, gerr := repoIni.GetItem("matrixOS.ArtifactsRoot"); gerr == nil && v != "" {
+				artifactsRoot = v
+			}
+			for _, pk := range protectedConfigKeys {
+				if v, gerr := repoIni.GetItem(pk); gerr == nil && v != "" {
+					if clean, verr := validateInRepoPath(pk, v, absRepo, true); verr == nil {
+						layout.protectedPaths = append(layout.protectedPaths, clean)
+					}
+				}
+			}
 			for _, spec := range specs {
 				v, gerr := repoIni.GetItem(spec.key)
 				if gerr != nil || v == "" {
@@ -543,31 +540,57 @@ func resolveHostSeederCaches(cfg BuilderConfig) (binpkgs, distfiles, downloads s
 				}
 				clean, verr := validateCachePath(spec.key, v, absRepo)
 				if verr != nil {
-					return "", "", "", verr
+					return seederCacheLayout{}, verr
 				}
 				*spec.dst = clean
 			}
+		}
+		if cleanArtifacts, verr := validateInRepoPath("matrixOS.ArtifactsRoot", artifactsRoot, absRepo, true); verr == nil {
+			layout.artifactsRoot = cleanArtifacts
+		} else {
+			layout.artifactsRoot = filepath.Join(absRepo, "out")
 		}
 		for _, spec := range specs {
 			if *spec.dst == "" {
-				clean, verr := validateCachePath(spec.key, filepath.Join(absRepo, "out", "seeder", spec.name), absRepo)
+				clean, verr := validateCachePath(spec.key, filepath.Join(layout.artifactsRoot, "seeder", spec.name), absRepo)
 				if verr != nil {
-					return "", "", "", verr
+					return seederCacheLayout{}, verr
 				}
 				*spec.dst = clean
 			}
 		}
-		return binpkgs, distfiles, downloads, nil
+		return layout, nil
 	}
-	absCache, err := filepath.Abs(cfg.CacheDir)
+	if strings.TrimSpace(cacheDir) == "" {
+		return seederCacheLayout{}, nil
+	}
+	absCache, err := filepath.Abs(cacheDir)
 	if err != nil {
-		return "", "", "", fmt.Errorf("invalid cacheDir %q: %w", cfg.CacheDir, err)
+		return seederCacheLayout{}, fmt.Errorf("invalid cacheDir %q: %w", cacheDir, err)
 	}
-	base := filepath.Join(filepath.Clean(absCache), "seeder")
-	if shareBinpkgs {
-		binpkgs = filepath.Join(base, "binpkgs")
+	layout.baseDir = filepath.Clean(absCache)
+	base := filepath.Join(layout.baseDir, "seeder")
+	if includeBinpkgs {
+		layout.binpkgs = filepath.Join(base, "binpkgs")
 	}
-	return binpkgs, filepath.Join(base, "distfiles"), filepath.Join(base, "downloads"), nil
+	layout.distfiles = filepath.Join(base, "distfiles")
+	layout.downloads = filepath.Join(base, "downloads")
+	return layout, nil
+}
+
+func resolveHostSeederCachePaths(cacheDir, localRepoPath string, includeBinpkgs bool) (binpkgs, distfiles, downloads string, err error) {
+	layout, err := resolveHostSeederCacheLayout(cacheDir, localRepoPath, includeBinpkgs)
+	if err != nil {
+		return "", "", "", err
+	}
+	return layout.binpkgs, layout.distfiles, layout.downloads, nil
+}
+
+// resolveHostSeederCaches resolves host seeder cache directories for Stage 0.
+// Host binpkgs is only shared when PrivateKeysDir is set so throwaway-key runs
+// never mix into a real-key binpkgs cache; distfiles and downloads remain shared.
+func resolveHostSeederCaches(cfg BuilderConfig) (binpkgs, distfiles, downloads string, err error) {
+	return resolveHostSeederCachePaths(cfg.CacheDir, cfg.LocalRepoPath, strings.TrimSpace(cfg.PrivateKeysDir) != "")
 }
 
 // appendStage0CacheOverrides pins Seeder cache dirs inside Stage 0's ephemeral
@@ -810,23 +833,17 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 		return err
 	}
 	defer func() { _ = wsLock.Close() }()
-	ws := filepath.Join(cleanDir, "workspace.img")
-	info, err := os.Lstat(ws)
+	ws, _, err := statRegularWorkspace(cleanDir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errWorkspaceNotFound) {
 			return nil
 		}
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("refusing to remove non-regular workspace path: %s", ws)
-	}
 	if err := os.Remove(ws); err != nil {
 		return err
 	}
-	for _, cacheFile := range []string{"chroots.json", "stage0-images.json", workspaceSpaceCacheFile} {
-		removeCacheFile(cleanDir, cacheFile)
-	}
+	clearWorkspaceMetadataCaches(cleanDir)
 	return nil
 }
 
@@ -891,9 +908,23 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 			p.close()
 			return nil, err
 		}
-	} else if err := EnsureWorkspaceDisk(wsDisk, cfg.DiskSizeGiB); err != nil {
-		p.close()
-		return nil, fmt.Errorf("failed to prepare workspace disk: %w", err)
+		stampLegacyWorkspaceSpaceAllocated(cfg.CacheDir)
+	} else {
+		_, existedErr := ensureExistingWorkspace(cfg.CacheDir)
+		if existedErr != nil && !errors.Is(existedErr, errWorkspaceNotFound) {
+			p.close()
+			return nil, existedErr
+		}
+		wsExisted := existedErr == nil
+		if err := EnsureWorkspaceDisk(wsDisk, cfg.DiskSizeGiB); err != nil {
+			p.close()
+			return nil, fmt.Errorf("failed to prepare workspace disk: %w", err)
+		}
+		if !wsExisted {
+			clearWorkspaceMetadataCaches(cfg.CacheDir)
+		} else {
+			stampLegacyWorkspaceSpaceAllocated(cfg.CacheDir)
+		}
 	}
 	interactive := action == "enter" || action == "shell"
 	if !interactive {
@@ -1159,6 +1190,8 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 		writeLine(formatHostSeederCachesLog(prep.binpkgsDir, prep.distfilesDir, prep.downloadsDir))
 	}
 
+	var lastSpace WorkspaceSpace
+	var hasSpace bool
 	gotSentinel, code, waitErr := execStage0Qemu(
 		runCtx,
 		r.assets.QemuBin,
@@ -1166,8 +1199,14 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 		writeLine,
 		func(entries []ChrootEntry) { _ = SaveChrootsCache(cfg.CacheDir, entries) },
 		func(imgs []Stage0ImageEntry) { _ = SaveStage0ImagesCache(cfg.CacheDir, imgs) },
-		func(space WorkspaceSpace) { _ = SaveWorkspaceSpaceCache(cfg.CacheDir, space) },
+		func(space WorkspaceSpace) {
+			lastSpace = space
+			hasSpace = true
+		},
 	)
+	if hasSpace {
+		_ = saveWorkspaceSpaceSnapshot(cfg.CacheDir, lastSpace)
+	}
 	finalizeRunResult(&result, start, cfg.OutputDir, runCtx.Err() != nil, gotSentinel, code, waitErr)
 	return result
 }
@@ -1221,16 +1260,10 @@ func (r *Stage0Runner) runCleanWithCtx(runCtx context.Context, cfg BuilderConfig
 		}
 		bootVM := false
 		if exists {
-			wsPath := filepath.Join(cleanCache, "workspace.img")
-			info, serr := os.Lstat(wsPath)
-			if serr == nil {
-				if !info.Mode().IsRegular() {
-					res.Error = fmt.Sprintf("refusing non-regular workspace path: %s", wsPath)
-					return res
-				}
+			if _, _, serr := statRegularWorkspace(cleanCache); serr == nil {
 				bootVM = true
-			} else if !errors.Is(serr, os.ErrNotExist) {
-				res.Error = fmt.Sprintf("cannot stat workspace disk: %v", serr)
+			} else if !errors.Is(serr, errWorkspaceNotFound) {
+				res.Error = serr.Error()
 				return res
 			}
 		}
@@ -1251,7 +1284,7 @@ func (r *Stage0Runner) runCleanWithCtx(runCtx context.Context, cfg BuilderConfig
 			res.Error = "operation cancelled"
 			return res
 		}
-		removed, freed, cerr := CleanHostTargets(cfg.CacheDir, cfg.OutputDir, hostTargets, res.LogFile, onLine)
+		removed, freed, cerr := cleanHostTargetsWithCtx(runCtx, cfg.CacheDir, cfg.OutputDir, cfg.LocalRepoPath, hostTargets, res.LogFile, onLine)
 		res.RemovedFiles = removed
 		res.FreedBytes = freed
 		if cerr != nil {

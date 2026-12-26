@@ -14,7 +14,10 @@
   let cachedChroots = [];
   let cachedStage0Images = [];
   let lastCleanupUsage = null;
+  let lastCleanupUsageKey = "";
   let knownFlavors = [];
+  let imagerOptions = null;
+  let defaultBlReqId = 0;
   let uncheckedCleanChroots = new Set();
   let uncheckedCleanImages = new Set();
   let pickedBootPath = "";
@@ -22,7 +25,12 @@
   let imgReqId = 0;
   let usbReqId = 0;
   let flavorReqId = 0;
+  const RESOURCE_REFRESH_INTERVAL_MS = 60 * 1000;
+  let preflightReqId = 0;
+  let preflightInFlight = false;
   let usageReqId = 0;
+  let usageInFlightCount = 0;
+  let resourceRefreshTimer = null;
   let cacheEpoch = 0;
   let chrootReqId = 0;
   let defaultDiskSizeGiB = 300;
@@ -31,6 +39,17 @@
   let defaultBootMemoryGiB = 4;
   let defaultBootCPUs = 4;
   let hostLimits = { ramGiB: 0, availRamGiB: 0, hasAvailRam: false, cpus: 0 };
+  let systemThemeOverride = "";
+  let themeEventReceived = false;
+  const lightMedia = window.matchMedia("(prefers-color-scheme: light)");
+
+  function applyTheme(scheme) {
+    systemThemeOverride = (scheme === "dark" || scheme === "light") ? scheme : "";
+    const resolved = systemThemeOverride || (lightMedia.matches ? "light" : "dark");
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+  }
+  applyTheme("");
 
   function setHostLimits(pf) {
     hostLimits = {
@@ -360,6 +379,7 @@
     cachedChroots = [];
     cachedStage0Images = [];
     lastCleanupUsage = null;
+    lastCleanupUsageKey = "";
     renderChrootSelect();
   }
 
@@ -424,6 +444,49 @@
     } catch (_) {
       // Keep existing flavor chips on discovery error.
     }
+  }
+
+  function allowedBootFilesystems(bootloader) {
+    if (!imagerOptions) return [];
+    const byBL = imagerOptions.bootFilesystemsByBootloader;
+    const effective = bootloader || imagerOptions.defaultBootloader || "";
+    if (effective && byBL && Array.isArray(byBL[effective])) {
+      return byBL[effective];
+    }
+    return Array.isArray(imagerOptions.bootFilesystems) ? imagerOptions.bootFilesystems : [];
+  }
+
+  function syncBootFilesystemOptions(preferred) {
+    const sel = $("bootFilesystemType");
+    if (!sel || !imagerOptions) return;
+    const desired = preferred !== undefined ? preferred : sel.value;
+    const bl = $("bootloader").value;
+    const effectiveBL = bl || imagerOptions.defaultBootloader || "default";
+    const allowed = allowedBootFilesystems(bl);
+    populateSelectOptions("bootFilesystemType", allowed, "Default (from matrixos.conf)");
+    if (desired === "" || allowed.includes(desired)) {
+      sel.value = desired;
+    } else {
+      const next = allowed[0] || "";
+      sel.value = next;
+      appendLineTo($("terminal"), `[warn] Boot FS '${desired}' is not supported by bootloader '${effectiveBL}'; switched to '${next || "default"}'.`);
+    }
+  }
+
+  async function refreshDefaultBootloader(localRepoPath, preferredBootFs) {
+    if (!imagerOptions || !goApp() || !goApp().GetDefaultBootloader) {
+      syncBootFilesystemOptions(preferredBootFs);
+      return;
+    }
+    const id = ++defaultBlReqId;
+    try {
+      const defBL = await goApp().GetDefaultBootloader(localRepoPath || "");
+      if (id !== defaultBlReqId) return;
+      if (defBL) imagerOptions.defaultBootloader = defBL;
+    } catch (_) {
+      if (id !== defaultBlReqId) return;
+    }
+    syncBootFilesystemOptions(preferredBootFs);
   }
 
   function populateSelectOptions(id, values, defaultLabel) {
@@ -515,8 +578,13 @@
     $("localRepoPath").value = cfg.localRepoPath || "";
     $("privateKeysDir").value = cfg.privateKeysDir || "";
     $("enableGpg").checked = !!cfg.enableGpg;
-    $("bootloader").value = cfg.bootloader || "";
-    $("bootFilesystemType").value = cfg.bootFilesystemType || "";
+    if (cfg.bootloader && imagerOptions && Array.isArray(imagerOptions.bootloaders) && !imagerOptions.bootloaders.includes(cfg.bootloader)) {
+      appendLineTo($("terminal"), `[warn] Unknown bootloader '${cfg.bootloader}' in config; resetting to default.`);
+      $("bootloader").value = "";
+    } else {
+      $("bootloader").value = cfg.bootloader || "";
+    }
+    refreshDefaultBootloader(cfg.localRepoPath || "", cfg.bootFilesystemType || "");
     $("imageSize").value = cfg.imageSize || "";
     $("createQcow2").checked = !!cfg.createQcow2;
     $("imageTests").checked = !!cfg.imageTests;
@@ -536,7 +604,7 @@
     syncStageFlags();
   }
 
-  function renderPreflight(pf) {
+  function renderPreflight(pf, shrinkMax = true) {
     const badges = $("preflight-badges");
     badges.textContent = "";
     const add = (text, cls) => {
@@ -553,7 +621,7 @@
       ? `${pf.hostAvailRAMGiB}/${pf.hostRAMGiB} GiB RAM`
       : `${pf.hostRAMGiB} GiB RAM`;
     add(`${pf.hostCPUs} CPUs · ${ramBadge}`, "ok");
-    syncVMKnobs();
+    syncVMKnobs(shrinkMax);
 
     const warnBox = $("warnings-box");
     warnBox.textContent = "";
@@ -565,6 +633,21 @@
       });
     } else {
       warnBox.hidden = true;
+    }
+  }
+
+  async function refreshPreflight(shrinkMax = true) {
+    if (!goApp() || !goApp().Preflight || preflightInFlight) return;
+    preflightInFlight = true;
+    const reqId = ++preflightReqId;
+    try {
+      const pf = await goApp().Preflight();
+      if (reqId !== preflightReqId || !pf) return;
+      renderPreflight(pf, shrinkMax);
+    } catch (_) {
+      // Ignore transient background preflight refresh errors.
+    } finally {
+      if (reqId === preflightReqId) preflightInFlight = false;
     }
   }
 
@@ -769,9 +852,10 @@
       }
       body.appendChild(ul);
     }
+    refreshCleanupUsage();
+    startResourceRefresh();
     if (res.success) {
       refreshOutputImages();
-      refreshCleanupUsage();
       refreshWorkspaceCaches();
     }
   }
@@ -994,7 +1078,7 @@
   const LOW_WORKSPACE_FREE_BYTES = 20 * GIB_BYTES;
 
   function isWorkspaceFsSmaller(u) {
-    return !!(u && u.workspaceFreeExact && (u.workspaceVirtual || 0) > (u.workspaceTotal || 0) + GIB_BYTES);
+    return !!(u && (u.workspaceTotal || 0) > 0 && (u.workspaceVirtual || 0) > (u.workspaceTotal || 0) + GIB_BYTES);
   }
 
   function parseStrictInt(el) {
@@ -1047,8 +1131,31 @@
     btn.title = `Increase Disk (GiB) above ${Math.round(virt / GIB_BYTES)} GiB to grow workspace.img and its btrfs filesystem`;
   }
 
-  function applyCleanupUsage(u) {
+  function renderCacheTargetLabel(spanId, prefix, fallbackCode, path, count, bytes, errMsg) {
+    const label = $(spanId);
+    if (!label) return;
+    label.textContent = "";
+    label.title = errMsg ? (path ? `${path} (${errMsg})` : errMsg) : (path || "");
+    label.appendChild(document.createTextNode(`${prefix} (`));
+    const code = document.createElement("code");
+    if (count > 0) {
+      code.textContent = `${formatBytes(bytes || 0)} · ${count} file(s)${errMsg ? " · partial" : ""}`;
+    } else if (errMsg) {
+      code.textContent = "unavailable";
+    } else {
+      code.textContent = path ? "empty" : fallbackCode;
+    }
+    label.appendChild(code);
+    label.appendChild(document.createTextNode(")"));
+  }
+
+  function cleanupUsageKey(cacheDir, outDir, localRepoPath) {
+    return JSON.stringify([cacheDir || "", outDir || "", localRepoPath || ""]);
+  }
+
+  function applyCleanupUsage(u, key = lastCleanupUsageKey) {
     lastCleanupUsage = u || null;
+    lastCleanupUsageKey = u ? key : "";
     const ws = formatWorkspaceFree(u);
     const usageWsEl = $("usage-workspace");
     usageWsEl.textContent = ws.freeText;
@@ -1076,6 +1183,9 @@
       bcLabel.appendChild(code);
       bcLabel.appendChild(document.createTextNode(")"));
     }
+    renderCacheTargetLabel("clean-binpkgs-label", "Binary packages", "binpkgs", u && u.binpkgsPath, (u && u.binpkgsCount) || 0, (u && u.binpkgsBytes) || 0, u && u.binpkgsError);
+    renderCacheTargetLabel("clean-distfiles-label", "Distfiles / distdir", "distfiles", u && u.distfilesPath, (u && u.distfilesCount) || 0, (u && u.distfilesBytes) || 0, u && u.distfilesError);
+    renderCacheTargetLabel("clean-downloads-label", "Stage3 downloads", "downloads", u && u.downloadsPath, (u && u.downloadsCount) || 0, (u && u.downloadsBytes) || 0, u && u.downloadsError);
     updateGrowWorkspaceButton();
     return ws;
   }
@@ -1092,7 +1202,7 @@
     const exact = !!u.workspaceFreeExact;
     const prefix = exact ? "" : "~";
     const freeText = `${prefix}${formatBytes(free)} free`;
-    const fsLabel = exact ? `${formatBytes(total)} fs` : `${formatBytes(virt)} virtual (est.)`;
+    const fsLabel = exact ? `${formatBytes(total)} fs` : (total < virt ? `${formatBytes(total)} fs (est.)` : `${formatBytes(virt)} virtual (est.)`);
     const virtExtra = isWorkspaceFsSmaller(u) ? ` / ${formatBytes(virt)} virtual` : "";
     return {
       exists: true,
@@ -1103,19 +1213,47 @@
     };
   }
 
-  async function refreshCleanupUsage() {
+  async function refreshCleanupUsage(silent = false) {
     if (!goApp() || !goApp().GetCleanupUsage) return;
-    const reqId = ++usageReqId;
+    if (silent && usageInFlightCount > 0) return;
     const cacheDir = $("cacheDir").value.trim();
     const outDir = $("outputDir").value.trim();
+    const localRepoPath = $("localRepoPath").value.trim();
+    const key = cleanupUsageKey(cacheDir, outDir, localRepoPath);
+    const reqId = ++usageReqId;
+    usageInFlightCount++;
     try {
-      const u = await goApp().GetCleanupUsage(cacheDir, outDir);
+      const u = await goApp().GetCleanupUsage(cacheDir, outDir, localRepoPath);
       if (reqId !== usageReqId || !u) return;
-      applyCleanupUsage(u);
+      applyCleanupUsage(u, key);
     } catch (err) {
       if (reqId !== usageReqId) return;
-      appendLineTo($("clean-terminal"), `[error] Failed to inspect storage usage: ${err}`);
+      if (!silent) {
+        appendLineTo($("clean-terminal"), `[error] Failed to inspect storage usage: ${err}`);
+      }
+    } finally {
+      usageInFlightCount = Math.max(0, usageInFlightCount - 1);
     }
+  }
+
+  function refreshLiveResources() {
+    if (document.hidden) return;
+    refreshPreflight(false);
+    if (document.activeElement !== $("cacheDir") && document.activeElement !== $("outputDir") && document.activeElement !== $("localRepoPath")) {
+      refreshCleanupUsage(true);
+    }
+  }
+
+  function stopResourceRefresh() {
+    if (resourceRefreshTimer !== null) {
+      clearInterval(resourceRefreshTimer);
+      resourceRefreshTimer = null;
+    }
+  }
+
+  function startResourceRefresh() {
+    stopResourceRefresh();
+    resourceRefreshTimer = setInterval(refreshLiveResources, RESOURCE_REFRESH_INTERVAL_MS);
   }
 
   function showCleanSummary(res) {
@@ -1217,9 +1355,17 @@
       rt().EventsOn("clean:line", (l) => appendLineTo($("clean-terminal"), l));
       rt().EventsOn("clean:status", setCleanRunning);
       rt().EventsOn("clean:complete", showCleanSummary);
+      rt().EventsOn("theme:changed", (scheme) => {
+        themeEventReceived = true;
+        applyTheme(scheme);
+      });
     }
+    lightMedia.addEventListener("change", () => {
+      if (!systemThemeOverride) applyTheme("");
+    });
 
     $("subcommand").addEventListener("change", syncStageFlags);
+    $("bootloader").addEventListener("change", () => syncBootFilesystemOptions());
     $("encryption").addEventListener("change", () => {
       $("encKeyField").hidden = !$("encryption").checked;
     });
@@ -1233,6 +1379,7 @@
       resetWorkspaceCacheState();
       refreshCleanupUsage();
       refreshWorkspaceCaches();
+      startResourceRefresh();
     });
     const bindVMKnob = (rangeId, numId) => {
       const rangeEl = $(rangeId);
@@ -1272,9 +1419,9 @@
       let growFailed = false;
       try {
         const u = await goApp().GrowWorkspace(cfg);
-        if (epoch === cacheEpoch && $("cacheDir").value.trim() === cfg.cacheDir && $("outputDir").value.trim() === cfg.outputDir) {
+        if (epoch === cacheEpoch && $("cacheDir").value.trim() === cfg.cacheDir && $("outputDir").value.trim() === cfg.outputDir && $("localRepoPath").value.trim() === cfg.localRepoPath) {
           ++usageReqId;
-          const ws = applyCleanupUsage(u);
+          const ws = applyCleanupUsage(u, cleanupUsageKey(cfg.cacheDir, cfg.outputDir, cfg.localRepoPath));
           appendLineTo(logEl, `[ui] Workspace resized: ${ws.freeText} (${ws.subText}).`);
         } else {
           appendLineTo(logEl, "[ui] Workspace resize finished.");
@@ -1283,7 +1430,7 @@
       } catch (err) {
         growFailed = true;
         appendLineTo(logEl, `[error] Grow workspace failed: ${err}`);
-        if (epoch === cacheEpoch && $("cacheDir").value.trim() === cfg.cacheDir && $("outputDir").value.trim() === cfg.outputDir) {
+        if (epoch === cacheEpoch && $("cacheDir").value.trim() === cfg.cacheDir && $("outputDir").value.trim() === cfg.outputDir && $("localRepoPath").value.trim() === cfg.localRepoPath) {
           refreshCleanupUsage();
         }
       } finally {
@@ -1300,7 +1447,14 @@
       }
     });
     $("chrootSelect").addEventListener("change", syncStage0Controls);
-    $("localRepoPath").addEventListener("change", () => refreshFlavors($("localRepoPath").value.trim()));
+    $("localRepoPath").addEventListener("change", () => {
+      const repo = $("localRepoPath").value.trim();
+      lastCleanupUsage = null;
+      lastCleanupUsageKey = "";
+      refreshFlavors(repo);
+      refreshDefaultBootloader(repo);
+      refreshCleanupUsage();
+    });
     $("flashConfirm").addEventListener("change", updateFlashButton);
     $("flashImageSelect").addEventListener("change", updateFlashButton);
     $("flashDeviceSelect").addEventListener("change", () => { updateMountedWarning(); updateFlashButton(); });
@@ -1318,7 +1472,13 @@
               refreshCleanupUsage();
               refreshWorkspaceCaches();
             }
-            if (target === "localRepoPath") refreshFlavors(picked);
+            if (target === "localRepoPath") {
+              lastCleanupUsage = null;
+              lastCleanupUsageKey = "";
+              refreshFlavors(picked);
+              refreshDefaultBootloader(picked);
+              refreshCleanupUsage();
+            }
           }
         } catch (err) {
           appendLineTo($("terminal"), `[error] ${err}`);
@@ -1418,6 +1578,7 @@
     $("btn-clean-refresh").addEventListener("click", () => {
       refreshCleanupUsage();
       refreshWorkspaceCaches();
+      startResourceRefresh();
     });
     $("btn-clean-select-ws").addEventListener("click", () => {
       for (const el of document.querySelectorAll('.clean-target[data-scope="workspace"]')) el.checked = true;
@@ -1444,6 +1605,28 @@
         appendLineTo($("clean-terminal"), "[error] Select at least one staged image or uncheck Stage 0 image staging.");
         return;
       }
+      const cfg = readForm();
+      const cleansHostCaches = document.querySelector('.clean-target[data-scope="host-cache"]:checked') !== null;
+      let usageForConfirm = lastCleanupUsage;
+      if (cleansHostCaches && goApp() && goApp().GetCleanupUsage) {
+        const curKey = cleanupUsageKey(cfg.cacheDir, cfg.outputDir, cfg.localRepoPath);
+        if (lastCleanupUsageKey !== curKey) {
+          try {
+            const fresh = await goApp().GetCleanupUsage(cfg.cacheDir, cfg.outputDir, cfg.localRepoPath);
+            if (fresh) {
+              applyCleanupUsage(fresh, curKey);
+              usageForConfirm = fresh;
+            }
+          } catch (_) {
+            usageForConfirm = null;
+          }
+        }
+      }
+      const hostCachePaths = {
+        "host-binpkgs": usageForConfirm && usageForConfirm.binpkgsPath,
+        "host-distfiles": usageForConfirm && usageForConfirm.distfilesPath,
+        "host-downloads": usageForConfirm && usageForConfirm.downloadsPath,
+      };
       const desc = targets.map((t) => {
         if (t === "chroots") {
           return chrootSel.items.length > 0
@@ -1455,15 +1638,19 @@
             ? `images (${imageSel.items.join(", ")})`
             : "images (all under out/images)";
         }
+        if (hostCachePaths[t]) return `${t} (${hostCachePaths[t]})`;
         return t;
       });
-      if (!confirm(`Clean selected target(s): ${desc.join(", ")}?\n\nHost binpkgs, distfiles, and downloads will be preserved.`)) return;
+      const cacheNote = cleansHostCaches
+        ? "Selected host Portage caches will be deleted and must be re-downloaded or recompiled on future builds."
+        : "Host binpkgs, distfiles, and downloads will be preserved.";
+      if (!confirm(`Clean selected target(s): ${desc.join(", ")}?\n\n${cacheNote}`)) return;
       if (buildRunning || cleanRunning) return;
       $("clean-summary").hidden = true;
       setCleanRunning(true);
       try {
         await goApp().StartClean({
-          config: readForm(),
+          config: cfg,
           targets,
           cleanChroots: chrootSel.items,
           cleanImages: imageSel.items,
@@ -1567,6 +1754,10 @@
     $("btn-flash-stop").addEventListener("click", () => goApp().StopFlash());
     $("btn-flash-copy").addEventListener("click", () => copyText($("flash-terminal").innerText, $("flash-terminal"), "USB flash log"));
     $("btn-flash-clear").addEventListener("click", () => { $("flash-terminal").textContent = ""; });
+    document.addEventListener("visibilitychange", () => {
+      if (resourceRefreshTimer !== null && !document.hidden) refreshLiveResources();
+    });
+    window.addEventListener("beforeunload", stopResourceRefresh);
   }
 
   async function init() {
@@ -1575,6 +1766,11 @@
       return;
     }
     bindEvents();
+    if (goApp().GetSystemTheme) {
+      goApp().GetSystemTheme().then((sysTheme) => {
+        if (!themeEventReceived) applyTheme(sysTheme);
+      }).catch(() => {});
+    }
     try {
       const [cfg, pf, status, imgOpts] = await Promise.all([
         goApp().DefaultConfig(),
@@ -1583,8 +1779,8 @@
         goApp().GetImagerOptions ? goApp().GetImagerOptions() : Promise.resolve(null),
       ]);
       if (imgOpts) {
+        imagerOptions = imgOpts;
         populateSelectOptions("bootloader", imgOpts.bootloaders, "Default (from matrixos.conf)");
-        populateSelectOptions("bootFilesystemType", imgOpts.bootFilesystems, "Default (from matrixos.conf)");
       }
       if (cfg && cfg.diskSizeGiB) defaultDiskSizeGiB = cfg.diskSizeGiB;
       if (cfg && cfg.vmMemoryGiB) defaultVMMemoryGiB = cfg.vmMemoryGiB;
@@ -1600,6 +1796,7 @@
       refreshUSBDevices();
       refreshCleanupUsage();
       refreshWorkspaceCaches();
+      startResourceRefresh();
     } catch (err) {
       appendLineTo($("terminal"), `[error] Initialization failed: ${err}`);
     }

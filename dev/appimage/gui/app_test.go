@@ -150,10 +150,16 @@ func TestAppStartCleanGuardsAndHostOnly(t *testing.T) {
 	a.testVM.finish(cancelVM)
 
 	// Host-only cleanup runs cleanly without requiring Stage 0 assets.
-	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"host-images"}}); err != nil {
-		t.Fatalf("StartClean(host-images) failed: %v", err)
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"host-images", "host-binpkgs", "host-distfiles", "host-downloads"}}); err != nil {
+		t.Fatalf("StartClean(host-images + host caches) failed: %v", err)
 	}
 	a.wg.Wait()
+
+	badRepoCfg := cfg
+	badRepoCfg.LocalRepoPath = "/tmp/repo\nEVIL=1"
+	if err := a.StartClean(CleanRequest{Config: badRepoCfg, Targets: []string{"host-binpkgs"}}); err == nil {
+		t.Fatal("expected error for control char in LocalRepoPath")
+	}
 
 	// Reverse mutual exclusion: StartFlash and StartTestVM reject while cleaningHostImages is set.
 	a.mu.Lock()
@@ -178,6 +184,23 @@ func TestAppGetImagerOptions(t *testing.T) {
 	}
 	if !reflect.DeepEqual(opts.BootFilesystems, imager.SupportedBootFilesystems()) {
 		t.Fatalf("BootFilesystems = %v, want %v", opts.BootFilesystems, imager.SupportedBootFilesystems())
+	}
+	wantByBL := map[string][]string{
+		"systemd-boot": {"vfat"},
+		"grub":         {"vfat", "btrfs"},
+	}
+	if !reflect.DeepEqual(opts.BootFilesystemsByBootloader, wantByBL) {
+		t.Fatalf("BootFilesystemsByBootloader = %v, want %v", opts.BootFilesystemsByBootloader, wantByBL)
+	}
+	if want := resolveEffectiveBootloader(""); opts.DefaultBootloader != want {
+		t.Fatalf("DefaultBootloader = %q, want %q", opts.DefaultBootloader, want)
+	}
+	if got := NewApp().GetDefaultBootloader(""); got != opts.DefaultBootloader {
+		t.Fatalf("GetDefaultBootloader(\"\") = %q, want %q", got, opts.DefaultBootloader)
+	}
+	opts.BootFilesystemsByBootloader["systemd-boot"][0] = "mutated"
+	if got := NewApp().GetImagerOptions().BootFilesystemsByBootloader["systemd-boot"][0]; got != "vfat" {
+		t.Fatalf("BootFilesystemsByBootloader must return fresh slices, got %q", got)
 	}
 }
 
