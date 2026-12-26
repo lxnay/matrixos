@@ -583,3 +583,259 @@ EOF
     [ "${status}" -eq 0 ]
     [ "${output}" = "${MATRIXOS_DIR}/out/images" ]
 }
+
+@test "_parse_run_env validates CLEAN_CHROOTS and ACTION=shell" {
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=clean
+CLEAN_TARGETS=chroots,logs
+CLEAN_CHROOTS=bedrock-20261221,server-20261221
+EOF
+    _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${ACTION}" = "clean" ]
+    [ "${CLEAN_TARGETS}" = "chroots,logs" ]
+    [ "${CLEAN_CHROOTS}" = "bedrock-20261221,server-20261221" ]
+
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=clean
+CLEAN_TARGETS=logs
+CLEAN_CHROOTS=bedrock-20261221
+EOF
+    run _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"CLEAN_CHROOTS is only valid"* ]]
+
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=build
+CLEAN_CHROOTS=bedrock-20261221
+EOF
+    CLEAN_TARGETS=""
+    CLEAN_CHROOTS=""
+    run _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"CLEAN_CHROOTS is only valid"* ]]
+
+    local bad=""
+    for bad in "bedrock-20261221," "../evil" "a/b" "bedrock..20261221" "bad;id" "bedrock-20261221.ostree_rootfs"; do
+        cat > "${TMPDIR_TEST}/run.env" <<EOF
+ACTION=clean
+CLEAN_TARGETS=chroots
+CLEAN_CHROOTS=${bad}
+EOF
+        CLEAN_TARGETS=""
+        CLEAN_CHROOTS=""
+        run _parse_run_env "${TMPDIR_TEST}/run.env"
+        [ "${status}" -ne 0 ]
+    done
+
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=shell
+ENTER_TERM=xterm-256color
+ENTER_ROWS=30
+ENTER_COLS=100
+EOF
+    CLEAN_TARGETS=""
+    CLEAN_CHROOTS=""
+    ENTER_TARGET=""
+    _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${ACTION}" = "shell" ]
+    [ "${ENTER_ROWS}" = "30" ]
+    [ "${ENTER_COLS}" = "100" ]
+
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=shell
+ENTER_TARGET=00-bedrock
+EOF
+    run _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"ENTER_TARGET is only valid"* ]]
+
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=shell
+ENTER_TERM=xterm;id
+EOF
+    run _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"invalid ENTER_* terminal parameters"* ]]
+}
+
+@test "_run_clean with CLEAN_CHROOTS removes only selected chroots and refuses symlinks" {
+    WORKSPACE="${TMPDIR_TEST}/ws"
+    MATRIXOS_DIR="${WORKSPACE}/matrixos"
+    local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
+    mkdir -p "${chroots_dir}/bedrock-20261221" "${chroots_dir}/server-20261221" "${chroots_dir}/bedrock-20261221.ostree_rootfs" "${MATRIXOS_DIR}/out/seeder/binpkgs"
+    touch "${chroots_dir}/bedrock-20261221/marker" "${chroots_dir}/server-20261221/keep" "${chroots_dir}/bedrock-20261221.ostree_rootfs/stage" "${MATRIXOS_DIR}/out/seeder/binpkgs/pkg.tbz2"
+
+    CLEAN_TARGETS="chroots"
+    CLEAN_CHROOTS="bedrock-20261221,missing-20261221"
+    run _run_clean
+    [ "${status}" -eq 0 ]
+    [ ! -e "${chroots_dir}/bedrock-20261221" ]
+    [ -f "${chroots_dir}/server-20261221/keep" ]
+    [ -f "${chroots_dir}/bedrock-20261221.ostree_rootfs/stage" ]
+    [ -f "${MATRIXOS_DIR}/out/seeder/binpkgs/pkg.tbz2" ]
+    [[ "${output}" == *"not found"* ]]
+
+    local outside="${TMPDIR_TEST}/outside"
+    mkdir -p "${outside}"
+    touch "${outside}/secret"
+    ln -s "${outside}" "${chroots_dir}/evil-symlink"
+    CLEAN_CHROOTS="server-20261221,evil-symlink"
+    run _run_clean
+    [ "${status}" -ne 0 ]
+    [ -f "${chroots_dir}/server-20261221/keep" ]
+    [ -f "${outside}/secret" ]
+}
+
+@test "_parse_run_env validates CLEAN_IMAGES, _emit_stage0_images_list filters, and _run_clean removes only selected files" {
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=clean
+CLEAN_TARGETS=images,logs
+CLEAN_IMAGES=keep-20261221.img.xz,drop-20261221.img.xz
+EOF
+    CLEAN_TARGETS=""
+    CLEAN_CHROOTS=""
+    CLEAN_IMAGES=""
+    _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${CLEAN_IMAGES}" = "keep-20261221.img.xz,drop-20261221.img.xz" ]
+
+    for bad_env in \
+        $'ACTION=clean\nCLEAN_TARGETS=logs\nCLEAN_IMAGES=a.img.xz' \
+        $'ACTION=build\nCLEAN_IMAGES=a.img.xz' \
+        $'ACTION=clean\nCLEAN_TARGETS=images\nCLEAN_IMAGES=a.img.xz,' \
+        $'ACTION=clean\nCLEAN_TARGETS=images\nCLEAN_IMAGES=../evil.img' \
+        $'ACTION=clean\nCLEAN_TARGETS=images\nCLEAN_IMAGES=bad;id'; do
+        printf '%s\n' "${bad_env}" > "${TMPDIR_TEST}/run.env"
+        CLEAN_TARGETS=""
+        CLEAN_CHROOTS=""
+        CLEAN_IMAGES=""
+        run _parse_run_env "${TMPDIR_TEST}/run.env"
+        [ "${status}" -ne 0 ]
+    done
+
+    WORKSPACE="${TMPDIR_TEST}/ws"
+    MATRIXOS_DIR="${WORKSPACE}/matrixos"
+    local img_dir="${MATRIXOS_DIR}/out/images"
+    local outside="${TMPDIR_TEST}/outside-img"
+    mkdir -p "${img_dir}/subdir" "${outside}"
+    printf 'hello' > "${img_dir}/keep-20261221.img.xz"
+    printf 'bye!!' > "${img_dir}/drop-20261221.img.xz"
+    printf 'sneak' > "${img_dir}/"$'junk\nkeep-20261221.img.xz'
+    printf 'ext' > "${outside}/ext.img"
+    ln -s "${outside}/ext.img" "${img_dir}/evil-link.img"
+
+    run _emit_stage0_images_list
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "__MATRIXOS_STAGE0_IMAGES=drop-20261221.img.xz:5,keep-20261221.img.xz:5" ]
+
+    # Preflight rejects symlink without removing earlier valid entry.
+    CLEAN_TARGETS="images"
+    CLEAN_CHROOTS=""
+    CLEAN_IMAGES="keep-20261221.img.xz,evil-link.img"
+    run _run_clean
+    [ "${status}" -ne 0 ]
+    [ -f "${img_dir}/keep-20261221.img.xz" ]
+    [ -f "${outside}/ext.img" ]
+
+    # Preflight rejects directory without removing earlier valid entry.
+    CLEAN_IMAGES="keep-20261221.img.xz,subdir"
+    run _run_clean
+    [ "${status}" -ne 0 ]
+    [ -f "${img_dir}/keep-20261221.img.xz" ]
+    [ -d "${img_dir}/subdir" ]
+
+    # Valid selection deletes only chosen file and skips missing entry.
+    CLEAN_IMAGES="drop-20261221.img.xz,missing.img"
+    run _run_clean
+    [ "${status}" -eq 0 ]
+    [ ! -e "${img_dir}/drop-20261221.img.xz" ]
+    [ -f "${img_dir}/keep-20261221.img.xz" ]
+    [ -d "${img_dir}/subdir" ]
+    [[ "${output}" == *"not found"* ]]
+}
+
+@test "_assert_safe_workspace_dir rejects active submounts without prefix collisions" {
+    WORKSPACE="${TMPDIR_TEST}/ws"
+    MATRIXOS_DIR="${WORKSPACE}/matrixos"
+    local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
+    mkdir -p "${chroots_dir}/bedrock-1" "${chroots_dir}/bedrock-10" "${TMPDIR_TEST}/bin"
+
+    cat > "${TMPDIR_TEST}/bin/findmnt" <<EOF
+#!/bin/bash
+list_mode=false
+for arg in "\$@"; do
+    case "\${arg}" in
+        -l|--list) list_mode=true ;;
+    esac
+done
+if [[ "\${list_mode}" == "true" ]]; then
+    printf '%s\n' "${chroots_dir}/bedrock-10/proc"
+else
+    printf '└─%s\n' "${chroots_dir}/bedrock-10/proc"
+fi
+EOF
+    chmod 0755 "${TMPDIR_TEST}/bin/findmnt"
+    local orig_path="${PATH}"
+    PATH="${TMPDIR_TEST}/bin:${orig_path}"
+
+    # bedrock-1 must NOT collide with bedrock-10/proc.
+    run _assert_safe_workspace_dir "${chroots_dir}/bedrock-1"
+    [ "${status}" -eq 0 ]
+
+    # bedrock-10 MUST be rejected because bedrock-10/proc is mounted.
+    run _assert_safe_workspace_dir "${chroots_dir}/bedrock-10"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"active submounts"* ]]
+
+    PATH="${orig_path}"
+}
+
+@test "_live_shell_loop handles SHELL command and rejects malformed requests" {
+    python3 - "${SCRIPT_DIR}/stage0-init.sh" "${TMPDIR_TEST}" <<'EOF'
+import os, pty, select, signal, subprocess, sys, time
+
+init_script, tmpdir = sys.argv[1], sys.argv[2]
+ws = os.path.join(tmpdir, "ws")
+matrixos_dir = os.path.join(ws, "matrixos")
+os.makedirs(matrixos_dir, exist_ok=True)
+
+m, s = pty.openpty()
+sname = os.ttyname(s)
+p = subprocess.Popen(
+    ["bash", "-c", 'source "$1"; WORKSPACE="$2"; MATRIXOS_DIR="$3"; _live_shell_loop "$4"', "_", init_script, ws, matrixos_dir, sname],
+    stdin=subprocess.DEVNULL,
+)
+try:
+    def read_until(needle, timeout=4.0):
+        buf = b""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([m], [], [], 0.1)
+            if r:
+                buf += os.read(m, 4096)
+                if needle in buf:
+                    return buf
+        raise AssertionError(f"timed out waiting for {needle!r}, got {buf!r}")
+
+    bad_nonce = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    os.write(m, f"SHELL 00-bedrock xterm-256color 24 80 {bad_nonce}\n".encode())
+    bad_out = read_until(f"__MATRIXOS_SHELL_EOF_{bad_nonce}__".encode())
+    assert b"ERROR: invalid shell request" in bad_out, bad_out
+
+    ok_nonce = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    os.write(m, f"SHELL - xterm-256color 24 80 {ok_nonce}\n".encode())
+    banner = read_until(b"Attached to live Stage 0 VM")
+    assert matrixos_dir.encode() in banner, banner
+    os.write(m, b"echo LIVE_STAGE0_OK; exit 0\n")
+    done = read_until(f"__MATRIXOS_SHELL_EOF_{ok_nonce}__".encode())
+    assert b"LIVE_STAGE0_OK" in done, done
+finally:
+    p.send_signal(signal.SIGTERM)
+    try:
+        p.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=2.0)
+    os.close(m)
+    os.close(s)
+EOF
+}

@@ -25,11 +25,14 @@ VERBOSE="false"
 GIT_REPO=""
 GIT_BRANCH=""
 CLEAN_TARGETS=""
+CLEAN_CHROOTS=""
+CLEAN_IMAGES=""
 ENTER_TARGET=""
 ENTER_TERM="xterm-256color"
 ENTER_ROWS="24"
 ENTER_COLS="80"
 LIVE_SHELL_PID=""
+LIVE_SHELL_CHILD_PID=""
 
 _log() {
     echo "[stage0] ${*}"
@@ -62,7 +65,7 @@ _cleanup_and_exit() {
         wait "${LIVE_SHELL_PID}" 2>/dev/null || true
         LIVE_SHELL_PID=""
     fi
-    if [[ "${ACTION}" != "enter" ]]; then
+    if [[ "${ACTION}" != "enter" ]] && [[ "${ACTION}" != "shell" ]]; then
         echo "__MATRIXOS_STAGE0_EXIT=${rc}__"
     fi
     cd / || true
@@ -240,6 +243,8 @@ _parse_run_env() {
             GIT_REPO) GIT_REPO="${val}" ;;
             GIT_BRANCH) GIT_BRANCH="${val}" ;;
             CLEAN_TARGETS) CLEAN_TARGETS="${val}" ;;
+            CLEAN_CHROOTS) CLEAN_CHROOTS="${val}" ;;
+            CLEAN_IMAGES) CLEAN_IMAGES="${val}" ;;
             ENTER_TARGET) ENTER_TARGET="${val}" ;;
             ENTER_TERM) ENTER_TERM="${val}" ;;
             ENTER_ROWS) ENTER_ROWS="${val}" ;;
@@ -249,11 +254,16 @@ _parse_run_env() {
     done < "${env_file}"
 
     case "${ACTION}" in
-        build|check|clean|clean-chroots|list-chroots|enter) ;;
+        build|check|clean|clean-chroots|list-chroots|enter|shell) ;;
         *) _die "invalid ACTION: '${ACTION}'" ;;
     esac
     if [[ "${ACTION}" == "enter" ]]; then
         _validate_enter_params "${ENTER_TARGET}" "${ENTER_TERM}" "${ENTER_ROWS}" "${ENTER_COLS}" || _die "invalid ENTER_* parameters"
+    elif [[ "${ACTION}" == "shell" ]]; then
+        if [[ -n "${ENTER_TARGET}" ]]; then
+            _die "ENTER_TARGET is only valid for ACTION=enter"
+        fi
+        _validate_term_params "${ENTER_TERM}" "${ENTER_ROWS}" "${ENTER_COLS}" || _die "invalid ENTER_* terminal parameters"
     elif [[ -n "${ENTER_TARGET}" ]]; then
         _die "ENTER_TARGET is only valid for ACTION=enter"
     fi
@@ -263,6 +273,8 @@ _parse_run_env() {
         fi
         CLEAN_TARGETS="chroots"
     fi
+    local has_chroots_target=false
+    local has_images_target=false
     if [[ "${ACTION}" == "clean" ]]; then
         if [[ -z "${CLEAN_TARGETS}" ]]; then
             _die "CLEAN_TARGETS cannot be empty for ACTION=${ACTION}"
@@ -275,12 +287,26 @@ _parse_run_env() {
         fi
         for target in "${raw_targets[@]}"; do
             case "${target}" in
-                chroots|releases|ostree|images|logs) ;;
+                chroots) has_chroots_target=true ;;
+                images) has_images_target=true ;;
+                releases|ostree|logs) ;;
                 *) _die "invalid CLEAN_TARGETS entry: '${target}'" ;;
             esac
         done
     elif [[ "${ACTION}" != "clean-chroots" ]] && [[ -n "${CLEAN_TARGETS}" ]]; then
         _die "CLEAN_TARGETS is only valid for ACTION=clean"
+    fi
+    if [[ -n "${CLEAN_CHROOTS}" ]]; then
+        if [[ "${ACTION}" != "clean" ]] || [[ "${has_chroots_target}" != "true" ]]; then
+            _die "CLEAN_CHROOTS is only valid for ACTION=clean with chroots target"
+        fi
+        _validate_clean_csv "CLEAN_CHROOTS" "${CLEAN_CHROOTS}" _validate_seed_chroot_name
+    fi
+    if [[ -n "${CLEAN_IMAGES}" ]]; then
+        if [[ "${ACTION}" != "clean" ]] || [[ "${has_images_target}" != "true" ]]; then
+            _die "CLEAN_IMAGES is only valid for ACTION=clean with images target"
+        fi
+        _validate_clean_csv "CLEAN_IMAGES" "${CLEAN_IMAGES}" _validate_chroot_name
     fi
     case "${SUBCMD}" in
         all|seeds|releases|images) ;;
@@ -456,6 +482,7 @@ _run_check() {
         cd "${MATRIXOS_DIR}"
         ./vector/vector dev check
         _emit_chroots_list
+        _emit_stage0_images_list
     fi
     local host_caches=""
     local cache_name=""
@@ -523,20 +550,16 @@ _is_safe_workspace_path() {
     return 0
 }
 
-_assert_safe_workspace_dir() {
-    local dir="${1}"
-    if ! _is_safe_workspace_path "${dir}"; then
-        _die "refusing unsafe or symlinked cleanup path outside workspace: '${dir}'"
-    fi
+_is_protected_workspace_dir() {
     local clean_dir=""
-    clean_dir="$(_normalize_slashes "${dir}")"
+    clean_dir="$(_normalize_slashes "${1}")"
     local protected=""
     for protected in \
         "${MATRIXOS_DIR}" \
         "${MATRIXOS_DIR}/out" \
         "${MATRIXOS_DIR}/out/seeder"; do
         if [[ "${protected}" == "${clean_dir}" ]] || [[ "${protected}" == "${clean_dir}/"* ]]; then
-            _die "refusing cleanup on protected workspace path: '${dir}'"
+            return 0
         fi
     done
     for protected in \
@@ -545,11 +568,31 @@ _assert_safe_workspace_dir() {
         "${MATRIXOS_DIR}/out/seeder/downloads" \
         "${MATRIXOS_DIR}/private"; do
         if [[ "${protected}" == "${clean_dir}" ]] || [[ "${protected}" == "${clean_dir}/"* ]] || [[ "${clean_dir}" == "${protected}/"* ]]; then
-            _die "refusing cleanup on protected cache/key path: '${dir}'"
+            return 0
         fi
     done
+    return 1
+}
+
+_assert_safe_workspace_dir() {
+    local dir="${1}"
+    if ! _is_safe_workspace_path "${dir}"; then
+        _die "refusing unsafe or symlinked cleanup path outside workspace: '${dir}'"
+    fi
+    local clean_dir=""
+    clean_dir="$(_normalize_slashes "${dir}")"
+    if _is_protected_workspace_dir "${clean_dir}"; then
+        _die "refusing cleanup on protected workspace/cache/key path: '${dir}'"
+    fi
     if mountpoint -q "${clean_dir}" 2>/dev/null; then
         _die "refusing cleanup on active mountpoint: '${dir}'"
+    fi
+    if command -v findmnt >/dev/null 2>&1; then
+        local active_submounts=""
+        active_submounts="$(findmnt -l -n -o TARGET --submounts --target "${clean_dir}" 2>/dev/null | p="${clean_dir}" awk '$0 == ENVIRON["p"] || index($0, ENVIRON["p"] "/") == 1' || true)"
+        if [[ -n "${active_submounts}" ]]; then
+            _die "refusing cleanup on path with active submounts: '${dir}'"
+        fi
     fi
 }
 
@@ -566,6 +609,7 @@ _clean_dir_contents() {
     _log "Cleaned ${label}."
 }
 
+# Note: suffix mirrors vector/lib/releaser OstreeRootfsSuffix (".ostree_rootfs").
 _clean_release_staging() {
     local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
     _assert_safe_workspace_dir "${chroots_dir}"
@@ -578,6 +622,98 @@ _clean_release_staging() {
     _log "Cleaned release staging."
 }
 
+_clean_selected_entries() {
+    local base_dir="${1}"
+    local csv="${2}"
+    local var_name="${3}"
+    local label="${4}"
+    local validator="${5}"
+    local kind="${6}" # dir | file
+
+    if ! _is_safe_workspace_path "${base_dir}" || mountpoint -q "${base_dir}" 2>/dev/null; then
+        _die "refusing unsafe or mounted ${label} directory: '${base_dir}'"
+    fi
+    if [[ ! -e "${base_dir}" ]]; then
+        _log "No ${label} directory at ${base_dir}; nothing to clean."
+        return 0
+    fi
+    if [[ ! -d "${base_dir}" ]]; then
+        _die "refusing non-directory ${label} path: '${base_dir}'"
+    fi
+    local selected=()
+    local name=""
+    local target=""
+    IFS=',' read -r -a selected <<< "${csv}"
+    for name in "${selected[@]}"; do
+        if ! "${validator}" "${name}"; then
+            _die "invalid ${label} name in ${var_name}: '${name}'"
+        fi
+        target="${base_dir}/${name}"
+        _assert_safe_workspace_dir "${target}"
+        if [[ -e "${target}" ]]; then
+            if [[ "${kind}" == "dir" ]] && [[ ! -d "${target}" ]]; then
+                _die "refusing to clean non-directory ${label} path: '${target}'"
+            fi
+            if [[ "${kind}" == "file" ]] && [[ ! -f "${target}" ]]; then
+                _die "refusing to clean non-regular ${label} path: '${target}'"
+            fi
+        fi
+    done
+    for name in "${selected[@]}"; do
+        target="${base_dir}/${name}"
+        if [[ ! -e "${target}" ]]; then
+            _log "${label} '${name}' not found under ${base_dir}; skipping."
+            continue
+        fi
+        _log "Removing ${label} ${target} ..."
+        if [[ "${kind}" == "dir" ]]; then
+            rm -rf -- "${target}"
+        else
+            rm -f -- "${target}"
+        fi
+    done
+    _log "Cleaned selected ${label}(s)."
+}
+
+_clean_selected_chroots() {
+    _clean_selected_entries \
+        "${MATRIXOS_DIR}/out/seeder/chroots" \
+        "${CLEAN_CHROOTS}" \
+        "CLEAN_CHROOTS" \
+        "seed chroot" \
+        _validate_seed_chroot_name \
+        dir
+}
+
+_validate_clean_csv() {
+    local var_name="${1}"
+    local csv="${2}"
+    local validator="${3}"
+    if [[ "${csv}" == *, ]]; then
+        _die "invalid ${var_name} value: '${csv}'"
+    fi
+    local items=()
+    local item=""
+    IFS=',' read -r -a items <<< "${csv}"
+    for item in "${items[@]}"; do
+        if ! "${validator}" "${item}"; then
+            _die "invalid ${var_name} entry: '${item}'"
+        fi
+    done
+}
+
+_clean_selected_images() {
+    local img_dir=""
+    img_dir="$(_resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images")"
+    _clean_selected_entries \
+        "${img_dir}" \
+        "${CLEAN_IMAGES}" \
+        "CLEAN_IMAGES" \
+        "staged image" \
+        _validate_chroot_name \
+        file
+}
+
 _run_clean() {
     local targets=()
     local target=""
@@ -585,7 +721,11 @@ _run_clean() {
     for target in "${targets[@]}"; do
         case "${target}" in
             chroots)
-                _clean_dir_contents "${MATRIXOS_DIR}/out/seeder/chroots" "seed chroots"
+                if [[ -n "${CLEAN_CHROOTS}" ]]; then
+                    _clean_selected_chroots
+                else
+                    _clean_dir_contents "${MATRIXOS_DIR}/out/seeder/chroots" "seed chroots"
+                fi
                 ;;
             releases)
                 _clean_release_staging
@@ -599,9 +739,13 @@ _run_clean() {
                 _clean_dir_contents "${gpg_dir}" "OSTree GPG home"
                 ;;
             images)
-                local img_dir=""
-                img_dir="$(_resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images")"
-                _clean_dir_contents "${img_dir}" "Stage 0 images"
+                if [[ -n "${CLEAN_IMAGES}" ]]; then
+                    _clean_selected_images
+                else
+                    local img_dir=""
+                    img_dir="$(_resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images")"
+                    _clean_dir_contents "${img_dir}" "Stage 0 images"
+                fi
                 ;;
             logs)
                 local logs_dir=""
@@ -618,20 +762,31 @@ _run_clean() {
     fi
     if [[ -d "${MATRIXOS_DIR}" ]]; then
         _emit_chroots_list
+        _emit_stage0_images_list
     fi
 }
 
-_validate_enter_params() {
+_validate_chroot_name() {
     local target="${1}"
-    local term="${2}"
-    local rows="${3}"
-    local cols="${4}"
     local target_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
-    local term_re='^[a-zA-Z0-9._+-]+$'
-    local num_re='^[1-9][0-9]{0,2}$'
     if [[ -z "${target}" ]] || [[ "${#target}" -gt 128 ]] || [[ "${target}" == *..* ]] || ! [[ "${target}" =~ ${target_re} ]]; then
         return 1
     fi
+    return 0
+}
+
+_validate_seed_chroot_name() {
+    local name="${1}"
+    # Mirrors vector/lib/releaser OstreeRootfsSuffix (".ostree_rootfs").
+    _validate_chroot_name "${name}" && [[ "${name}" != *.ostree_rootfs ]]
+}
+
+_validate_term_params() {
+    local term="${1}"
+    local rows="${2}"
+    local cols="${3}"
+    local term_re='^[a-zA-Z0-9._+-]+$'
+    local num_re='^[1-9][0-9]{0,2}$'
     if [[ -z "${term}" ]] || [[ "${#term}" -gt 64 ]] || ! [[ "${term}" =~ ${term_re} ]]; then
         return 1
     fi
@@ -642,6 +797,14 @@ _validate_enter_params() {
         return 1
     fi
     return 0
+}
+
+_validate_enter_params() {
+    local target="${1}"
+    local term="${2}"
+    local rows="${3}"
+    local cols="${4}"
+    _validate_chroot_name "${target}" && _validate_term_params "${term}" "${rows}" "${cols}"
 }
 
 _emit_chroots_list() {
@@ -655,23 +818,64 @@ _emit_chroots_list() {
         return 0
     fi
     local line=""
+    local name=""
+    local status=""
     local csv=""
-    local entry_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*:(done|partial)$'
     while IFS= read -r line; do
         line="${line%$'\r'}"
-        if [[ -z "${line}" ]] || [[ "${line}" == *..* ]] || ! [[ "${line}" =~ ${entry_re} ]]; then
+        if [[ -z "${line}" ]] || [[ "${line}" != *:* ]]; then
+            continue
+        fi
+        name="${line%%:*}"
+        status="${line#*:}"
+        if ! _validate_chroot_name "${name}"; then
+            continue
+        fi
+        case "${status}" in
+            done|partial) ;;
+            *) continue ;;
+        esac
+        if [[ -n "${csv}" ]]; then
+            csv+=","
+        fi
+        csv+="${name}:${status}"
+    done <<< "${raw}"
+    echo "__MATRIXOS_CHROOTS=${csv}"
+}
+
+_emit_stage0_images_list() {
+    if [[ ! -d "${MATRIXOS_DIR}" ]]; then
+        echo "__MATRIXOS_STAGE0_IMAGES="
+        return 0
+    fi
+    local img_dir=""
+    img_dir="$(_resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images")"
+    if ! _is_safe_workspace_path "${img_dir}" || _is_protected_workspace_dir "${img_dir}" || [[ ! -d "${img_dir}" ]]; then
+        echo "__MATRIXOS_STAGE0_IMAGES="
+        return 0
+    fi
+    local name=""
+    local size=""
+    local csv=""
+    while IFS= read -r -d '' name; do
+        if [[ -z "${name}" ]] || ! _validate_chroot_name "${name}"; then
+            continue
+        fi
+        size="$(stat -c '%s' -- "${img_dir}/${name}" 2>/dev/null || true)"
+        if ! [[ "${size}" =~ ^[0-9]+$ ]]; then
             continue
         fi
         if [[ -n "${csv}" ]]; then
             csv+=","
         fi
-        csv+="${line}"
-    done <<< "${raw}"
-    echo "__MATRIXOS_CHROOTS=${csv}"
+        csv+="${name}:${size}"
+    done < <(find "${img_dir}" -mindepth 1 -maxdepth 1 -type f -printf '%f\0' 2>/dev/null | LC_ALL=C sort -z || true)
+    echo "__MATRIXOS_STAGE0_IMAGES=${csv}"
 }
 
 _run_list_chroots() {
     _emit_chroots_list
+    _emit_stage0_images_list
 }
 
 _run_enter() {
@@ -692,15 +896,44 @@ _run_enter() {
     fi
 }
 
+_run_shell() {
+    local start_dir="${WORKSPACE}"
+    if [[ -d "${MATRIXOS_DIR}" ]]; then
+        _apply_config_and_keys
+        start_dir="${MATRIXOS_DIR}"
+    fi
+    stty rows "${ENTER_ROWS}" cols "${ENTER_COLS}" </dev/ttyS0 2>/dev/null || true
+    printf '[stage0] Interactive Stage 0 shell (cwd: %s). Type '\''exit'\'' to power off VM.\r\n' "${start_dir}" >/dev/ttyS0 2>/dev/null || true
+    TERM="${ENTER_TERM}" COLORTERM="truecolor" \
+        setsid --wait --ctty /bin/bash -c 'cd -- "$1" && exec /bin/bash --login' \
+        _ "${start_dir}" </dev/ttyS0 >/dev/ttyS0 2>&1 || true
+}
+
+_run_live_shell_cmd() {
+    local hvc_dev="${1}"
+    local rows="${2}"
+    local cols="${3}"
+    local term="${4}"
+    local nonce="${5}"
+    shift 5
+    stty rows "${rows}" cols "${cols}" <"${hvc_dev}" 2>/dev/null || true
+    TERM="${term}" COLORTERM="truecolor" \
+        setsid --wait --ctty /bin/bash -c "${@}" <"${hvc_dev}" >"${hvc_dev}" 2>&1 &
+    LIVE_SHELL_CHILD_PID="${!}"
+    wait "${LIVE_SHELL_CHILD_PID}" 2>/dev/null || true
+    LIVE_SHELL_CHILD_PID=""
+    printf '\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
+}
+
 _live_shell_loop() {
     local hvc_dev="${1:-/dev/hvc0}"
-    local child_pid=""
+    LIVE_SHELL_CHILD_PID=""
     _cleanup_live_shell() {
         trap - TERM EXIT
-        if [[ -n "${child_pid}" ]]; then
-            kill -TERM -- "-${child_pid}" 2>/dev/null || kill -TERM "${child_pid}" 2>/dev/null || true
-            wait "${child_pid}" 2>/dev/null || true
-            child_pid=""
+        if [[ -n "${LIVE_SHELL_CHILD_PID}" ]]; then
+            kill -TERM -- "-${LIVE_SHELL_CHILD_PID}" 2>/dev/null || kill -TERM "${LIVE_SHELL_CHILD_PID}" 2>/dev/null || true
+            wait "${LIVE_SHELL_CHILD_PID}" 2>/dev/null || true
+            LIVE_SHELL_CHILD_PID=""
         fi
     }
     trap '_cleanup_live_shell; exit 143' TERM
@@ -724,24 +957,39 @@ _live_shell_loop() {
         rows="${rows%$'\r'}"
         cols="${cols%$'\r'}"
         nonce="${nonce%$'\r'}"
-        if [[ "${cmd}" != "ENTER" ]]; then
-            sleep 0.25
-            continue
-        fi
-        if ! _validate_enter_params "${target}" "${term}" "${rows}" "${cols}" || ! [[ "${nonce}" =~ ${nonce_re} ]]; then
-            if [[ "${nonce}" =~ ${nonce_re} ]]; then
-                printf 'ERROR: invalid shell request\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
-            fi
-            continue
-        fi
-        stty rows "${rows}" cols "${cols}" <"${hvc_dev}" 2>/dev/null || true
-        TERM="${term}" COLORTERM="truecolor" \
-            setsid --wait --ctty /bin/bash -c 'cd -- "$1" && exec ./vector/vector dev enter --skiplock "$2"' \
-            _ "${MATRIXOS_DIR}" "${target}" <"${hvc_dev}" >"${hvc_dev}" 2>&1 &
-        child_pid="${!}"
-        wait "${child_pid}" 2>/dev/null || true
-        child_pid=""
-        printf '\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
+        case "${cmd}" in
+            ENTER)
+                if ! _validate_enter_params "${target}" "${term}" "${rows}" "${cols}" || ! [[ "${nonce}" =~ ${nonce_re} ]]; then
+                    if [[ "${nonce}" =~ ${nonce_re} ]]; then
+                        printf 'ERROR: invalid shell request\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
+                    fi
+                    continue
+                fi
+                _run_live_shell_cmd "${hvc_dev}" "${rows}" "${cols}" "${term}" "${nonce}" \
+                    'cd -- "$1" && exec ./vector/vector dev enter --skiplock "$2"' \
+                    _ "${MATRIXOS_DIR}" "${target}"
+                ;;
+            SHELL)
+                if [[ "${target}" != "-" ]] || ! _validate_term_params "${term}" "${rows}" "${cols}" || ! [[ "${nonce}" =~ ${nonce_re} ]]; then
+                    if [[ "${nonce}" =~ ${nonce_re} ]]; then
+                        printf 'ERROR: invalid shell request\r\n__MATRIXOS_SHELL_EOF_%s__\r\n' "${nonce}" >"${hvc_dev}" 2>/dev/null || true
+                    fi
+                    continue
+                fi
+                local start_dir="${WORKSPACE}"
+                if [[ -d "${MATRIXOS_DIR}" ]]; then
+                    start_dir="${MATRIXOS_DIR}"
+                fi
+                printf '[stage0] Attached to live Stage 0 VM (cwd: %s). Type '\''exit'\'' to detach.\r\n' "${start_dir}" >"${hvc_dev}" 2>/dev/null || true
+                _run_live_shell_cmd "${hvc_dev}" "${rows}" "${cols}" "${term}" "${nonce}" \
+                    'cd -- "$1" && exec /bin/bash --login' \
+                    _ "${start_dir}"
+                ;;
+            *)
+                sleep 0.25
+                continue
+                ;;
+        esac
     done
 }
 
@@ -798,7 +1046,7 @@ _export_artifacts() {
     fi
     local count=0
     local f=""
-    for f in "${img_dir}"/*.img "${img_dir}"/*.img.xz "${img_dir}"/*.img.gz "${img_dir}"/*.img.bz2 "${img_dir}"/*.img.zst "${img_dir}"/*.img.zstd "${img_dir}"/*.qcow2 "${img_dir}"/*.sha256 "${img_dir}"/*.asc "${img_dir}"/*.packages.txt; do
+    for f in "${img_dir}"/*.img "${img_dir}"/*.img.xz "${img_dir}"/*.img.gz "${img_dir}"/*.img.bz2 "${img_dir}"/*.img.zstd "${img_dir}"/*.qcow2 "${img_dir}"/*.sha256 "${img_dir}"/*.asc "${img_dir}"/*.packages.txt; do
         if [[ ! -L "${f}" ]] && [[ -f "${f}" ]]; then
             cp -f -- "${f}" "${OUT_DIR}/$(basename -- "${f}")"
             count=$((count + 1))
@@ -823,6 +1071,7 @@ _run_build() {
         _export_artifacts
     fi
     _emit_chroots_list
+    _emit_stage0_images_list
     _log "Build finished successfully."
 }
 
@@ -853,6 +1102,9 @@ main() {
             ;;
         enter)
             _run_enter
+            ;;
+        shell)
+            _run_shell
             ;;
         build)
             _run_build
