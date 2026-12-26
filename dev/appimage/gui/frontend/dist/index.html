@@ -45,7 +45,7 @@
           <label><input type="checkbox" id="forceImages"> Force images</label>
           <label><input type="checkbox" id="skipImages"> Skip images</label>
           <label><input type="checkbox" id="verbose"> Verbose logs</label>
-          <label title="Enabled by default (safe). Uncheck to set Seeder.FsSync=false, turning fsync/fdatasync/sync/syncfs/sync_file_range inside ephemeral seeder chroots into no-ops (with a final syncfs barrier on completion and a dirty-chroot guard against resuming or releasing after power loss or SIGKILL)."><input type="checkbox" id="seederFsSync" checked> Seeder fsync</label>
+          <label title="Disabled by default (Seeder.FsSync=false) for faster builds and lower SSD wear: fsync/fdatasync/sync/syncfs/sync_file_range inside ephemeral seeder chroots become no-ops, with a final syncfs barrier on completion and a dirty-chroot guard against resuming or releasing after power loss or SIGKILL. Check to run normal per-syscall fsync."><input type="checkbox" id="seederFsSync"> Seeder fsync</label>
         </div>
       </div>
 

@@ -906,13 +906,13 @@ func TestBootVMConfigSaveLoadAndValidate(t *testing.T) {
 }
 
 func TestSeederFsSyncConfig(t *testing.T) {
-	if got := DefaultConfig().SeederFsSync; !got {
-		t.Fatalf("DefaultConfig().SeederFsSync = %t, want true", got)
+	if got := DefaultConfig().SeederFsSync; got {
+		t.Fatalf("DefaultConfig().SeederFsSync = %t, want false", got)
 	}
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "profile.conf")
-	for _, want := range []bool{false, true} {
+	for _, want := range []bool{true, false} {
 		cfg := DefaultConfig()
 		cfg.SeederFsSync = want
 		if err := SaveConfig(path, cfg); err != nil {
@@ -930,7 +930,7 @@ func TestSeederFsSyncConfig(t *testing.T) {
 	// RenderDropInConf emits a single [Seeder] section with FsSync and UseLocalGitRepoInsideChroot.
 	cfg := DefaultConfig()
 	cfg.LocalRepoPath = "/home/user/matrixos"
-	cfg.SeederFsSync = false
+	cfg.SeederFsSync = true
 	dropIn, err := RenderDropInConf(cfg)
 	if err != nil {
 		t.Fatalf("RenderDropInConf failed: %v", err)
@@ -938,7 +938,7 @@ func TestSeederFsSyncConfig(t *testing.T) {
 	if got := strings.Count(dropIn, "[Seeder]"); got != 1 {
 		t.Fatalf("expected 1 [Seeder] header, got %d:\n%s", got, dropIn)
 	}
-	for _, want := range []string{"UseLocalGitRepoInsideChroot=true\n", "FsSync=false\n"} {
+	for _, want := range []string{"UseLocalGitRepoInsideChroot=true\n", "FsSync=true\n"} {
 		if !strings.Contains(dropIn, want) {
 			t.Fatalf("drop-in missing %q:\n%s", want, dropIn)
 		}
@@ -953,7 +953,7 @@ func TestSeederFsSyncConfig(t *testing.T) {
 		t.Fatal("expected error loading invalid Seeder.FsSync, got nil")
 	}
 
-	// Base repo conf/matrixos.conf [Seeder] FsSync=false is picked up by DefaultConfig.
+	// Base repo conf/matrixos.conf [Seeder] FsSync=true is picked up by DefaultConfig.
 	origWD, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -966,17 +966,17 @@ func TestSeederFsSyncConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(repo, "conf"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "conf", "matrixos.conf"), []byte("[Seeder]\nFsSync=false\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "conf", "matrixos.conf"), []byte("[Seeder]\nFsSync=true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chdir(repo); err != nil {
 		t.Fatal(err)
 	}
-	if got := DefaultConfig().SeederFsSync; got {
-		t.Fatal("expected DefaultConfig().SeederFsSync=false when repo matrixos.conf sets FsSync=false")
+	if got := DefaultConfig().SeederFsSync; !got {
+		t.Fatal("expected DefaultConfig().SeederFsSync=true when repo matrixos.conf sets FsSync=true")
 	}
 
-	// Omitting Seeder.FsSync in an overlay INI keeps the base default (false from repo).
+	// Omitting Seeder.FsSync in an overlay INI keeps the base default (true from repo).
 	overlayPath := filepath.Join(dir, "overlay.conf")
 	if err := os.WriteFile(overlayPath, []byte("[AppImage]\nSubcommand=seeds\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -985,7 +985,15 @@ func TestSeederFsSyncConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig(overlay) failed: %v", err)
 	}
-	if loadedOverlay.SeederFsSync {
-		t.Fatal("expected LoadConfig to keep base SeederFsSync=false when key is omitted")
+	if !loadedOverlay.SeederFsSync {
+		t.Fatal("expected LoadConfig to keep base SeederFsSync=true when key is omitted")
+	}
+
+	// Invalid Seeder.FsSync in base conf/matrixos.conf fails safe to true (never silently disables fsync).
+	if err := os.WriteFile(filepath.Join(repo, "conf", "matrixos.conf"), []byte("[Seeder]\nFsSync=bogus\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultConfig().SeederFsSync; !got {
+		t.Fatal("expected DefaultConfig().SeederFsSync=true on invalid base FsSync")
 	}
 }

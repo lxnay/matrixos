@@ -75,7 +75,7 @@ func runHeadless(args []string) int {
 	cpus := fsFlags.Int("cpus", 0, "Stage 0 vCPU count")
 	diskGiB := fsFlags.Int("disk-gib", 0, "Sparse workspace.img size in GiB")
 	diskCache := fsFlags.String("disk-cache", "", "Stage 0 workspace.img QEMU cache mode: writeback (safe default) or unsafe (faster, skips host fsync)")
-	seederFsSync := fsFlags.Bool("seeder-fs-sync", true, "Run sync syscalls inside ephemeral seeder chroots (false uses seccomp no-op with final syncfs barrier)")
+	seederFsSync := fsFlags.Bool("seeder-fs-sync", false, "Run sync syscalls inside ephemeral seeder chroots (default false uses seccomp no-op with final syncfs barrier)")
 	noKVM := fsFlags.Bool("no-kvm", false, "Force TCG emulation instead of KVM")
 
 	if err := fsFlags.Parse(args); err != nil {

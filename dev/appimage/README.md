@@ -143,12 +143,14 @@ When launched standalone outside any repository, defaults fall back to
   safety of the disposable workspace for faster builds (skipping host `fsync`),
   enable **Unsafe workspace disk cache** in the sidebar, set
   `DiskCacheMode=unsafe` under `[AppImage]`, or pass `--disk-cache=unsafe`.
-- Inside ephemeral seeder chroots, **Seeder fsync** defaults to enabled
-  (`Seeder.FsSync=true`). Uncheck it (or set `FsSync=false` under `[Seeder]`,
-  or pass `--seeder-fs-sync=false`) to turn `fsync`/`fdatasync`/`sync`/`syncfs`/
-  `sync_file_range` into seccomp no-ops while seeding — a final `syncfs` barrier
-  runs before marking a seed complete, and a write-ahead dirty marker refuses
-  resuming or releasing any chroot left unclean by power loss or `SIGKILL`.
+- Inside ephemeral seeder chroots, **Seeder fsync** defaults to disabled
+  (`Seeder.FsSync=false`) for faster builds and lower SSD wear:
+  `fsync`/`fdatasync`/`sync`/`syncfs`/`sync_file_range` become seccomp no-ops
+  while seeding, a final `syncfs` barrier runs before marking a seed complete,
+  and a write-ahead dirty marker refuses resuming or releasing any chroot left
+  unclean by power loss or `SIGKILL`. Check **Seeder fsync** (or set
+  `FsSync=true` under `[Seeder]`, or pass `--seeder-fs-sync=true`) to restore
+  normal per-syscall fsync.
 
 ### 2. Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)
 - **Shared caches (automatic inside a checkout, or via `Local Repo Path`)**:

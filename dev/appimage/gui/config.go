@@ -227,6 +227,8 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 
 	if b, err := seeder.NewSeederConfig(base).FsSync(); err == nil {
 		cfg.SeederFsSync = b
+	} else {
+		cfg.SeederFsSync = true
 	}
 	if v, err := base.GetItem("matrixOS.GitRepo"); err == nil && v != "" {
 		cfg.GitRepo = v
@@ -321,7 +323,7 @@ func DefaultConfig() BuilderConfig {
 	hostCPUs := runtime.NumCPU()
 	cfg := BuilderConfig{
 		Subcommand:    "all",
-		SeederFsSync:  true,
+		SeederFsSync:  false,
 		VMMemoryGiB:   defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
 		VMCPUs:        defaultVMCPUs(hostCPUs),
 		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),

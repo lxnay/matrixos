@@ -587,7 +587,7 @@
     $("forceImages").checked = !!cfg.forceImages;
     $("skipImages").checked = !!cfg.skipImages;
     $("verbose").checked = !!cfg.verbose;
-    $("seederFsSync").checked = cfg.seederFsSync !== false;
+    $("seederFsSync").checked = !!cfg.seederFsSync;
     $("gitRepo").value = cfg.gitRepo || "";
     $("gitBranch").value = cfg.gitBranch || "";
     $("localRepoPath").value = cfg.localRepoPath || "";
