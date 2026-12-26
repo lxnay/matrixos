@@ -36,7 +36,7 @@ docker compose run --rm matrixos-builder ./dev/install.sh --check
 docker compose run --rm matrixos-builder ./vector/vector dev check
 ```
 
-The container runs under the lean `dev/docker/seccomp.json` denylist; `entrypoint.sh` matches `builder` UID/GID to `/matrixos`, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` with zero capabilities via `setpriv --inh-caps=-all`.
+The container runs under the lean `dev/docker/seccomp.json` denylist with zero setuid/setgid regular files (file-capability `newuidmap`/`newgidmap`) and no `DAC_OVERRIDE`; `entrypoint.sh` matches `builder` UID/GID to `/matrixos`, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` with zero effective/permitted/inheritable caps and `CapBnd` permanently locked to `SETUID`/`SETGID` via `setpriv --inh-caps=-all --bounding-set=-all,+setuid,+setgid`. Remove `SYS_ADMIN` in `compose.yml` if soft worker limits are acceptable.
 
 ## Step 4: Run Builds
 
@@ -53,7 +53,7 @@ Rebuild the container image with `docker compose -f dev/docker/compose.yml build
 
 - **Reflink failure:** Move the checkout onto `btrfs`, `XFS` (`reflink=1`), or `bcachefs`.
 - **No `/dev/kvm`:** Enable nested virt (`kvm_amd.nested=1` / `kvm_intel.nested=1` with `host-passthrough`), or remove `devices:` in `dev/docker/compose.yml` and set `Imager.ImageTests=false`.
-- **Soft cgroup limits fallback:** Only occurs if `/sys/fs/cgroup` is read-only or lacks the `memory` controller.
+- **Soft cgroup limits fallback:** Occurs when `SYS_ADMIN` is removed from `compose.yml`, `/sys/fs/cgroup` is read-only or lacks the `memory` controller, or cgroup delegation writes/chown fail (reported as a `NOTE:` by `entrypoint.sh`).
 - **Deleting subuid-owned trees on host:** Run `./vector/vector dev janitor` or `unshare --user --map-auto --map-root-user --setgroups=allow -- rm -rf -- <path>`.
 - **Validate edits:**
   ```bash

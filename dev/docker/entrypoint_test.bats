@@ -70,3 +70,66 @@ teardown() {
     [ "${BUILD_UID}" = "1000" ]
     [ "${BUILD_GID}" = "1000" ]
 }
+
+@test "docker entrypoint: _setup_cgroup_delegation writes session.scope/cgroup.procs before chown" {
+    printf 'cpu cpuset io memory pids\n' > "${CGROUP_ROOT}/cgroup.controllers"
+    : > "${CGROUP_ROOT}/cgroup.subtree_control"
+    local procs_file="${CGROUP_ROOT}/builder.slice/session.scope/cgroup.procs"
+    local check_log="${TEST_TMPDIR}/chown-check.log"
+    chown() {
+        local target="${*: -1}"
+        if [ "${target}" = "${procs_file}" ]; then
+            if [ -s "${procs_file}" ] && grep -qxE '[0-9]+' "${procs_file}"; then
+                echo "WRITTEN_BEFORE_CHOWN" >> "${check_log}"
+            else
+                echo "EMPTY_AT_CHOWN" >> "${check_log}"
+            fi
+        fi
+    }
+
+    run _setup_cgroup_delegation "1000" "100"
+    [ "$status" -eq 0 ]
+    [ "$(cat "${check_log}")" = "WRITTEN_BEFORE_CHOWN" ]
+    [[ "$output" == *"Delegated cgroup v2 subtree"* ]]
+}
+
+@test "docker entrypoint: _setup_cgroup_delegation reports NOTE when chown fails" {
+    printf 'cpu cpuset io memory pids\n' > "${CGROUP_ROOT}/cgroup.controllers"
+    : > "${CGROUP_ROOT}/cgroup.subtree_control"
+    chown() { return 1; }
+
+    run _setup_cgroup_delegation "1000" "100"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOTE: failed to chown"* ]]
+    [[ "$output" != *"Delegated cgroup v2 subtree"* ]]
+}
+
+@test "docker entrypoint: main invokes setpriv with CapBnd locked to setuid and setgid" {
+    local stub_bin="${TEST_TMPDIR}/bin"
+    local argv_log="${TEST_TMPDIR}/setpriv.argv"
+    mkdir -p "${stub_bin}"
+    cat > "${stub_bin}/setpriv" <<EOF
+#!/bin/bash
+printf '%s\n' "\$@" > "${argv_log}"
+EOF
+    chmod 0755 "${stub_bin}/setpriv"
+
+    id() {
+        case "${1:-}" in
+            -u) echo "0" ;;
+            -g) echo "100" ;;
+        esac
+    }
+    _align_builder_user() { return 0; }
+    _setup_cgroup_delegation() { return 0; }
+    _align_kvm_group() { return 0; }
+    BUILD_UID="1000"
+    BUILD_GID="100"
+    PATH="${stub_bin}:${PATH}" run main /bin/true
+    [ "$status" -eq 0 ]
+    grep -qx -- '--reuid=1000' "${argv_log}"
+    grep -qx -- '--regid=100' "${argv_log}"
+    grep -qx -- '--init-groups' "${argv_log}"
+    grep -qx -- '--inh-caps=-all' "${argv_log}"
+    grep -qx -- '--bounding-set=-all,+setuid,+setgid' "${argv_log}"
+}

@@ -61,3 +61,52 @@ assert len(names) == len(set(names))
 assert {"io_uring_setup", "bpf", "init_module", "kexec_load", "userfaultfd"} <= set(names)
 EOF
 }
+
+@test "docker/compose.yml enforces privileged:false, cap_drop:ALL, and minimal cap_add" {
+    python3 - "${BATS_TEST_DIRNAME}/compose.yml" <<'EOF'
+import re, sys
+
+def norm_cap(raw):
+    val = raw.strip().strip("'\"").upper()
+    return val[4:] if val.startswith("CAP_") else val
+
+section = None
+section_indent = -1
+caps = {"cap_drop": [], "cap_add": []}
+privileged_false = False
+
+for raw_line in open(sys.argv[1]):
+    line = raw_line.split("#", 1)[0].rstrip()
+    if not line.strip():
+        continue
+    indent = len(line) - len(line.lstrip())
+    stripped = line.strip()
+    if re.match(r"^privileged:\s*true$", stripped, re.I):
+        raise AssertionError("privileged: true is forbidden")
+    if re.match(r"^privileged:\s*false$", stripped, re.I):
+        privileged_false = True
+    m_sec = re.match(r"^(cap_drop|cap_add):(.*)$", stripped)
+    if m_sec:
+        section = m_sec.group(1)
+        section_indent = indent
+        inline = m_sec.group(2).strip()
+        if inline.startswith("[") and inline.endswith("]"):
+            for item in inline[1:-1].split(","):
+                if item.strip():
+                    caps[section].append(norm_cap(item))
+            section = None
+        continue
+    if section is not None:
+        if indent < section_indent or (indent == section_indent and not stripped.startswith("- ")):
+            section = None
+        elif stripped.startswith("- "):
+            caps[section].append(norm_cap(stripped[2:]))
+
+assert privileged_false, "expected privileged: false"
+assert set(caps["cap_drop"]) == {"ALL"}, f"cap_drop={caps['cap_drop']}"
+add = set(caps["cap_add"])
+assert "DAC_OVERRIDE" not in add, f"unexpected DAC_OVERRIDE in {add}"
+assert {"SETUID", "SETGID", "CHOWN", "SETPCAP"} <= add, f"missing required caps in {add}"
+assert add <= {"SETUID", "SETGID", "CHOWN", "SETPCAP", "SYS_ADMIN"}, f"unexpected caps in {add}"
+EOF
+}

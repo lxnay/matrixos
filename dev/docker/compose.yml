@@ -9,10 +9,14 @@ services:
     cap_drop:
       - ALL
     cap_add:
+      # Used by setpriv at startup and retained in CapBnd for file-cap newuidmap/newgidmap:
       - SETUID
       - SETGID
+      # Startup-only (permanently dropped from CapBnd by entrypoint.sh before exec'ing builder):
       - CHOWN
-      - DAC_OVERRIDE
+      - SETPCAP
+      # Startup-only: remounts private /sys/fs/cgroup rw for hard worker limits;
+      # remove to run with zero SYS_ADMIN (vector falls back to soft worker limits).
       - SYS_ADMIN
     security_opt:
       - seccomp=./seccomp.json

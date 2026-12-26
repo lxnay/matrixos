@@ -1,7 +1,8 @@
 #!/bin/bash
 # entrypoint.sh - Match container builder UID/GID to /matrixos, delegate private
 # cgroup v2 builder.slice/session.scope, align /dev/kvm group, and drop to builder
-# with zero capabilities before exec'ing CMD.
+# with zero effective/permitted/inheritable caps and CapBnd locked to SETUID/SETGID
+# (--bounding-set=-all,+setuid,+setgid) before exec'ing CMD.
 set -eu
 
 BUILD_USER="builder"
@@ -59,7 +60,8 @@ _align_builder_user() {
         fi
     fi
 
-    if [ -d "/home/${BUILD_USER}" ]; then
+    mkdir -p -- "/home/${BUILD_USER}"
+    if [ "$(stat -c '%u:%g' -- "/home/${BUILD_USER}")" != "${uid}:${gid}" ]; then
         chown -h -R -P -- "${uid}:${gid}" "/home/${BUILD_USER}"
     fi
 }
@@ -81,8 +83,12 @@ _setup_cgroup_delegation() {
         return 0
     fi
 
-    mkdir -p -- "${root}/init.scope" "${root}/builder.slice/session.scope" || return 0
+    if ! mkdir -p -- "${root}/init.scope" "${root}/builder.slice/session.scope"; then
+        echo "NOTE: cannot create cgroup directories under ${root}; soft resource limits will apply."
+        return 0
+    fi
     if ! printf '%s\n' "$$" > "${root}/init.scope/cgroup.procs" 2>/dev/null; then
+        echo "NOTE: cannot move PID into ${root}/init.scope; soft resource limits will apply."
         return 0
     fi
 
@@ -96,7 +102,13 @@ _setup_cgroup_delegation() {
         fi
     done
 
+    if ! printf '%s\n' "$$" > "${root}/builder.slice/session.scope/cgroup.procs" 2>/dev/null; then
+        echo "NOTE: cannot move PID into ${root}/builder.slice/session.scope; soft resource limits will apply."
+        return 0
+    fi
+
     local f=""
+    local chown_ok=true
     for f in \
         "${root}/builder.slice" \
         "${root}/builder.slice/cgroup.procs" \
@@ -106,12 +118,18 @@ _setup_cgroup_delegation() {
         "${root}/builder.slice/session.scope/cgroup.procs" \
         "${root}/builder.slice/session.scope/cgroup.threads"; do
         if [ -e "${f}" ]; then
-            chown "${uid}:${gid}" -- "${f}" 2>/dev/null || true
+            if ! chown "${uid}:${gid}" -- "${f}" 2>/dev/null; then
+                if [ "${f}" = "${root}/builder.slice" ] || [ "${f}" = "${root}/builder.slice/cgroup.procs" ]; then
+                    chown_ok=false
+                fi
+            fi
         fi
     done
 
-    if printf '%s\n' "$$" > "${root}/builder.slice/session.scope/cgroup.procs" 2>/dev/null; then
+    if [ "${chown_ok}" = true ]; then
         echo "Delegated cgroup v2 subtree ${root}/builder.slice to ${uid}:${gid}."
+    else
+        echo "NOTE: failed to chown ${root}/builder.slice for ${uid}:${gid}; soft resource limits will apply."
     fi
 }
 
@@ -150,6 +168,7 @@ main() {
             --regid="${BUILD_GID}" \
             --init-groups \
             --inh-caps=-all \
+            --bounding-set=-all,+setuid,+setgid \
             -- "${@}"
     fi
     exec "${@}"

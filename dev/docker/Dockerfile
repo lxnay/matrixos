@@ -42,8 +42,15 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backp
         golang-go \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd -m -s /bin/bash -U builder \
+RUN useradd -M -s /bin/bash -U builder \
+    && install -d -m 0755 /home/builder \
     && printf 'builder:100000:65536\n' | tee /etc/subuid /etc/subgid >/dev/null \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && setcap cap_setuid+ep /usr/bin/newuidmap \
+    && setcap cap_setgid+ep /usr/bin/newgidmap \
+    && caps="$(getcap -r /usr | sort)" \
+    && expected_caps="$(printf '/usr/bin/newgidmap cap_setgid=ep\n/usr/bin/newuidmap cap_setuid=ep')" \
+    && test "${caps}" = "${expected_caps}" \
     && mkdir -p /matrixos
 
 COPY --chmod=0755 dev/docker/entrypoint.sh /usr/local/bin/matrixos-entrypoint.sh
