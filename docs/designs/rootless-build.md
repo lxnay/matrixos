@@ -242,6 +242,36 @@ unshare --user --map-auto --map-root-user --setgroups=allow -- rm -rf -- <path>
 For headless servers and homelabs, `dev/docker/` intentionally runs the rootless pipeline **natively inside Docker** instead of booting the AppImage's Stage 0 MicroVM inside Docker.
 
 ```text
+  ENGINE A: Native Rootless (host kernel)       ENGINE B: Stage 0 MicroVM (own kernel)
+  =======================================       ======================================
+  Needs: btrfs/XFS + /etc/subuid + cgroup v2    Needs: nothing on host (just /dev/kvm)
+  Chroots & ostree/ live directly on host       Chroots & ostree/ live in workspace.img
+
+       ┌─────────────────────────┐                   ┌─────────────────────────┐
+       │   1. dev/docker/        │                   │   2. dev/appimage/      │
+       │   (Current server path) │                   │   (Desktop GUI + CLI)   │
+       │                         │                   │                         │
+       │  Docker container       │                   │  Wails GUI + QEMU       │
+       │   └─ entrypoint.sh      │                   │   └─ Stage 0 MicroVM    │
+       │       └─ ./dev/build.sh │                   │       └─ ./dev/build.sh │
+       └─────────────────────────┘                   └───────────┬─────────────┘
+                                                                 │
+                                                                 │ same kernel, initramfs,
+                                                                 │ & --headless runner
+                                                                 │ (just strip Wails GUI)
+                                                                 ▼
+                                                     ┌─────────────────────────┐
+                                                     │   3. "Stage 0 in Docker"│
+                                                     │   (Hypothetical option) │
+                                                     │                         │
+                                                     │  Docker container       │
+                                                     │   └─ QEMU (headless)    │
+                                                     │       └─ Stage 0 MicroVM│
+                                                     │           └─ build.sh   │
+                                                     └─────────────────────────┘
+```
+
+```text
 Native-in-Docker (dev/docker/) — adopted for servers / CI:
   Bare metal:   L0 Host ──► Docker ──► unshare/chroot ──► L1 Smoke-Test VM
   In L1 VM:     L0 Host ──► L1 Build VM (e.g. Proxmox) ──► Docker ──► unshare/chroot ──► L2 Smoke-Test VM
