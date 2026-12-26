@@ -10,7 +10,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 - `image/` — Bootloader configs (`image/boot/`), imager hooks (`image/hooks/`), and image tests (`image/tests/`).
 - `conf/` — INI configs: `conf/matrixos.conf` (build/base config) and `conf/client.conf` (deployed-system overlay with `ParentConfig=matrixos.conf`), plus `*.conf.d/*.conf` overrides. Root discovery walks up from CWD for `.matrixos` (falling back to `/etc/matrixos/conf` when `config.SystemSearchPathEnabled` is true).
 - `dev/` — Wrapper scripts (`dev/{install,build,test}.sh`, `dev/cdn_pusher.example.sh`), BATS tests, Docker build (`dev/docker/`), and Wails + Stage 0 AppImage builder (`dev/appimage/`).
-  - **Keep AppImage UI screenshots in sync**: Whenever `dev/appimage/gui/frontend/dist/` changes, recapture and visually verify affected PNGs under `dev/appimage/screenshots/` (and update `## Screenshots` in `dev/appimage/README.md` if tabs/views change).
+  - **Keep AppImage UI screenshots in sync**: Whenever `dev/appimage/gui/frontend/dist/` changes, recapture and visually verify affected PNGs under `dev/appimage/screenshots/` using `./dev/appimage/screenshots.sh` (see the `matrixos-appimage-screenshots` skill), and update `## Screenshots` in `dev/appimage/README.md` if tabs/views change.
 - `pubkeys/` — Public OSTree GPG keys (`pubkeys/ostree-gpg/`).
 - **Gitignored / host-state (NEVER commit, expose, or modify)**:
   - `private/` — Local private signing keys repo. Never read, print, copy, or commit anything under `private/`.
