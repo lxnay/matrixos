@@ -261,6 +261,13 @@ chroots_lib.default_clean_temporary_artifacts() {
     env-update
 }
 
+chroots_lib.update_dconf() {
+    # Compile system dconf databases (/etc/dconf/db/*.d -> /etc/dconf/db/*,
+    # e.g. matrixos and ibus) with world-readable permissions so OSTree
+    # commits ship pre-compiled DBs.
+    (umask 0022 && dconf update)
+}
+
 chroots_lib.rebuild_before_portage_counter() {
     local counter="${1}"
     if [ -z "${counter}" ]; then
