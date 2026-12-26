@@ -433,7 +433,7 @@ The Seeder supports parallel builds with fine-grained resource control under `[S
 | `MaxCores` | `0` (all) | Maximum CPU cores across all workers. Each worker gets `MaxCores / Parallelism`. |
 | `CoresMultiplier` | `1.5` | CPU cores oversubscription multiplier (shipped in `conf/matrixos.conf`; unset code fallback is `1.0`). Values > 1.0 allow overlapping cpuset ranges, useful when build load is asymmetric or when using cgroups with soft CPU limits. |
 
-Resource limits are enforced via cgroups v2 when `Parallelism` > 1, `MaxMemoryGiB` > 0, or `MaxCores` > 0 (using a direct delegated parent cgroup or systemd user scope when running rootless, with soft env-var fallback if unavailable).
+Resource limits are enforced via cgroups v2 when `Parallelism` > 1, `MaxMemoryGiB` > 0, or `MaxCores` > 0 (using a direct delegated parent cgroup or systemd user scope when running rootless, with soft env-var fallback if unavailable). When running via `./dev/docker/build.sh`, `MaxMemoryGiB` and `MaxCores` are also inherited automatically as container-level `mem_limit` and `cpus` caps (overridable via `MATRIXOS_DOCKER_MEMORY` and `MATRIXOS_DOCKER_CPUS`; set `0` to disable).
 
 #### `vector` Build & Dev Command Reference
 

@@ -49,6 +49,8 @@ The container runs under the default-deny `dev/docker/seccomp.json` allowlist (`
 
 Rebuild the container image with `docker compose -f dev/docker/compose.yml build` after changing `dev/docker/Dockerfile`. Outputs stay under the standard repo paths (`out/seeder/`, `ostree/repo/`, `out/images/`, `logs/`).
 
+`./dev/docker/build.sh` automatically inherits `Seeder.MaxMemoryGiB` and `Seeder.MaxCores` from `conf/matrixos.conf` (and `conf/matrixos.conf.d/*.conf`) via `vector cfg get` as container-level `mem_limit`/`cpus` caps (`0`/unset = unlimited). Override per run with `MATRIXOS_DOCKER_MEMORY` and `MATRIXOS_DOCKER_CPUS` (e.g., `MATRIXOS_DOCKER_MEMORY=16g MATRIXOS_DOCKER_CPUS=6 ./dev/docker/build.sh`, or `0` to disable).
+
 ## Troubleshooting
 
 - **Reflink failure:** Move the checkout onto `btrfs`, `XFS` (`reflink=1`), or `bcachefs`.

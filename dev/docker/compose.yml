@@ -6,6 +6,8 @@ services:
     image: matrixos-builder:trixie
     privileged: false
     cgroup: private
+    mem_limit: ${MATRIXOS_DOCKER_MEMORY:-0}
+    cpus: ${MATRIXOS_DOCKER_CPUS:-0}
     cap_drop:
       - ALL
     cap_add:
