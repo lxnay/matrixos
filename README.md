@@ -21,7 +21,7 @@
 </div>
 
 > [!IMPORTANT]
-> **CPU requirement**: matrixOS targets **`x86-64-v3`** CPUs (AVX2 + FMA — Intel Haswell 2013+ or AMD Ryzen 1000+ series). Older CPUs will fail to boot. See [System Requirements](#system-requirements) for details.
+> **CPU requirement**: matrixOS targets **`x86-64-v3`** CPUs (AVX2 + FMA — Intel Haswell 2013+ or AMD Ryzen 1000+ series). Older CPUs will fail to boot.
 
 <table align="center">
   <tr>
@@ -75,85 +75,71 @@
 - [Installation](#installation)
 - [System Management](#system-management)
 - [Build Your Own matrixOS](#build-your-own-matrixos)
-  - [1. matrixOS Builder — Desktop GUI AppImage (Recommended for Newcomers)](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers)
-  - [2. Docker (`dev/docker/`, Debian Trixie Slim) — Best for Servers & CI](#2-docker-devdocker-debian-trixie-slim--best-for-servers--ci)
-  - [3. Native Host Builds (Rootless or Root)](#3-native-host-builds-rootless-or-root)
-  - [Customizing Your Distro & Pro Reference](#customizing-your-distro--pro-reference)
+  - [1. matrixOS Builder (AppImage)](#1-matrixos-builder-appimage)
+  - [2. Docker (`dev/docker/`)](#2-docker-devdocker)
+  - [3. Native Host Builds](#3-native-host-builds)
+  - [Customizing Your Distro](#customizing-your-distro)
 - [Known Issues](#known-issues)
 - [Contributing](#contributing)
 - [License](#license)
 
 ## What is matrixOS?
 
-**matrixOS** is a Gentoo-based Linux distribution engineered for people who want the **speed and precision of Gentoo** without spending weekends babysitting package rebuilds — and the **bulletproof reliability of OSTree** so an update can never leave your system half-broken.
-
-Your base system is read-only and updated atomically: upgrades apply completely or not at all, and if anything ever feels wrong, you reboot straight back into the previous working deployment in seconds. Better yet, you are never locked out — flip into a mutable environment temporarily when tinkering, or jailbreak all the way to classic Gentoo whenever you want total control.
-
-Whether you just want to **flash an image and game**, **switch between GNOME and COSMIC with one command**, or **spin up your own customized Linux distribution with a point-and-click desktop builder**, matrixOS puts the entire stack in your hands.
+**matrixOS** is a Gentoo-based Linux distribution with OSTree atomic upgrades. You get `x86-64-v3` Gentoo binaries without maintaining builds locally, a read-only base OS that rolls back cleanly if an update breaks, and a full escape hatch back to classic mutable Gentoo whenever you want it.
 
 > [!NOTE]
-> **Disclaimer**: matrixOS is a hobby project created for homelab setups. It is **not** intended for mission-critical production environments. Everything in this repository is provided "AS IS" and comes with **NO WARRANTY**.
+> **Disclaimer**: matrixOS is a hobby project for homelab setups — not intended for mission-critical production environments. Provided "AS IS" with **NO WARRANTY**.
 
 ### Disambiguation
 
-- [The OG matrixOS](https://matrixos.ca): A Debian-based distribution shipping with Trinity Desktop.
-- [MatrixOS](https://github.com/203-Systems/MatrixOS): An Operating System for Software Defined Controllers.
+- [The OG matrixOS](https://matrixos.ca) — Debian-based distribution with Trinity Desktop.
+- [MatrixOS](https://github.com/203-Systems/MatrixOS) — Operating System for Software Defined Controllers.
 
 *We need more entropy in this world!*
 
 ## Key Features
 
-- **Unbreakable Atomic Upgrades & Instant Rollbacks** — OSTree keeps the OS read-only and applies updates all-or-nothing (`sudo vector upgrade`). Pin known-good deployments or boot straight back into the previous entry (`ostree:1`).
-- **Gaming Ready Out of the Box** — Ships with the Steam loader, Lutris, and the latest Mesa and NVIDIA drivers running on `x86-64-v3` binaries.
-- **Modern Filesystem & Hardware Controls** — `btrfs` on `/` with `zstd` compression and first-boot auto-resize, `vfat` on `/boot` (`systemd-boot` default), `ntfsplus` driver, plus `coolercontrold` and `liquidctl`.
-- **Every App Ecosystem Included** — Flatpak, Snap, AppImage, and Docker ready immediately (run `systemctl enable --now docker` to start Docker).
-- **Security Built In** — UEFI SecureBoot support (direct BIOS `db` certificate or Microsoft-signed Shim MOK) and optional LUKS2 root encryption.
-- **Full Gentoo Escape Hatch** — Go temporarily mutable with `sudo vector readwrite` on a `*-full` branch to experiment with `emerge`, or permanently convert to classic mutable Gentoo with `sudo vector jailbreak`.
+- **Atomic upgrades & rollbacks** — Read-only OSTree base OS updated all-or-nothing with `sudo vector upgrade`.
+- **Gaming ready** — Steam, Lutris, Mesa, and NVIDIA drivers built for `x86-64-v3`.
+- **Modern defaults** — `btrfs` on `/` with auto-resize and `systemd-boot` on UEFI.
+- **Apps your way** — Flatpak, Snap, AppImage, and Docker ready out of the box.
+- **Security built in** — UEFI SecureBoot (BIOS `db` or Shim MOK) and optional LUKS2 root encryption.
+- **Gentoo escape hatch** — Go temporarily mutable with `sudo vector readwrite`, or convert permanently with `sudo vector jailbreak`.
 
 ## Available Desktops
 
-Pick your desktop without reinstalling. Each desktop ships as its own OSTree branch:
+Switch desktops anytime without reinstalling — each ships as its own OSTree branch:
 
 | Desktop | Branch | Notes |
 | --- | --- | --- |
 | **GNOME** | `matrixos/amd64/dev/gnome` | Default and most tested. |
 | **COSMIC** | `matrixos/amd64/dev/cosmic` | [System76 COSMIC](https://system76.com/cosmic) desktop. |
 
-Switch between desktops anytime with `sudo vector branch switch <ref>` and reboot (list refs with `sudo vector branch remote`).
-
 ## System Requirements
 
-| Use Case | CPU | Memory | Storage | Firmware / Notes |
+| Use Case | CPU | Memory | Storage | Notes |
 | --- | --- | --- | --- | --- |
-| **Running & Installing matrixOS** | `x86-64-v3` (AVX, AVX2, BMI1/2, FMA) | Standard desktop RAM | **32 GB minimum** (64 GB recommended on USB/SSD/NVMe) | UEFI firmware |
-| **Building Your Own matrixOS** | `x86-64-v3` default (tune `COMMON_FLAGS` / `-march=` in `build/seeders/*/portage/make.conf`) | **32 GB+ recommended** | **~70 GB+ free** (sparse 300 GiB default disk in Builder) | `/dev/kvm` strongly recommended; reflink FS (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) for Docker/native builds (*not* needed for the AppImage) |
-
-> [!TIP]
-> **matrixOS Builder** defaults VM RAM and vCPU sliders to half of available host resources (capped at **8 GiB / 8 vCPUs** for **Boot & Test**).
+| **Running & Installing** | `x86-64-v3` (AVX2, FMA) | Standard desktop RAM | **32 GB min** (64 GB recommended) | UEFI firmware |
+| **Building** | `x86-64-v3` default (configurable) | **32 GB+ recommended** | **~70 GB+ free** | `/dev/kvm` strongly recommended; reflink FS needed for Docker/native builds (*not* for the AppImage) |
 
 ## Download Pre-Built Images
 
-Images ship as raw **`.img.zst`** files (legacy `.img.xz` is also supported). Convert any image to **`.img.qcow2`** on demand in **matrixOS Builder** (**Boot & Test → Convert to QCOW2**), or set `CreateQcow2=true` in `conf/matrixos.conf` when building.
+Images ship as raw **`.img.zst`** files (legacy `.img.xz` is also supported). You can convert any image to `.img.qcow2` inside **matrixOS Builder**, or enable `CreateQcow2=true` in `conf/matrixos.conf` when building.
 
-- **Trusted Image Mirror**: **[images.matrixos.org (Cloudflare)](https://images.matrixos.org)**
-
-> [!TIP]
-> Want to try a downloaded image **without touching your drives** — or flash it safely to USB without risking your OS disk? Open it in **[matrixOS Builder](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers)** using the **Boot & Test** (RAM-snapshot UEFI QEMU) and **Flash USB** tabs.
+- **Mirror**: **[images.matrixos.org](https://images.matrixos.org)**
 
 ### Public Keys
 
-Verify downloaded images and OSTree commits against these keys:
-
-- **GPG (OSTree, Images)**: `DC474F4CBD1D3260D9CC6D9275DD33E282BE47CE`
+- **GPG (OSTree & images)**: `DC474F4CBD1D3260D9CC6D9275DD33E282BE47CE`
 - **SecureBoot Fingerprint**: `sha256 Fingerprint=38:02:D7:FC:A7:6F:08:04:9C:7F:D5:D7:AF:9A:24:6C:9B:C2:28:F3:45:99:7B:DF:79:EE:F3:35:0A:81:87:1B`
 
 ## Installation
 
-### Option 1: Flash a USB or Target Drive
+### Option 1: Flash a USB Drive
 
-**Easiest (GUI)**: Use the **Flash USB** tab in [matrixOS Builder](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers). It only lists removable USB disks, unmounts partitions automatically, and streams decompression directly to the stick.
+**GUI (easiest)**: Open the image in the **Flash USB** tab of [matrixOS Builder](#1-matrixos-builder-appimage).
 
-**CLI**: Download the `.img.zst` image and its `.sha256` checksum, verify, decompress, and write with `dd`:
+**CLI**:
 
 ```shell
 sha256sum -c matrixos_amd64_dev_gnome-DATE.img.zst.sha256
@@ -161,47 +147,35 @@ zstd -d matrixos_amd64_dev_gnome-DATE.img.zst
 sudo dd if=matrixos_amd64_dev_gnome-DATE.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-### Option 2: Install to Another Drive from Live matrixOS
-
-Once booted into matrixOS (for example, from a USB stick), use the built-in installer to partition, format, and copy the running system to a target drive:
+### Option 2: Install from Live matrixOS
 
 > [!WARNING]
-> This will permanently wipe the target drive!
+> This wipes the target drive!
 
 ```shell
 sudo vector flash
 ```
 
-If you are partitioning manually, **strict adherence** to the following GPT layout is required:
+If partitioning manually, use this exact GPT layout:
 
-1. **ESP Partition**: Type `ef00` | GUID: `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`
-2. **`/boot` Partition**: Type `ea00` | GUID: `BC13C2FF-59E6-4262-A352-B275FD6F7172`
-3. **`/` Partition**: Type `8304` | GUID: `4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709`
+1. **ESP**: Type `ef00` | GUID `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`
+2. **`/boot`**: Type `ea00` | GUID `BC13C2FF-59E6-4262-A352-B275FD6F7172`
+3. **`/`**: Type `8304` | GUID `4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709`
 
 ### First-Boot Setup & Default Credentials
 
-Default image credentials:
-
-- **`root`**: password `matrix`
-- **`matrix`** (UID=1000): password `matrix`
-- **LUKS passphrase** (if encrypted): `MatrixOS2026Enc`
+- **`root`**: `matrix`
+- **`matrix`** (UID 1000): `matrix`
+- **LUKS** (if encrypted): `MatrixOS2026Enc`
 
 > [!WARNING]
-> **Change these credentials immediately.** The defaults above are publicly documented and must not be left in place. Log in as `root` after first boot and run `vector setupOS` to set new passwords and a LUKS passphrase before connecting to any network.
+> Change these immediately before connecting to any network.
 
-Log in as `root` directly (not via `sudo` — `usermod` moves the default user's home directory) and launch the first-boot wizard:
+Log in directly as `root` (not via `sudo`) and run the first-boot wizard:
 
 ```shell
 vector setupOS
 ```
-
-The wizard will:
-
-- Set the LUKS encryption password (if you used encryption).
-- Optionally rename the default `matrix` user.
-- Set the user and `root` passwords.
-- Configure localization (locale, timezone, hostname, and keyboard mapping) and update AccountsService.
-- Detect Windows installations (when using GRUB) and register the matrixOS UEFI boot entry.
 
 To enable Docker:
 
@@ -211,87 +185,61 @@ systemctl enable --now docker
 
 ### UEFI SecureBoot
 
-matrixOS supports SecureBoot in two ways:
-
-1. **UEFI BIOS Enrollment**: Enroll `matrixos-secureboot-cert.pem` directly into your UEFI BIOS as an **Authorized Signature (`db`)** so firmware trusts the matrixOS bootloader and kernel directly.
-2. **Shim MOK Enrollment**: Enroll `matrixos-secureboot-mok.der` as a **Machine Owner Key (MOK)** via the Shim MOK Manager at first boot. `shim` itself is signed by Microsoft (2011 and 2023), allowing it to boot on most hardware and validate subsequent stages with your MOK.
+- **BIOS enrollment**: Add `matrixos-secureboot-cert.pem` as an Authorized Signature (`db`).
+- **Shim MOK**: Enroll `matrixos-secureboot-mok.der` via the Shim MOK Manager on first boot.
 
 ## System Management
 
-matrixOS uses OSTree for atomic updates. Most commands require `sudo` (except `vector setupOS`, which must be run logged in as `root`).
+Most `vector` commands need `sudo` (run `vector setupOS` logged in directly as `root`). Run `vector <command> --help` for full flags.
 
-### `vector` User Command Reference
-
-| Command | Description |
-| --- | --- |
-| `vector upgrade` | Pull and deploy the latest OS update. |
-| `vector flash` | Install matrixOS to a block device. |
-| `vector setupOS` | First-boot wizard (LUKS, user/root passwords, localization, boot entry; run logged in as `root`). |
-| `vector readwrite` | Temporarily unlock the OS (transient until reboot; use `--permanent` for hotfix mode until next upgrade). |
-| `vector jailbreak` | Permanently convert to a standard mutable Gentoo system. |
-| `vector branch show` | Show the currently booted deployment. |
-| `vector branch deployment` | Show all local deployments. |
-| `vector branch pin <idx>` | Pin a deployment to preserve it. |
-| `vector branch unpin <idx>` | Unpin a previously pinned deployment. |
-| `vector branch remote` | List remote branches available. |
-| `vector branch local` | List local branches. |
-| `vector branch switch <ref>` | Switch to a different OS branch. |
-| `vector kargs add <karg>...` | Add kernel arguments to all boot entries. |
-| `vector kargs rm <karg>...` | Remove kernel arguments from all boot entries. |
-| `vector cfg get <key>...` | Print config values as `key=value` lines (script-friendly). |
-
-### Upgrades
+### Upgrades & Rollbacks
 
 ```shell
-sudo vector upgrade
+sudo vector upgrade             # Pull and deploy the latest OS update
+sudo vector branch show         # Show booted deployment
+sudo vector branch deployment   # List local deployments
+sudo vector branch pin 1        # Pin deployment 1
+sudo vector branch unpin 1      # Unpin deployment 1
 ```
 
-Useful flags: `--pretend` (preview without applying), `-y` (skip prompts), `--update-bootloader` (update bootloader binaries), `--force` (upgrade even if up to date).
+If an update misbehaves, select the previous boot entry (`ostree:1`).
 
-### Rollbacks
-
-If an update ever misbehaves, simply select the previous boot entry (`ostree:1`). Manage deployments anytime:
+### Switching Desktops
 
 ```shell
-sudo vector branch show         # Show the currently booted deployment.
-sudo vector branch deployment   # Show all local deployments.
-sudo vector branch pin 1        # Pin deployment 1.
-sudo vector branch unpin 1      # Unpin deployment 1.
-```
-
-### Branch Switching
-
-```shell
-sudo vector branch remote       # List remote branches available.
-sudo vector branch local        # List local branches.
-sudo vector branch switch matrixos/amd64/dev/cosmic   # Switch to a new branch.
+sudo vector branch remote
+sudo vector branch switch matrixos/amd64/dev/cosmic
 reboot
+```
+
+### Kernel Arguments & Config
+
+```shell
+sudo vector kargs add <karg>...
+sudo vector kargs rm <karg>...
+vector cfg get <key>...
 ```
 
 ### Mutability & Jailbreaking
 
-- **Temporary Mutability**: `sudo vector readwrite` unlocks the OS transiently until reboot; pass `--permanent` to enable hotfix mode until the next upgrade. Switch to a `*-full` OSTree branch before running `emerge`.
-- **Permanent Jailbreak**: Want a classic, fully mutable Gentoo install to modify system files, compile custom kernels, or manage everything with Portage?
-  - **Warning:** This is a **one-way process**. Once you jailbreak, you cannot return to automatic OSTree updates and you maintain the system yourself.
-  - List available branches: `sudo vector branch remote`
-  - Switch to the `-full` branch and reboot: `sudo vector branch switch <branch>-full && reboot`
-  - Run the jailbreak: `sudo vector jailbreak`
+- **Temporary**: `sudo vector readwrite` unlocks the OS until reboot (add `--permanent` to keep it until the next upgrade). Switch to a `*-full` branch before running `emerge`.
+- **Permanent (one-way)**: Switch to a `*-full` branch, reboot, and run `sudo vector jailbreak` to convert to classic mutable Gentoo without OSTree updates.
 
 ## Build Your Own matrixOS
 
-Want to roll your own spin, strip packages, bake in your own configs, or run private signed builds? Pick the workflow that fits you best:
+Pick the workflow that fits you:
 
-| Method | Best For | Host Setup Required | Key Highlights |
-| --- | --- | --- | --- |
-| **[matrixOS Builder (AppImage)](#1-matrixos-builder--desktop-gui-appimage-recommended-for-newcomers)** | **Newcomers & desktop users** | None for builds (no `sudo`, `/etc/subuid`, or Docker) | Desktop GUI + `--headless` CLI, bundled Stage 0 microVM, **Boot & Test**, and **Flash USB** |
-| **[Docker (`dev/docker/`)](#2-docker-devdocker-debian-trixie-slim--best-for-servers--ci)** | **Servers, homelabs & CI** | Docker + reflink FS | Hardened rootless Debian Trixie slim container with default-deny seccomp allowlist and minimal caps (`SETUID`/`SETGID` in `CapBnd` only) |
-| **[Native Host (`dev/build.sh`)](#3-native-host-builds-rootless-or-root)** | **Distro & seeder developers** | One-time `sudo ./dev/install.sh` + reflink FS | Fastest local edit-build-test loop, direct `vector dev enter` & `vector dev vm -interactive` debugging |
+| Method | Best For | Host Setup |
+| --- | --- | --- |
+| **[matrixOS Builder (AppImage)](#1-matrixos-builder-appimage)** | Newcomers & desktop users | None for builds (no `sudo`, `/etc/subuid`, or Docker) |
+| **[Docker (`dev/docker/`)](#2-docker-devdocker)** | Servers, homelabs & CI | Docker + reflink FS |
+| **[Native Host (`dev/build.sh`)](#3-native-host-builds)** | Distro developers | One-time `sudo ./dev/install.sh` + reflink FS |
 
 ---
 
-### 1. matrixOS Builder — Desktop GUI AppImage (Recommended for Newcomers)
+### 1. matrixOS Builder (AppImage)
 
-No `sudo` for builds, no Docker, no host prep. Download one self-contained AppImage to build, boot-test, and flash matrixOS from a desktop app — or run the same binary with `--headless` in a terminal or CI.
+No `sudo` for builds, no Docker, no host prep. One self-contained AppImage to build, test, and flash matrixOS — or run headless with `--headless`.
 
 <table align="center">
   <tr>
@@ -328,14 +276,11 @@ No `sudo` for builds, no Docker, no host prep. Download one self-contained AppIm
   </tr>
 </table>
 
-#### Highlights
-
-- **Zero host setup** — Builds run inside a bundled QEMU/KVM microVM with a sparse btrfs disk (300 GiB virtual). No root, no `/etc/subuid`, and no host reflink filesystem needed.
-- **Point-and-click pipeline** — Pick stages and flavors, configure bootloader, LUKS2 encryption, and GPG signing, tune RAM/vCPU sliders, and save/load `.conf` profiles.
-- **One-click Boot & Test** — Boot generated or downloaded images in UEFI QEMU (RAM snapshot by default, so image hashes stay intact) or convert raw images to `.img.qcow2`.
-- **Safe USB flashing** — Filters strictly to removable USB drives, unmounts partitions automatically, and streams compressed images straight to the stick.
-- **Shells & cleanup** — Drop into a chroot or Stage 0 shell anytime, grow the workspace disk on demand, and selectively prune build artifacts or Portage caches.
-- **Light & dark mode** — Follows your desktop theme automatically.
+- **Zero host setup** — Builds run in a bundled QEMU/KVM microVM with a sparse btrfs disk.
+- **Point-and-click pipeline** — Pick stages, flavors, bootloader, LUKS2, GPG signing, and VM limits.
+- **Boot & Test** — Launch images in UEFI QEMU or convert raw images to `.img.qcow2`.
+- **Safe USB flashing** — Removable USB drives only, automatic unmount, streaming decompression.
+- **Shells & cleanup** — Open a chroot or Stage 0 shell anytime, grow disk, and prune workspace caches.
 
 #### Download
 
@@ -345,19 +290,19 @@ Mark it executable (`chmod +x`) and run it. For building from source, headless C
 
 ---
 
-### 2. Docker (`dev/docker/`, Debian Trixie Slim) — Best for Servers & CI
+### 2. Docker (`dev/docker/`)
 
-For build servers, homelabs, or CI, use the hardened **Debian Trixie slim** container in [dev/docker/](dev/docker/README.md). It mounts the repo at `/matrixos` with `cgroup: private`, runs `builder` under a default-deny seccomp allowlist with zero effective/permitted/inheritable caps (`CapBnd` locked to `SETUID`/`SETGID`), and passes `/dev/kvm` through for VM smoke tests:
+Hardened rootless Debian Trixie container for build servers, homelabs, and CI:
 
 ```shell
 ./dev/docker/build.sh
 ```
 
-See [dev/docker/README.md](dev/docker/README.md) for stage-by-stage examples (`seeds`, `releases`, `image`) and rebuilding the container, and [docs/designs/rootless-build.md](docs/designs/rootless-build.md#architectural-tradeoffs-native-in-docker-vs-stage-0-vm-in-docker) for security boundary and nested-virtualization tradeoffs.
+See [dev/docker/README.md](dev/docker/README.md) for per-stage commands and security details, and [docs/designs/rootless-build.md](docs/designs/rootless-build.md#architectural-tradeoffs-native-in-docker-vs-stage-0-vm-in-docker) for nested-virtualization tradeoffs.
 
 ---
 
-### 3. Native Host Builds (Rootless or Root)
+### 3. Native Host Builds
 
 Fastest option for local distro development on a reflink-capable Linux host (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`).
 
@@ -377,62 +322,19 @@ See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs
 
 ---
 
-### Customizing Your Distro & Pro Reference
+### Customizing Your Distro
 
-The build pipeline flows through three stages: **Seeder → Releaser → Imager** (`build/` → `release/` → `image/`).
+The pipeline flows through three stages: **Seeder → Releaser → Imager**.
 
-#### Customization Directories
-
-- **`build/seeders/`**: Build layers (`00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`), each defining packages and settings for that layer.
-- **`release/`**: Release configuration.
-  - **`hooks/`**: Scripts running at different release stages.
-  - **`services/`**: Systemd services to enable, disable, or mask.
-  - *Pattern*: `hooks/` and `services/` follow `OSNAME/ARCH/SEEDER_NAME.{sh,conf}` without the numeric prefix (e.g., `matrixos/amd64/gnome.sh`, `matrixos/amd64/cosmic.conf`).
-- **`image/`**: Image creation configuration.
-  - **`hooks/`**: Scripts for partition setup, bootloader install, etc.
-
-#### Configuration Rules
-
-Base configuration lives in `conf/matrixos.conf`; client-side tooling (such as `vector upgrade`) overlays `conf/client.conf`.
-
-- **Project Info**: OS name, architecture, git repositories.
-- **Paths**: Directories for logs, downloads, and output artifacts.
-- **Keys**: Paths to GPG and SecureBoot keys.
-- **Component Settings**: Specific configs for Seeder, Releaser, and Imager.
+- **`build/seeders/`** — Build layers (`00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`) and Portage configs.
+- **`release/`** — Release `hooks/` and systemd `services/` (`OSNAME/ARCH/SEEDER_NAME.{sh,conf}`).
+- **`image/`** — Image creation `hooks/` and bootloader configs.
+- **`conf/matrixos.conf`** — Base build config, paths, keys, and `[Seeder]` resource limits.
 
 > [!IMPORTANT]
 > If you fork this repository to customize builds, update `GitRepo` in `conf/matrixos.conf` to point to your fork.
 
-#### Build Resource Management (`[Seeder]`)
-
-The Seeder supports parallel builds with fine-grained resource control under `[Seeder]` in `conf/matrixos.conf`:
-
-| Setting | Shipped Default | Description |
-| --- | --- | --- |
-| `Parallelism` | `2` | Number of seed builds to run concurrently. |
-| `MaxMemoryGiB` | `0` (all) | Maximum total memory (GiB) across all workers. Each worker gets `MaxMemoryGiB / Parallelism`. |
-| `MaxCores` | `0` (all) | Maximum CPU cores across all workers. Each worker gets `MaxCores / Parallelism`. |
-| `CoresMultiplier` | `1.5` | CPU oversubscription multiplier (code fallback: `1.0`). Values > 1.0 overlap worker cpusets for asymmetric builds. |
-
-Limits are enforced via cgroups v2 whenever `Parallelism > 1`, `MaxMemoryGiB > 0`, or `MaxCores > 0` (falling back to soft env-var limits if rootless delegation is unavailable). `./dev/docker/build.sh` also inherits `MaxMemoryGiB` and `MaxCores` as container `mem_limit` and `cpus` — override with `MATRIXOS_DOCKER_MEMORY` / `MATRIXOS_DOCKER_CPUS` (`0` disables).
-
-#### `vector` Build & Dev Command Reference
-
-| Command | Description |
-| --- | --- |
-| `vector build all` | Run the full pipeline (`seeds` → `releases` → `images` → `janitor` → optional CDN push). |
-| `vector build seeds` | Run the seeding stage. |
-| `vector build release` | Run a single release. |
-| `vector build releases` | Run all releases. |
-| `vector build image` | Build a single image. |
-| `vector build images` | Build all images. |
-| `vector dev enter <name>` | Enter a build chroot. |
-| `vector dev janitor` | Clean up build artifacts. |
-| `vector dev check` | Verify host has required tools/data. |
-| `vector dev vm` | Boot a generated image in QEMU (`--snapshot` uses a RAM overlay to keep the image hash intact; auto-unlocks LUKS when configured). |
-| `vector cfg get <key>...` | Print config values as `key=value` lines (script-friendly). |
-
-Run `vector <command> --help` for the full flag list on any command.
+Run `vector build --help` or `vector dev --help` for CLI options (`seeds`, `releases`, `images`, `enter`, `janitor`, `check`, `vm`).
 
 ## Known Issues
 
