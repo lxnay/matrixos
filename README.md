@@ -80,7 +80,6 @@
   - [3. Native Host Builds (Rootless or Root)](#3-native-host-builds-rootless-or-root)
   - [Customizing Your Distro & Pro Reference](#customizing-your-distro--pro-reference)
 - [Known Issues](#known-issues)
-- [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -456,14 +455,6 @@ Run `vector <command> --help` for the full flag list on any command.
 
 ## Known Issues
 
-### GNOME fractional scaling
-
-If GNOME only offers 100% or 200% scaling, enable fractional scaling:
-
-```shell
-gsettings set org.gnome.mutter experimental-features "['scale-monitor-framebuffer']"
-```
-
 ### NVIDIA drivers and `nouveau` conflict
 
 If `nouveau` loads despite NVIDIA drivers being present:
@@ -472,16 +463,6 @@ If `nouveau` loads despite NVIDIA drivers being present:
 sudo vector kargs add modprobe.blacklist=nouveau
 sudo vector kargs add rd.driver.blacklist=nouveau
 ```
-
-## Roadmap
-
-The current focus is on **User Friendliness (Milestone 3)** and **New Technologies (Milestone 4)**.
-
-### Milestone 4 (Future)
-
-- [x] Rewrite core tooling in Go (`vector`) — completed (user-facing and build/dev commands migrated).
-- [x] Implement proper CI/CD pipelines and testing.
-- [ ] Migrate to `bootc` or wrapper on top of `ostree` + UKI support, moving away from direct `ostree` usage.
 
 ## Contributing
 
