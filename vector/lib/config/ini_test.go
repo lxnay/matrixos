@@ -69,6 +69,17 @@ key2
 			},
 			wantErr: false,
 		},
+		{
+			name: "values containing equals",
+			input: `
+[Imager]
+Compressor=xz -f -0 -T0 --check=crc32 --block-size=16MiB
+`,
+			want: IniFile{
+				"Imager": {"Compressor": "xz -f -0 -T0 --check=crc32 --block-size=16MiB"},
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tt := range tests {

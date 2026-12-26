@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func TestCompressedImagePath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("error: %v", err)
 		}
-		// Default compressor is "xz -f -0 -T0", so extension should be .xz
+		// Default compressor is "xz -f -0 -T0 --check=crc32 --block-size=16MiB", so extension should be .xz
 		if result != "/tmp/test.img.xz" {
 			t.Errorf("got %q, want /tmp/test.img.xz", result)
 		}
@@ -232,12 +233,9 @@ func TestCompressImage(t *testing.T) {
 			t.Errorf("expected xz command, got %q", runner.Calls[0].Name)
 		}
 		args := runner.Calls[0].Args
-		// Args should be [-f -0 -T0 <imgPath>].
-		if len(args) != 4 {
-			t.Fatalf("expected 4 args, got %d: %v", len(args), args)
-		}
-		if args[len(args)-1] != imgPath {
-			t.Errorf("last arg should be image path, got %q", args[len(args)-1])
+		wantArgs := []string{"-f", "-0", "-T0", "--check=crc32", "--block-size=16MiB", imgPath}
+		if !slices.Equal(args, wantArgs) {
+			t.Fatalf("got args %v, want %v", args, wantArgs)
 		}
 	})
 
