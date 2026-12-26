@@ -189,11 +189,14 @@ func SeederNameWithoutOrderPrefix(name string) string {
 	return name
 }
 
-// checkExecutable verifies that path exists and has at least one execute permission bit set.
+// checkExecutable verifies that path is a regular file with at least one execute permission bit set.
 func checkExecutable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
 	}
 	if info.Mode()&0111 == 0 {
 		return fmt.Errorf("%s is not executable", path)

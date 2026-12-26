@@ -103,6 +103,23 @@ func (c *SeederConfig) CoresMultiplier() (float64, error) {
 	return f, nil
 }
 
+// FsSync reports whether sync syscalls should execute normally inside
+// ephemeral seeder chroots. Defaults to true if unset or empty.
+func (c *SeederConfig) FsSync() (bool, error) {
+	v, err := c.cfg.GetItem("Seeder.FsSync")
+	if err != nil || strings.TrimSpace(v) == "" {
+		return true, nil
+	}
+	switch strings.TrimSpace(v) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return true, fmt.Errorf("invalid Seeder.FsSync %q (expected \"true\" or \"false\")", v)
+	}
+}
+
 // --- Internal config getters (only used by Seeder methods) ---
 
 func (s *Seeder) UseLocalGitRepoInsideChroot() (bool, error) {

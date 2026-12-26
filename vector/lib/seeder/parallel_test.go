@@ -135,6 +135,24 @@ func TestWorkerChrootDirOverride(t *testing.T) {
 	}
 }
 
+func TestWorkerRefusesDirtyChrootOnResume(t *testing.T) {
+	sd, info, params := workerSetup(t)
+	sd.CheckNoSyncDirtyErr = fmt.Errorf("did not shut down cleanly")
+	opts := defaultParallelOpts(sd, nil, nil)
+	opts.Resume = true
+
+	err := runSingleWorker(sd, info, params, opts)
+	if err == nil || !contains(err.Error(), "did not shut down cleanly") {
+		t.Fatalf("expected dirty chroot refusal, got: %v", err)
+	}
+	if sd.ExecutePrepperCalled {
+		t.Error("ExecutePrepper must not be called for dirty chroot")
+	}
+	if sd.SeedCalled {
+		t.Error("Seed must not be called for dirty chroot")
+	}
+}
+
 func TestWorkerDoneFlagError(t *testing.T) {
 	sd, info, params := workerSetup(t)
 	sd.SeederDoneFlagFileErr = fmt.Errorf("flag file err")

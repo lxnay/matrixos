@@ -505,6 +505,11 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		)
 	}
 
+	// Refuse to resume or reuse a chroot left dirty by an unclean FsSync=false run.
+	if err := sd.CheckNoSyncDirty(info.Name, chrootDir); err != nil {
+		return err
+	}
+
 	flagFile, err := sd.SeederDoneFlagFile(info.Name, chrootDir)
 	if err != nil {
 		return err

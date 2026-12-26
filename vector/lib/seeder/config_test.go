@@ -314,3 +314,35 @@ func TestCoresMultiplier_ClampLow(t *testing.T) {
 		t.Errorf("got %f, want 0.1 (clamped)", got)
 	}
 }
+
+func TestFsSync(t *testing.T) {
+	cases := []struct {
+		name    string
+		set     bool
+		val     string
+		want    bool
+		wantErr bool
+	}{
+		{"unset defaults true", false, "", true, false},
+		{"empty defaults true", true, "", true, false},
+		{"true", true, "true", true, false},
+		{"false", true, "false", false, false},
+		{"whitespace trimmed false", true, " false ", false, false},
+		{"invalid errors", true, "yes", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestSeeder()
+			if tc.set {
+				s.cfg.(*config.MockConfig).Items["Seeder.FsSync"] = []string{tc.val}
+			}
+			got, err := s.FsSync()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("FsSync() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("FsSync()=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}

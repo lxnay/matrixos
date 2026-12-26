@@ -349,6 +349,86 @@ _load_init_script() {
     grep -q "chroot ${CHROOT_DIR} /seed.sh" "${CALL_LOG}"
 }
 
+@test "init: main invokes NOSYNC_CHROOT_BIN for seeder when SEEDER_FS_SYNC=false" {
+    _load_init_script
+    local helper="${STUB_BIN}/nosync-chroot"
+    cat > "${helper}" << 'EOF'
+#!/bin/bash
+echo "nosync-chroot $*" >> "${CALL_LOG}"
+EOF
+    chmod 0755 "${helper}"
+    export RUNNER_TYPE="seeder"
+    export SEEDER_FS_SYNC="false"
+    export NOSYNC_CHROOT_BIN="${helper}"
+
+    exec() { "${@}"; }
+
+    main "${CHROOT_DIR}" "/seed.sh" "--flag"
+
+    grep -qx "nosync-chroot ${CHROOT_DIR} /seed.sh --flag" "${CALL_LOG}"
+    ! grep -q "^chroot " "${CALL_LOG}"
+}
+
+@test "init: main warns and falls back to chroot when NOSYNC_CHROOT_BIN is missing" {
+    _load_init_script
+    export RUNNER_TYPE="seeder"
+    export SEEDER_FS_SYNC="false"
+    export NOSYNC_CHROOT_BIN="${STUB_BIN}/does-not-exist"
+
+    exec() { "${@}"; }
+
+    run main "${CHROOT_DIR}" "/seed.sh"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"WARNING:"* ]]
+    [[ "${output}" == *"falling back to normal chroot"* ]]
+    grep -q "^chroot ${CHROOT_DIR} /seed.sh" "${CALL_LOG}"
+}
+
+@test "init: main ignores SEEDER_FS_SYNC=false for releaser" {
+    _load_init_script
+    local helper="${STUB_BIN}/nosync-chroot"
+    cat > "${helper}" << 'EOF'
+#!/bin/bash
+echo "nosync-chroot $*" >> "${CALL_LOG}"
+EOF
+    chmod 0755 "${helper}"
+    export RUNNER_TYPE="releaser"
+    export SEEDER_FS_SYNC="false"
+    export NOSYNC_CHROOT_BIN="${helper}"
+
+    exec() { "${@}"; }
+
+    main "${CHROOT_DIR}" "/release.sh"
+
+    grep -q "^chroot ${CHROOT_DIR} /release.sh" "${CALL_LOG}"
+    ! grep -q "^nosync-chroot " "${CALL_LOG}"
+}
+
+@test "init: main uses plain chroot for seeder when SEEDER_FS_SYNC=true or unset" {
+    _load_init_script
+    local helper="${STUB_BIN}/nosync-chroot"
+    cat > "${helper}" << 'EOF'
+#!/bin/bash
+echo "nosync-chroot $*" >> "${CALL_LOG}"
+EOF
+    chmod 0755 "${helper}"
+    export RUNNER_TYPE="seeder"
+    export NOSYNC_CHROOT_BIN="${helper}"
+    unset SEEDER_FS_SYNC
+
+    exec() { "${@}"; }
+
+    main "${CHROOT_DIR}" "/seed.sh"
+    grep -q "^chroot ${CHROOT_DIR} /seed.sh" "${CALL_LOG}"
+    ! grep -q "^nosync-chroot " "${CALL_LOG}"
+
+    : > "${CALL_LOG}"
+    export SEEDER_FS_SYNC="true"
+    main "${CHROOT_DIR}" "/seed.sh"
+    grep -q "^chroot ${CHROOT_DIR} /seed.sh" "${CALL_LOG}"
+    ! grep -q "^nosync-chroot " "${CALL_LOG}"
+}
+
 # ===========================================================================
 # Structural checks
 # ===========================================================================

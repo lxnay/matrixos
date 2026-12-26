@@ -27,6 +27,16 @@
 # mounted.
 # Runner: seeder.
 #
+# SEEDER_FS_SYNC
+# Set to "false" to run seeder chroots via NOSYNC_CHROOT_BIN (seccomp-bpf
+# turning sync syscalls into no-ops). Ignored for releaser.
+# Runner: seeder.
+#
+# NOSYNC_CHROOT_BIN
+# Path to the standalone nosync-chroot helper binary used when
+# SEEDER_FS_SYNC="false". Falls back to plain chroot with a warning if absent.
+# Runner: seeder.
+#
 # RUNNER_TYPE
 # The type of the runner executing the seeding process. This is used to
 # determine who is calling us and act accordingly. For example, if the runner is the Releaser,
@@ -314,6 +324,14 @@ main() {
     setup_cgroups "${chroot_dir}"
 
     # Execute the target executable inside the chroot w/exec so it becomes PID 1.
+    if [ "${RUNNER_TYPE:-}" = "seeder" ] && [ "${SEEDER_FS_SYNC:-true}" = "false" ]; then
+        if [ -n "${NOSYNC_CHROOT_BIN:-}" ] && [ -f "${NOSYNC_CHROOT_BIN}" ] && [ -x "${NOSYNC_CHROOT_BIN}" ]; then
+            echo "init.sh: Disabling chroot fsync via seccomp-bpf (${NOSYNC_CHROOT_BIN})." >&2
+            exec "${NOSYNC_CHROOT_BIN}" "${chroot_dir}" "${target_exec}" "${@}"
+            return $?
+        fi
+        echo "WARNING: Seeder.FsSync=false requested, but nosync-chroot helper is unavailable; falling back to normal chroot." >&2
+    fi
     exec chroot "${chroot_dir}" "${target_exec}" "${@}"
 }
 

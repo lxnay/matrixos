@@ -84,7 +84,10 @@ type ISeeder interface {
 	SeederDoneFlagFile(name, chrootDir string) (string, error)
 	// IsSeederDone checks whether the seeder done-flag file exists.
 	IsSeederDone(name, chrootDir string) (bool, error)
-	// MarkSeederDone creates the done-flag file for the given seeder.
+	// CheckNoSyncDirty returns an error if a prior FsSync=false seed exited uncleanly.
+	CheckNoSyncDirty(name, chrootDir string) error
+	// MarkSeederDone flushes the chroot filesystem via syncfs, then durably
+	// creates the done-flag file and fsyncs its parent directory.
 	MarkSeederDone(name, chrootDir string) error
 
 	// --- Lifecycle / operations ---

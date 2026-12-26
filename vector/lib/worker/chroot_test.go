@@ -31,7 +31,7 @@ func TestRunInitChroot_SuccessAndEnvFiltering(t *testing.T) {
 		RunnerType: "releaser",
 		Name:       "/bin/echo",
 		Args:       []string{"hello"},
-		Env:        []string{"MATRIXOS_DEV_DIR=/old", "RUNNER_TYPE=old", "KEEP=1"},
+		Env:        []string{"MATRIXOS_DEV_DIR=/old", "RUNNER_TYPE=old", "SEEDER_FS_SYNC=false", "NOSYNC_CHROOT_BIN=/evil", "KEEP=1"},
 		Stdout:     &outBuf,
 		Stderr:     &errBuf,
 		ChrootRun: func(cmd *runner.ChrootCmd) error {
