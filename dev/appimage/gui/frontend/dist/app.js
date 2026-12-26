@@ -202,10 +202,11 @@
     sel.textContent = "";
     const chroots = Array.isArray(cachedChroots) ? cachedChroots : [];
     const flavors = Array.isArray(knownFlavors) ? knownFlavors : [];
-    if (chroots.length === 0 && flavors.length === 0) {
+    const showLiveFlavors = buildRunning && stage0Action === "build" && flavors.length > 0;
+    if (chroots.length === 0 && !showLiveFlavors) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "No chroots or flavors available";
+      opt.textContent = "No built chroots — run a build or click Refresh";
       sel.appendChild(opt);
       syncStage0Controls();
       return;
@@ -221,9 +222,9 @@
       }
       sel.appendChild(group);
     }
-    if (flavors.length > 0) {
+    if (showLiveFlavors) {
       const group = document.createElement("optgroup");
-      group.label = "Flavors (latest chroot)";
+      group.label = "Flavors (live build)";
       for (const f of flavors) {
         const opt = document.createElement("option");
         opt.value = f;
@@ -411,7 +412,7 @@
       $("run-state").textContent = running ? `Running: ${action}` : "Idle";
       $("clean-state").textContent = running ? `Busy (${action})` : "Idle";
     }
-    syncStage0Controls();
+    renderChrootSelect();
   }
 
   function setCleanRunning(running) {
@@ -615,7 +616,7 @@
 
     if (diskList.length > 0) {
       const group = document.createElement("optgroup");
-      group.label = "USB & EFI Drives (Read-Only Snapshot)";
+      group.label = "USB / EFI Drives (Read-Only Snapshot)";
       for (const d of diskList) {
         const label = [d.vendor, d.model].filter(Boolean).join(" ") || "Disk";
         const tags = [];
@@ -1031,6 +1032,7 @@
       }
     });
     $("btn-clean-stop").addEventListener("click", () => goApp().StopBuild());
+    $("btn-clean-copy").addEventListener("click", () => copyText($("clean-terminal").innerText, $("clean-terminal"), "Cleanup log"));
     $("btn-clean-clear").addEventListener("click", () => { $("clean-terminal").textContent = ""; });
     $("btn-wipe-cache").addEventListener("click", async () => {
       const dir = $("cacheDir").value.trim();
@@ -1087,6 +1089,7 @@
       }
     });
     $("btn-boot-stop").addEventListener("click", () => goApp().StopTestVM());
+    $("btn-boot-copy").addEventListener("click", () => copyText($("boot-terminal").innerText, $("boot-terminal"), "Test VM console output"));
     $("btn-boot-clear").addEventListener("click", () => { $("boot-terminal").textContent = ""; });
 
     $("btn-flash-img-refresh").addEventListener("click", refreshOutputImages);
@@ -1119,6 +1122,7 @@
       }
     });
     $("btn-flash-stop").addEventListener("click", () => goApp().StopFlash());
+    $("btn-flash-copy").addEventListener("click", () => copyText($("flash-terminal").innerText, $("flash-terminal"), "USB flash log"));
     $("btn-flash-clear").addEventListener("click", () => { $("flash-terminal").textContent = ""; });
   }
 

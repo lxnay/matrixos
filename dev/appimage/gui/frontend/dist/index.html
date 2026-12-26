@@ -12,7 +12,7 @@
       <div class="logo">M</div>
       <div>
         <h1>matrixOS Builder</h1>
-        <p class="subtitle">Stage 0 MicroVM · Boot &amp; Test · Flash USB</p>
+        <p class="subtitle">Build, test, and flash matrixOS images</p>
       </div>
     </div>
     <div id="preflight-badges" class="badges"></div>
@@ -250,7 +250,10 @@
         <div class="terminal-wrap">
           <div class="terminal-head">
             <span>Test VM Serial Console</span>
-            <button id="btn-boot-clear" class="btn btn-small">Clear</button>
+            <div class="terminal-tools">
+              <button type="button" id="btn-boot-copy" class="btn btn-small">Copy</button>
+              <button type="button" id="btn-boot-clear" class="btn btn-small">Clear</button>
+            </div>
           </div>
           <pre id="boot-terminal" class="terminal"></pre>
         </div>
@@ -305,7 +308,10 @@
         <div class="terminal-wrap">
           <div class="terminal-head">
             <span>USB Flash Log</span>
-            <button id="btn-flash-clear" class="btn btn-small">Clear</button>
+            <div class="terminal-tools">
+              <button type="button" id="btn-flash-copy" class="btn btn-small">Copy</button>
+              <button type="button" id="btn-flash-clear" class="btn btn-small">Clear</button>
+            </div>
           </div>
           <pre id="flash-terminal" class="terminal"></pre>
         </div>
@@ -381,7 +387,10 @@
         <div class="terminal-wrap">
           <div class="terminal-head">
             <span>Cleanup Log</span>
-            <button type="button" id="btn-clean-clear" class="btn btn-small">Clear</button>
+            <div class="terminal-tools">
+              <button type="button" id="btn-clean-copy" class="btn btn-small">Copy</button>
+              <button type="button" id="btn-clean-clear" class="btn btn-small">Clear</button>
+            </div>
           </div>
           <pre id="clean-terminal" class="terminal"></pre>
         </div>
