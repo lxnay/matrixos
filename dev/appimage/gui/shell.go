@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 
 const (
 	stage0ChrootsPrefix  = "__MATRIXOS_CHROOTS="
+	stage0ImagesPrefix   = "__MATRIXOS_STAGE0_IMAGES="
 	stage0ShellEOFPrefix = "__MATRIXOS_SHELL_EOF_"
 	defaultShellTerm     = "xterm-256color"
 	maxChrootTargetLen   = 128
@@ -54,6 +56,12 @@ var (
 type ChrootEntry struct {
 	Name   string `json:"name"`
 	Status string `json:"status"` // "done", "partial", or ""
+}
+
+// Stage0ImageEntry describes a staged image artifact discovered inside workspace.img.
+type Stage0ImageEntry struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
 }
 
 func isValidChrootTarget(target string) bool {
@@ -191,39 +199,50 @@ func parseChrootsSentinel(line string) ([]ChrootEntry, bool) {
 	return entries, true
 }
 
-// LoadChrootsCache reads cached workspace chroot names from <cacheDir>/chroots.json.
-func LoadChrootsCache(cacheDir string) []ChrootEntry {
+func parseStage0ImagesSentinel(line string) ([]Stage0ImageEntry, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, stage0ImagesPrefix) {
+		return nil, false
+	}
+	payload := strings.TrimPrefix(trimmed, stage0ImagesPrefix)
+	if payload == "" {
+		return []Stage0ImageEntry{}, true
+	}
+	seen := make(map[string]bool)
+	var entries []Stage0ImageEntry
+	for _, item := range strings.Split(payload, ",") {
+		name, sizeStr, hasColon := strings.Cut(item, ":")
+		if !hasColon || !isValidChrootTarget(name) || seen[name] {
+			continue
+		}
+		sz, err := strconv.ParseInt(sizeStr, 10, 64)
+		if err != nil || sz < 0 {
+			continue
+		}
+		seen[name] = true
+		entries = append(entries, Stage0ImageEntry{Name: name, Size: sz})
+	}
+	return entries, true
+}
+
+func readCacheFile(cacheDir, fileName string) ([]byte, bool) {
 	cleanCache, exists, err := validateSafeHostDir(cacheDir)
 	if err != nil || !exists {
-		return nil
+		return nil, false
 	}
-	p := filepath.Join(cleanCache, "chroots.json")
+	p := filepath.Join(cleanCache, fileName)
 	info, err := os.Lstat(p)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil
+		return nil, false
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var entries []ChrootEntry
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil
-	}
-	out := make([]ChrootEntry, 0, len(entries))
-	for _, e := range entries {
-		if isValidChrootTarget(e.Name) {
-			if e.Status != "done" && e.Status != "partial" {
-				e.Status = ""
-			}
-			out = append(out, e)
-		}
-	}
-	return out
+	return data, true
 }
 
-// SaveChrootsCache atomically writes <cacheDir>/chroots.json with mode 0600.
-func SaveChrootsCache(cacheDir string, entries []ChrootEntry) error {
+func writeJSONCacheFile(cacheDir, fileName string, v any) error {
 	cleanCache, exists, err := validateSafeHostDir(cacheDir)
 	if err != nil {
 		return err
@@ -233,18 +252,15 @@ func SaveChrootsCache(cacheDir string, entries []ChrootEntry) error {
 			return err
 		}
 	}
-	dst := filepath.Join(cleanCache, "chroots.json")
+	dst := filepath.Join(cleanCache, fileName)
 	if info, err := os.Lstat(dst); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("refusing non-regular chroots cache path: %s", dst)
+		return fmt.Errorf("refusing non-regular cache path: %s", dst)
 	}
-	if entries == nil {
-		entries = []ChrootEntry{}
-	}
-	data, err := json.Marshal(entries)
+	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(cleanCache, ".chroots-*.json")
+	tmp, err := os.CreateTemp(cleanCache, ".cache-*.json")
 	if err != nil {
 		return err
 	}
@@ -271,6 +287,63 @@ func SaveChrootsCache(cacheDir string, entries []ChrootEntry) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// LoadChrootsCache reads cached workspace chroot names from <cacheDir>/chroots.json.
+func LoadChrootsCache(cacheDir string) []ChrootEntry {
+	data, ok := readCacheFile(cacheDir, "chroots.json")
+	if !ok {
+		return nil
+	}
+	var entries []ChrootEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil
+	}
+	out := make([]ChrootEntry, 0, len(entries))
+	for _, e := range entries {
+		if isValidChrootTarget(e.Name) {
+			if e.Status != "done" && e.Status != "partial" {
+				e.Status = ""
+			}
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// SaveChrootsCache atomically writes <cacheDir>/chroots.json with mode 0600.
+func SaveChrootsCache(cacheDir string, entries []ChrootEntry) error {
+	if entries == nil {
+		entries = []ChrootEntry{}
+	}
+	return writeJSONCacheFile(cacheDir, "chroots.json", entries)
+}
+
+// LoadStage0ImagesCache reads cached workspace staged images from <cacheDir>/stage0-images.json.
+func LoadStage0ImagesCache(cacheDir string) []Stage0ImageEntry {
+	data, ok := readCacheFile(cacheDir, "stage0-images.json")
+	if !ok {
+		return nil
+	}
+	var entries []Stage0ImageEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil
+	}
+	out := make([]Stage0ImageEntry, 0, len(entries))
+	for _, e := range entries {
+		if isValidChrootTarget(e.Name) && e.Size >= 0 {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// SaveStage0ImagesCache atomically writes <cacheDir>/stage0-images.json with mode 0600.
+func SaveStage0ImagesCache(cacheDir string, entries []Stage0ImageEntry) error {
+	if entries == nil {
+		entries = []Stage0ImageEntry{}
+	}
+	return writeJSONCacheFile(cacheDir, "stage0-images.json", entries)
 }
 
 func resolveSelfExecutable() (string, error) {
@@ -365,21 +438,13 @@ func ensureExistingWorkspace(cacheDir string) (string, error) {
 	return wsPath, nil
 }
 
-// RunInteractiveEnter boots Stage 0 interactively and runs `vector dev enter <target>`.
-func (r *Stage0Runner) RunInteractiveEnter(ctx context.Context, cfg BuilderConfig, target string) error {
-	if !isValidChrootTarget(target) {
-		return fmt.Errorf("invalid chroot target %q", target)
-	}
-	if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
-		return err
-	}
+func (r *Stage0Runner) runInteractiveStage0(ctx context.Context, action string, cfg BuilderConfig) error {
 	rows, cols := getHostTermSize(int(os.Stdin.Fd()))
-	cfg.EnterTarget = target
 	cfg.EnterTerm = sanitizeTerm(os.Getenv("TERM"))
 	cfg.EnterRows = rows
 	cfg.EnterCols = cols
 
-	prep, err := r.prepareStage0Run("enter", cfg, time.Now())
+	prep, err := r.prepareStage0Run(action, cfg, time.Now())
 	if err != nil {
 		return err
 	}
@@ -395,9 +460,32 @@ func (r *Stage0Runner) RunInteractiveEnter(ctx context.Context, cfg BuilderConfi
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("interactive chroot session exited with error: %w", err)
+		label := "Stage 0 shell"
+		if action == "enter" {
+			label = "chroot"
+		}
+		return fmt.Errorf("interactive %s session exited with error: %w", label, err)
 	}
 	return nil
+}
+
+// RunInteractiveEnter boots Stage 0 interactively and runs `vector dev enter <target>`.
+func (r *Stage0Runner) RunInteractiveEnter(ctx context.Context, cfg BuilderConfig, target string) error {
+	if !isValidChrootTarget(target) {
+		return fmt.Errorf("invalid chroot target %q", target)
+	}
+	if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
+		return err
+	}
+	cfg.EnterTarget = target
+	return r.runInteractiveStage0(ctx, "enter", cfg)
+}
+
+// RunInteractiveStage0Shell boots Stage 0 interactively into a login bash shell
+// for manual operations.
+func (r *Stage0Runner) RunInteractiveStage0Shell(ctx context.Context, cfg BuilderConfig) error {
+	cfg.EnterTarget = ""
+	return r.runInteractiveStage0(ctx, "shell", cfg)
 }
 
 func generateShellNonce() (string, error) {
@@ -457,12 +545,7 @@ func streamAttachOutput(r io.Reader, w io.Writer, sentinelStr string) error {
 	}
 }
 
-// RunAttach connects the host terminal to the running Stage 0 VM's live shell
-// socket and enters target via `vector dev enter --skiplock`.
-func RunAttach(ctx context.Context, cacheDir, target string) error {
-	if !isValidChrootTarget(target) {
-		return fmt.Errorf("invalid chroot target %q", target)
-	}
+func runAttachSession(ctx context.Context, cacheDir, cmd, target string) error {
 	cleanCache, exists, err := validateSafeHostDir(cacheDir)
 	if err != nil {
 		return err
@@ -491,7 +574,7 @@ func RunAttach(ctx context.Context, cacheDir, target string) error {
 
 	term := sanitizeTerm(os.Getenv("TERM"))
 	rows, cols := getHostTermSize(int(os.Stdin.Fd()))
-	handshake := fmt.Sprintf("ENTER %s %s %d %d %s\n", target, term, rows, cols, nonce)
+	handshake := fmt.Sprintf("%s %s %s %d %d %s\n", cmd, target, term, rows, cols, nonce)
 	if _, err := io.WriteString(conn, handshake); err != nil {
 		return fmt.Errorf("failed to send shell handshake: %w", err)
 	}
@@ -513,4 +596,19 @@ func RunAttach(ctx context.Context, cacheDir, target string) error {
 	}()
 
 	return streamAttachOutput(conn, os.Stdout, sentinel)
+}
+
+// RunAttach connects the host terminal to the running Stage 0 VM's live shell
+// socket and enters target via `vector dev enter --skiplock`.
+func RunAttach(ctx context.Context, cacheDir, target string) error {
+	if !isValidChrootTarget(target) {
+		return fmt.Errorf("invalid chroot target %q", target)
+	}
+	return runAttachSession(ctx, cacheDir, "ENTER", target)
+}
+
+// RunAttachStage0Shell connects the host terminal to the running Stage 0 VM's
+// live shell socket and opens a login bash shell for manual operations.
+func RunAttachStage0Shell(ctx context.Context, cacheDir string) error {
+	return runAttachSession(ctx, cacheDir, "SHELL", "-")
 }

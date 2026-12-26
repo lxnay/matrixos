@@ -572,3 +572,100 @@ func TestWipeWorkspaceCacheRespectsLock(t *testing.T) {
 		t.Fatalf("expected WipeWorkspaceCache to succeed after lock release: %v", err)
 	}
 }
+
+func TestPrepareStage0RunShell(t *testing.T) {
+	assetsDir := t.TempDir()
+	for _, f := range []string{"vmlinuz", "initrd.img", "rootfs.squashfs"} {
+		if err := os.WriteFile(filepath.Join(assetsDir, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assets := AssetPaths{
+		AssetsDir: assetsDir,
+		Kernel:    filepath.Join(assetsDir, "vmlinuz"),
+		Initrd:    filepath.Join(assetsDir, "initrd.img"),
+		Rootfs:    filepath.Join(assetsDir, "rootfs.squashfs"),
+		QemuBin:   "/bin/true",
+	}
+	r := NewStage0Runner(assets)
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+	cfg.DiskSizeGiB = 20
+	cfg.VMMemoryGiB = 2
+	cfg.VMCPUs = 2
+	cfg.UseKVM = false
+
+	// Existing host distfiles should be mounted; non-existent ones skipped.
+	distDir := filepath.Join(cfg.CacheDir, "seeder", "distfiles")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prep, err := r.prepareStage0Run("shell", cfg, time.Now())
+	if err != nil {
+		t.Fatalf("prepareStage0Run(shell) failed: %v", err)
+	}
+	defer prep.close()
+
+	if prep.logF != nil || prep.logPath != "" {
+		t.Fatalf("expected no log file for interactive shell, got %q", prep.logPath)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.CacheDir, "workspace.img")); err != nil {
+		t.Fatalf("expected workspace.img created for shell action: %v", err)
+	}
+	runEnv, err := os.ReadFile(filepath.Join(prep.cfgShare, "run.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(runEnv), "ACTION=shell\n") || strings.Contains(string(runEnv), "ENTER_TARGET=") {
+		t.Fatalf("unexpected run.env for shell:\n%s", string(runEnv))
+	}
+	joined := strings.Join(prep.qemuArgs, " ")
+	if !strings.Contains(joined, "-chardev stdio,id=char0,signal=off -serial chardev:char0") {
+		t.Fatalf("expected interactive chardev for shell, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "mount_tag=hostdistfiles") {
+		t.Fatalf("expected existing hostdistfiles mounted for shell, got:\n%s", joined)
+	}
+}
+
+func TestRunCleanRejectsCleanChrootsOnHostOnlyTarget(t *testing.T) {
+	r := NewStage0Runner(AssetPaths{})
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+	img := filepath.Join(cfg.OutputDir, "keep.img")
+	if err := os.WriteFile(img, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CleanChroots = []string{"bedrock-20261221"}
+	res := r.RunClean(context.Background(), cfg, []string{"host-images"}, nil)
+	if res.Success || !strings.Contains(res.Error, "chroots") {
+		t.Fatalf("expected RunClean(host-images + CleanChroots) to fail, got: %+v", res)
+	}
+	cfg.CleanChroots = nil
+	cfg.CleanImages = []string{"drop.img.xz"}
+	res = r.RunClean(context.Background(), cfg, []string{"host-images"}, nil)
+	if res.Success || !strings.Contains(res.Error, "images") {
+		t.Fatalf("expected RunClean(host-images + CleanImages) to fail, got: %+v", res)
+	}
+	if _, err := os.Stat(img); err != nil {
+		t.Fatalf("expected %s preserved when validation fails: %v", img, err)
+	}
+
+	ws := filepath.Join(cfg.CacheDir, "workspace.img")
+	imgCache := filepath.Join(cfg.CacheDir, "stage0-images.json")
+	if err := os.WriteFile(ws, []byte("ws"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgCache, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.WipeWorkspaceCache(cfg.CacheDir); err != nil {
+		t.Fatalf("WipeWorkspaceCache failed: %v", err)
+	}
+	if _, err := os.Stat(imgCache); !os.IsNotExist(err) {
+		t.Fatalf("expected stage0-images.json removed on WipeWorkspaceCache, got err=%v", err)
+	}
+}

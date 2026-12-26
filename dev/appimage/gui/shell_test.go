@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -78,6 +81,34 @@ func TestParseChrootsSentinelAndCache(t *testing.T) {
 	got := LoadChrootsCache(cacheDir)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadChrootsCache = %+v, want %+v", got, want)
+	}
+
+	imgEntries, ok := parseStage0ImagesSentinel("__MATRIXOS_STAGE0_IMAGES=a-20261221.img.xz:1234,a-20261221.img.xz:999,../bad:10,neg.img:-5,b.qcow2:0")
+	if !ok {
+		t.Fatal("expected stage0 images sentinel match")
+	}
+	wantImgs := []Stage0ImageEntry{
+		{Name: "a-20261221.img.xz", Size: 1234},
+		{Name: "b.qcow2", Size: 0},
+	}
+	if !reflect.DeepEqual(imgEntries, wantImgs) {
+		t.Fatalf("parseStage0ImagesSentinel = %+v, want %+v", imgEntries, wantImgs)
+	}
+	if empty, ok := parseStage0ImagesSentinel("__MATRIXOS_STAGE0_IMAGES="); !ok || len(empty) != 0 {
+		t.Fatalf("empty images sentinel failed: ok=%t entries=%v", ok, empty)
+	}
+	if err := SaveStage0ImagesCache(cacheDir, imgEntries); err != nil {
+		t.Fatalf("SaveStage0ImagesCache failed: %v", err)
+	}
+	imgInfo, err := os.Stat(filepath.Join(cacheDir, "stage0-images.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imgInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("stage0-images.json mode = %o, want 0600", imgInfo.Mode().Perm())
+	}
+	if gotImgs := LoadStage0ImagesCache(cacheDir); !reflect.DeepEqual(gotImgs, wantImgs) {
+		t.Fatalf("LoadStage0ImagesCache = %+v, want %+v", gotImgs, wantImgs)
 	}
 }
 
@@ -176,5 +207,46 @@ func TestStreamAttachOutputStripsSplitSentinel(t *testing.T) {
 	want := "echo __MATRIXOS_SHELL_EOF__\r\nhello world\r\n"
 	if out.String() != want {
 		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunAttachStage0ShellHandshake(t *testing.T) {
+	cacheDir := t.TempDir()
+	runDir, err := stage0RunDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(runDir, "stage0-shell.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	gotLine := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil {
+			return
+		}
+		gotLine <- strings.TrimRight(line, "\r\n")
+		fields := strings.Split(strings.TrimRight(line, "\r\n"), " ")
+		if len(fields) == 6 {
+			_, _ = io.WriteString(conn, "shell-ready\r\n"+stage0ShellEOFPrefix+fields[5]+"__\r\n")
+		}
+	}()
+
+	if err := RunAttachStage0Shell(context.Background(), cacheDir); err != nil {
+		t.Fatalf("RunAttachStage0Shell failed: %v", err)
+	}
+	line := <-gotLine
+	fields := strings.Split(line, " ")
+	if len(fields) != 6 || fields[0] != "SHELL" || fields[1] != "-" || len(fields[5]) != 32 {
+		t.Fatalf("unexpected SHELL handshake: %q", line)
 	}
 }

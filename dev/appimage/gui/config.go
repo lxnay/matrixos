@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,10 +61,12 @@ type BuilderConfig struct {
 	CacheDir     string   `json:"cacheDir"`
 	OutputDir    string   `json:"outputDir"`
 	CleanTargets []string `json:"cleanTargets,omitempty"` // ephemeral for action="clean"; not saved to INI
+	CleanChroots []string `json:"cleanChroots,omitempty"` // ephemeral for action="clean"; not saved to INI
+	CleanImages  []string `json:"cleanImages,omitempty"`  // ephemeral for action="clean"; not saved to INI
 	EnterTarget  string   `json:"-"`                      // ephemeral for action="enter"
-	EnterTerm    string   `json:"-"`                      // ephemeral for action="enter"
-	EnterRows    int      `json:"-"`                      // ephemeral for action="enter"
-	EnterCols    int      `json:"-"`                      // ephemeral for action="enter"
+	EnterTerm    string   `json:"-"`                      // ephemeral for action="enter"|"shell"
+	EnterRows    int      `json:"-"`                      // ephemeral for action="enter"|"shell"
+	EnterCols    int      `json:"-"`                      // ephemeral for action="enter"|"shell"
 }
 
 // loadBaseMatrixConfig discovers conf/matrixos.conf via the .matrixos marker
@@ -261,26 +264,53 @@ func isValidFlavor(f string) bool {
 	return f != "" && flavorRe.MatchString(f) && !strings.Contains(f, "..")
 }
 
+func validateTermOptions(term string, rows, cols int) error {
+	if term != "" && (len(term) > 64 || !shellTermRe.MatchString(term)) {
+		return fmt.Errorf("invalid terminal type %q", term)
+	}
+	if rows < 0 || rows > maxTermSize || cols < 0 || cols > maxTermSize {
+		return fmt.Errorf("invalid terminal size %dx%d", rows, cols)
+	}
+	return nil
+}
+
 // Validate checks all fields before serializing to run.env or 99-appimage.conf.
 func (c BuilderConfig) Validate(action string) error {
 	switch action {
 	case "build", "check", "clean-chroots", "list-chroots":
 	case "clean":
-		if _, err := validateStage0CleanTargets(c.CleanTargets); err != nil {
+		s0, err := validateStage0CleanTargets(c.CleanTargets)
+		if err != nil {
+			return err
+		}
+		if _, err := normalizeAndValidateCleanChroots(s0, c.CleanChroots); err != nil {
+			return err
+		}
+		if _, err := normalizeAndValidateCleanImages(s0, c.CleanImages); err != nil {
 			return err
 		}
 	case "enter":
 		if !isValidChrootTarget(c.EnterTarget) {
 			return fmt.Errorf("invalid enter target %q", c.EnterTarget)
 		}
-		if c.EnterTerm != "" && !shellTermRe.MatchString(c.EnterTerm) {
-			return fmt.Errorf("invalid terminal type %q", c.EnterTerm)
+		if err := validateTermOptions(c.EnterTerm, c.EnterRows, c.EnterCols); err != nil {
+			return err
 		}
-		if c.EnterRows < 0 || c.EnterRows > maxTermSize || c.EnterCols < 0 || c.EnterCols > maxTermSize {
-			return fmt.Errorf("invalid terminal size %dx%d", c.EnterRows, c.EnterCols)
+	case "shell":
+		if c.EnterTarget != "" {
+			return errors.New("enter target is not valid for shell action")
+		}
+		if err := validateTermOptions(c.EnterTerm, c.EnterRows, c.EnterCols); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("invalid action %q", action)
+	}
+	if action != "clean" && len(c.CleanChroots) > 0 {
+		return errors.New("cleanChroots is only valid for clean action")
+	}
+	if action != "clean" && len(c.CleanImages) > 0 {
+		return errors.New("cleanImages is only valid for clean action")
 	}
 	switch c.Subcommand {
 	case "all", "seeds", "releases", "images":
@@ -399,11 +429,23 @@ func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 			return "", err
 		}
 		lines = append(lines, "CLEAN_TARGETS="+strings.Join(s0, ","))
+		if cleanChroots, err := normalizeAndValidateCleanChroots(s0, c.CleanChroots); err != nil {
+			return "", err
+		} else if len(cleanChroots) > 0 {
+			lines = append(lines, "CLEAN_CHROOTS="+strings.Join(cleanChroots, ","))
+		}
+		if cleanImages, err := normalizeAndValidateCleanImages(s0, c.CleanImages); err != nil {
+			return "", err
+		} else if len(cleanImages) > 0 {
+			lines = append(lines, "CLEAN_IMAGES="+strings.Join(cleanImages, ","))
+		}
 	}
-	if action == "enter" {
+	if action == "enter" || action == "shell" {
 		rows, cols := clampTermSize(c.EnterRows, c.EnterCols)
+		if action == "enter" {
+			lines = append(lines, "ENTER_TARGET="+c.EnterTarget)
+		}
 		lines = append(lines,
-			"ENTER_TARGET="+c.EnterTarget,
 			"ENTER_TERM="+sanitizeTerm(c.EnterTerm),
 			"ENTER_ROWS="+strconv.Itoa(rows),
 			"ENTER_COLS="+strconv.Itoa(cols),

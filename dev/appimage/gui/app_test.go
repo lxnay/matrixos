@@ -105,6 +105,28 @@ func TestAppStartCleanGuardsAndHostOnly(t *testing.T) {
 	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"bogus"}}); err == nil {
 		t.Fatal("expected error for unknown cleanup target")
 	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"logs"}, CleanChroots: []string{"bedrock-20261221"}}); err == nil {
+		t.Fatal("expected error for CleanChroots without chroots target")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"chroots"}, CleanChroots: []string{"../evil"}}); err == nil {
+		t.Fatal("expected error for invalid CleanChroots name")
+	}
+	cfgWithChroots := cfg
+	cfgWithChroots.CleanChroots = []string{"bedrock-20261221"}
+	if err := a.StartClean(CleanRequest{Config: cfgWithChroots, Targets: []string{"chroots"}}); err == nil {
+		t.Fatal("expected error when CleanChroots is set on Config instead of CleanRequest")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"logs"}, CleanImages: []string{"a.img.xz"}}); err == nil {
+		t.Fatal("expected error for CleanImages without images target")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"images"}, CleanImages: []string{"../evil.img"}}); err == nil {
+		t.Fatal("expected error for invalid CleanImages name")
+	}
+	cfgWithImages := cfg
+	cfgWithImages.CleanImages = []string{"a.img.xz"}
+	if err := a.StartClean(CleanRequest{Config: cfgWithImages, Targets: []string{"images"}}); err == nil {
+		t.Fatal("expected error when CleanImages is set on Config instead of CleanRequest")
+	}
 
 	// Refuse host-images cleanup while Boot & Test or Flash USB is active.
 	_, cancelFlash, ok := a.flasher.tryStart(context.Background())
@@ -178,6 +200,9 @@ func TestAppOpenChrootShellGuards(t *testing.T) {
 	defer a.runner.finish(cancel)
 	if err := a.OpenChrootShell(cfg, "00-bedrock"); err == nil || !strings.Contains(err.Error(), "clean is running") {
 		t.Fatalf("expected busy clean error, got %v", err)
+	}
+	if err := a.OpenStage0Shell(cfg); err == nil || !strings.Contains(err.Error(), "clean is running") {
+		t.Fatalf("expected busy clean error for OpenStage0Shell, got %v", err)
 	}
 }
 

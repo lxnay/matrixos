@@ -329,6 +329,22 @@ func (a *App) StartClean(req CleanRequest) error {
 	if err != nil {
 		return err
 	}
+	if len(req.Config.CleanChroots) > 0 {
+		return errors.New("specify CleanChroots on CleanRequest, not Config")
+	}
+	if len(req.Config.CleanImages) > 0 {
+		return errors.New("specify CleanImages on CleanRequest, not Config")
+	}
+	cleanChroots, cerr := normalizeAndValidateCleanChroots(s0Targets, req.CleanChroots)
+	if cerr != nil {
+		return cerr
+	}
+	cleanImages, ierr := normalizeAndValidateCleanImages(s0Targets, req.CleanImages)
+	if ierr != nil {
+		return ierr
+	}
+	req.Config.CleanChroots = cleanChroots
+	req.Config.CleanImages = cleanImages
 	if len(s0Targets) > 0 {
 		s0Cfg := req.Config
 		s0Cfg.CleanTargets = s0Targets
@@ -411,11 +427,17 @@ func (a *App) ListChroots(cacheDir string) []ChrootEntry {
 	return LoadChrootsCache(cacheDir)
 }
 
-// RefreshChroots boots Stage 0 briefly (when workspace.img exists) to refresh chroots.json.
+// ListStage0Images returns cached workspace staged image entries from stage0-images.json.
+func (a *App) ListStage0Images(cacheDir string) []Stage0ImageEntry {
+	return LoadStage0ImagesCache(cacheDir)
+}
+
+// RefreshChroots boots Stage 0 briefly (when workspace.img exists) to refresh chroots.json and stage0-images.json.
 func (a *App) RefreshChroots(cfg BuilderConfig) ([]ChrootEntry, error) {
 	if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
 		if strings.Contains(err.Error(), "no workspace.img") {
 			_ = SaveChrootsCache(cfg.CacheDir, []ChrootEntry{})
+			_ = SaveStage0ImagesCache(cfg.CacheDir, []Stage0ImageEntry{})
 			return []ChrootEntry{}, nil
 		}
 		return nil, err
@@ -448,14 +470,7 @@ func (a *App) RefreshChroots(cfg BuilderConfig) ([]ChrootEntry, error) {
 	return LoadChrootsCache(cfg.CacheDir), nil
 }
 
-// OpenChrootShell opens a host terminal running an interactive `vector dev enter`
-// session for target — live-attaching when a build is running or booting Stage 0
-// interactively when idle.
-func (a *App) OpenChrootShell(cfg BuilderConfig, target string) error {
-	target = strings.TrimSpace(target)
-	if !isValidChrootTarget(target) {
-		return fmt.Errorf("invalid chroot target %q", target)
-	}
+func (a *App) openStage0Terminal(cfg BuilderConfig, chrootTarget string) error {
 	self, err := resolveSelfExecutable()
 	if err != nil {
 		return err
@@ -470,23 +485,33 @@ func (a *App) OpenChrootShell(cfg BuilderConfig, target string) error {
 			self,
 			"--attach",
 			"--cache=" + cfg.CacheDir,
-			"--chroot=" + target,
+		}
+		if chrootTarget != "" {
+			args = append(args, "--chroot="+chrootTarget)
+		} else {
+			args = append(args, "--stage0")
 		}
 	} else {
-		if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
-			return err
+		mode := "shell"
+		if chrootTarget != "" {
+			if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
+				return err
+			}
+			mode = "enter"
 		}
 		args = []string{
 			self,
 			"--headless",
-			"--action=enter",
-			"--chroot=" + target,
+			"--action=" + mode,
 			"--cache=" + cfg.CacheDir,
 			"--out=" + cfg.OutputDir,
 			"--mem=" + strconv.Itoa(cfg.VMMemoryGiB),
 			"--cpus=" + strconv.Itoa(cfg.VMCPUs),
 			"--disk-gib=" + strconv.Itoa(cfg.DiskSizeGiB),
 			"--private-keys=" + strings.TrimSpace(cfg.PrivateKeysDir),
+		}
+		if chrootTarget != "" {
+			args = append(args, "--chroot="+chrootTarget)
 		}
 		if trimmedRepo := strings.TrimSpace(cfg.LocalRepoPath); trimmedRepo != "" {
 			args = append(args, "--local-repo="+trimmedRepo)
@@ -496,6 +521,23 @@ func (a *App) OpenChrootShell(cfg BuilderConfig, target string) error {
 		}
 	}
 	return LaunchTerminal(args)
+}
+
+// OpenChrootShell opens a host terminal running an interactive `vector dev enter`
+// session for target — live-attaching when a build is running or booting Stage 0
+// interactively when idle.
+func (a *App) OpenChrootShell(cfg BuilderConfig, target string) error {
+	target = strings.TrimSpace(target)
+	if !isValidChrootTarget(target) {
+		return fmt.Errorf("invalid chroot target %q", target)
+	}
+	return a.openStage0Terminal(cfg, target)
+}
+
+// OpenStage0Shell opens a host terminal attached to a Stage 0 VM login shell —
+// live-attaching when a build is running or booting Stage 0 interactively when idle.
+func (a *App) OpenStage0Shell(cfg BuilderConfig) error {
+	return a.openStage0Terminal(cfg, "")
 }
 
 // WipeWorkspaceCache removes the persistent workspace.img file when idle.

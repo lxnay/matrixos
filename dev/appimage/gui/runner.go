@@ -624,9 +624,11 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 	if err := os.Remove(ws); err != nil {
 		return err
 	}
-	chrootsCache := filepath.Join(cleanDir, "chroots.json")
-	if cinfo, cerr := os.Lstat(chrootsCache); cerr == nil && cinfo.Mode().IsRegular() {
-		_ = os.Remove(chrootsCache)
+	for _, cacheFile := range []string{"chroots.json", "stage0-images.json"} {
+		p := filepath.Join(cleanDir, cacheFile)
+		if cinfo, cerr := os.Lstat(p); cerr == nil && cinfo.Mode().IsRegular() {
+			_ = os.Remove(p)
+		}
 	}
 	return nil
 }
@@ -683,7 +685,8 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		p.close()
 		return nil, fmt.Errorf("failed to prepare workspace disk: %w", err)
 	}
-	if action != "enter" {
+	interactive := action == "enter" || action == "shell"
+	if !interactive {
 		logsDir := filepath.Join(cfg.CacheDir, "logs")
 		if err := os.MkdirAll(logsDir, 0o755); err != nil {
 			p.close()
@@ -715,7 +718,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		return nil, fmt.Errorf("failed to write run.env: %w", err)
 	}
 	var binpkgsDir, distfilesDir, downloadsDir string
-	if action == "build" || action == "check" || action == "enter" {
+	if action == "build" || action == "check" || interactive {
 		b, dist, dl, err := resolveHostSeederCaches(cfg)
 		if err != nil {
 			p.close()
@@ -763,7 +766,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	}
 
 	var localRepoDir, privateDir, shellSock string
-	if action == "build" || action == "check" || action == "enter" {
+	if action == "build" || action == "check" || interactive {
 		localRepoDir = cfg.LocalRepoPath
 		privateDir = strings.TrimSpace(cfg.PrivateKeysDir)
 	}
@@ -797,7 +800,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		MemoryGiB:     cfg.VMMemoryGiB,
 		CPUs:          cfg.VMCPUs,
 		UseKVM:        p.useKVM,
-		Interactive:   action == "enter",
+		Interactive:   interactive,
 		ShellSocket:   shellSock,
 	})
 	if err != nil {
@@ -808,7 +811,14 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	return p, nil
 }
 
-func execStage0Qemu(ctx context.Context, qemuBin string, args []string, writeLine func(string), onChroots func([]ChrootEntry)) (gotSentinel bool, code int, waitErr error) {
+func execStage0Qemu(
+	ctx context.Context,
+	qemuBin string,
+	args []string,
+	writeLine func(string),
+	onChroots func([]ChrootEntry),
+	onImages func([]Stage0ImageEntry),
+) (gotSentinel bool, code int, waitErr error) {
 	cmd := exec.CommandContext(ctx, qemuBin, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
@@ -840,6 +850,10 @@ func execStage0Qemu(ctx context.Context, qemuBin string, args []string, writeLin
 				} else if entries, ok := parseChrootsSentinel(trimmed); ok {
 					if onChroots != nil {
 						onChroots(entries)
+					}
+				} else if imgs, ok := parseStage0ImagesSentinel(trimmed); ok {
+					if onImages != nil {
+						onImages(imgs)
 					}
 				} else {
 					writeLine(trimmed)
@@ -904,9 +918,14 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 	writeLine(fmt.Sprintf("[host] Starting Stage 0 MicroVM (action=%s, kvm=%t, mem=%dG, cpus=%d)", action, prep.useKVM, cfg.VMMemoryGiB, cfg.VMCPUs))
 	writeLine(fmt.Sprintf("[host] Log file: %s", prep.logPath))
 
-	gotSentinel, code, waitErr := execStage0Qemu(runCtx, r.assets.QemuBin, prep.qemuArgs, writeLine, func(entries []ChrootEntry) {
-		_ = SaveChrootsCache(cfg.CacheDir, entries)
-	})
+	gotSentinel, code, waitErr := execStage0Qemu(
+		runCtx,
+		r.assets.QemuBin,
+		prep.qemuArgs,
+		writeLine,
+		func(entries []ChrootEntry) { _ = SaveChrootsCache(cfg.CacheDir, entries) },
+		func(imgs []Stage0ImageEntry) { _ = SaveStage0ImagesCache(cfg.CacheDir, imgs) },
+	)
 	finalizeRunResult(&result, start, cfg.OutputDir, runCtx.Err() != nil, gotSentinel, code, waitErr)
 	return result
 }
@@ -933,9 +952,22 @@ func (r *Stage0Runner) runCleanWithCtx(runCtx context.Context, cfg BuilderConfig
 	}
 	res.Targets = append(append([]string(nil), s0Targets...), hostTargets...)
 
+	cleanChroots, cerr := normalizeAndValidateCleanChroots(s0Targets, cfg.CleanChroots)
+	if cerr != nil {
+		res.Error = cerr.Error()
+		return res
+	}
+	cleanImages, ierr := normalizeAndValidateCleanImages(s0Targets, cfg.CleanImages)
+	if ierr != nil {
+		res.Error = ierr.Error()
+		return res
+	}
+
 	if len(s0Targets) > 0 {
 		s0Cfg := cfg
 		s0Cfg.CleanTargets = append([]string(nil), s0Targets...)
+		s0Cfg.CleanChroots = cleanChroots
+		s0Cfg.CleanImages = cleanImages
 		if verr := s0Cfg.Validate("clean"); verr != nil {
 			res.Error = verr.Error()
 			return res

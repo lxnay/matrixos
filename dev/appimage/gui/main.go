@@ -27,6 +27,7 @@ func runAttach(args []string) int {
 	fsFlags.SetOutput(io.Discard)
 	cacheDir := fsFlags.String("cache", "", "Host cache directory storing active Stage 0 socket")
 	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter via vector dev enter --skiplock")
+	stage0Shell := fsFlags.Bool("stage0", false, "Attach to a login shell in the active Stage 0 VM")
 	if err := fsFlags.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		return 2
@@ -34,13 +35,20 @@ func runAttach(args []string) int {
 	if strings.TrimSpace(*cacheDir) == "" {
 		*cacheDir = DefaultConfig().CacheDir
 	}
-	if strings.TrimSpace(*chrootTarget) == "" {
-		fmt.Fprintln(os.Stderr, "ERROR: --chroot is required for --attach")
+	target := strings.TrimSpace(*chrootTarget)
+	if *stage0Shell == (target != "") {
+		fmt.Fprintln(os.Stderr, "ERROR: specify exactly one of --chroot or --stage0 for --attach")
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	if err := RunAttach(ctx, *cacheDir, strings.TrimSpace(*chrootTarget)); err != nil {
+	var err error
+	if *stage0Shell {
+		err = RunAttachStage0Shell(ctx, *cacheDir)
+	} else {
+		err = RunAttach(ctx, *cacheDir, target)
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		return 1
 	}
@@ -50,8 +58,10 @@ func runAttach(args []string) int {
 func runHeadless(args []string) int {
 	fsFlags := flag.NewFlagSet("headless", flag.ContinueOnError)
 	fsFlags.SetOutput(io.Discard)
-	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, enter")
+	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, enter, shell")
 	cleanTargets := fsFlags.String("clean-targets", "", "Comma-separated cleanup targets for --action=clean: chroots,releases,ostree,images,logs,host-images,host-logs")
+	cleanChroots := fsFlags.String("clean-chroots", "", "Optional comma-separated seed chroot directory names to remove when chroots is in --clean-targets")
+	cleanImages := fsFlags.String("clean-images", "", "Optional comma-separated staged image file names to remove when images is in --clean-targets")
 	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter for --action=enter")
 	cfgPath := fsFlags.String("config", "", "Optional INI config file to load")
 	outDir := fsFlags.String("out", "", "Host output directory for exported artifacts")
@@ -124,6 +134,14 @@ func runHeadless(args []string) int {
 		fmt.Fprintln(os.Stderr, "ERROR: --clean-targets is only valid with --action=clean")
 		return 2
 	}
+	if *action != "clean" && seen["clean-chroots"] {
+		fmt.Fprintln(os.Stderr, "ERROR: --clean-chroots is only valid with --action=clean")
+		return 2
+	}
+	if *action != "clean" && seen["clean-images"] {
+		fmt.Fprintln(os.Stderr, "ERROR: --clean-images is only valid with --action=clean")
+		return 2
+	}
 	if *action != "enter" && strings.TrimSpace(*chrootTarget) != "" {
 		fmt.Fprintln(os.Stderr, "ERROR: --chroot is only valid with --action=enter")
 		return 2
@@ -135,6 +153,13 @@ func runHeadless(args []string) int {
 			return 2
 		}
 		if err := runner.RunInteractiveEnter(ctx, cfg, strings.TrimSpace(*chrootTarget)); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if *action == "shell" {
+		if err := runner.RunInteractiveStage0Shell(ctx, cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 			return 1
 		}
@@ -154,11 +179,23 @@ func runHeadless(args []string) int {
 				fmt.Fprintln(os.Stderr, "ERROR: --clean-targets is required for --action=clean")
 				return 2
 			}
-			if strings.HasSuffix(raw, ",") {
-				fmt.Fprintln(os.Stderr, "ERROR: invalid --clean-targets value")
-				return 2
-			}
 			targets = strings.Split(raw, ",")
+			if seen["clean-chroots"] {
+				rawChroots := strings.TrimSpace(*cleanChroots)
+				if rawChroots == "" {
+					fmt.Fprintln(os.Stderr, "ERROR: --clean-chroots cannot be empty")
+					return 2
+				}
+				cfg.CleanChroots = strings.Split(rawChroots, ",")
+			}
+			if seen["clean-images"] {
+				rawImages := strings.TrimSpace(*cleanImages)
+				if rawImages == "" {
+					fmt.Fprintln(os.Stderr, "ERROR: --clean-images cannot be empty")
+					return 2
+				}
+				cfg.CleanImages = strings.Split(rawImages, ",")
+			}
 		}
 		res := runner.RunClean(ctx, cfg, targets, func(line string) {
 			fmt.Println(line)
@@ -218,7 +255,7 @@ func main() {
 	err = wails.Run(&options.App{
 		Title:                    "matrixOS Builder",
 		Width:                    1280,
-		Height:                   820,
+		Height:                   960,
 		MinWidth:                 980,
 		MinHeight:                680,
 		EnableDefaultContextMenu: true,

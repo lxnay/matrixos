@@ -10,17 +10,18 @@ import (
 	"syscall"
 
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/imager"
+	"matrixos/vector/lib/ostree"
+	"matrixos/vector/lib/releaser"
 )
 
 var (
 	stage0CleanOrder = []string{"chroots", "releases", "ostree", "images", "logs"}
 	hostCleanOrder   = []string{"host-images", "host-logs"}
 
-	exportedRawImageExts = []string{
-		".img.xz", ".img.gz", ".img.bz2", ".img.zst", ".img.zstd", ".img", ".qcow2",
-	}
+	exportedRawImageExts       = append(append([]string(nil), bootableImageExts...), ".img.zstd")
 	exportedImageExtraSuffixes = []string{
-		".img.packages.txt", ".img.pubkey.asc",
+		".img" + imager.PackagesFileExt, ".img" + imager.GpgPubKeyAscExt,
 	}
 )
 
@@ -37,8 +38,10 @@ type CleanupUsage struct {
 
 // CleanRequest describes a selective cleanup action from the UI.
 type CleanRequest struct {
-	Config  BuilderConfig `json:"config"`
-	Targets []string      `json:"targets"`
+	Config       BuilderConfig `json:"config"`
+	Targets      []string      `json:"targets"`
+	CleanChroots []string      `json:"cleanChroots,omitempty"`
+	CleanImages  []string      `json:"cleanImages,omitempty"`
 }
 
 // CleanResult reports the outcome of a selective cleanup run.
@@ -98,6 +101,51 @@ func validateStage0CleanTargets(targets []string) ([]string, error) {
 	return s0, nil
 }
 
+func validateCleanItems(raw []string, itemLabel string, reject func(string) bool) ([]string, error) {
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		if hasControlChars(entry) {
+			return nil, fmt.Errorf("invalid %s name %q for cleanup", itemLabel, entry)
+		}
+		name := strings.TrimSpace(entry)
+		if !isValidChrootTarget(name) || (reject != nil && reject(name)) {
+			return nil, fmt.Errorf("invalid %s name %q for cleanup", itemLabel, entry)
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+func normalizeAndValidateCleanItems(s0Targets, raw []string, requiredTarget, fieldName, itemLabel string, reject func(string) bool) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if !slices.Contains(s0Targets, requiredTarget) {
+		return nil, fmt.Errorf("%s is only valid when %s cleanup target is selected", fieldName, requiredTarget)
+	}
+	return validateCleanItems(raw, itemLabel, reject)
+}
+
+func isOstreeRootfsName(name string) bool {
+	return strings.HasSuffix(name, releaser.OstreeRootfsSuffix)
+}
+
+// normalizeAndValidateCleanChroots is the single canonical validator for
+// selective chroot cleanup across CLI, GUI, config validation, and runner.
+func normalizeAndValidateCleanChroots(s0Targets, raw []string) ([]string, error) {
+	return normalizeAndValidateCleanItems(s0Targets, raw, "chroots", "cleanChroots", "chroot", isOstreeRootfsName)
+}
+
+// normalizeAndValidateCleanImages is the single canonical validator for
+// selective Stage 0 staged-image cleanup across CLI, GUI, config, and runner.
+func normalizeAndValidateCleanImages(s0Targets, raw []string) ([]string, error) {
+	return normalizeAndValidateCleanItems(s0Targets, raw, "images", "cleanImages", "staged image", nil)
+}
+
 func isExportedImageArtifact(name string) bool {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
 		return false
@@ -108,10 +156,10 @@ func isExportedImageArtifact(name string) bool {
 		}
 	}
 	base := name
-	if strings.HasSuffix(base, ".sha256") {
-		base = strings.TrimSuffix(base, ".sha256")
-	} else if strings.HasSuffix(base, ".asc") {
-		base = strings.TrimSuffix(base, ".asc")
+	if strings.HasSuffix(base, imager.Sha256Ext) {
+		base = strings.TrimSuffix(base, imager.Sha256Ext)
+	} else if strings.HasSuffix(base, ostree.GpgSignatureExt) {
+		base = strings.TrimSuffix(base, ostree.GpgSignatureExt)
 	}
 	for _, ext := range exportedRawImageExts {
 		if strings.HasSuffix(base, ext) && len(base) > len(ext) {

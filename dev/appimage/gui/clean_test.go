@@ -42,7 +42,6 @@ func TestIsExportedImageArtifact(t *testing.T) {
 		"matrixos_amd64_dev_bedrock-20261221.img.xz",
 		"matrixos_amd64_dev_bedrock-20261221.img.gz",
 		"matrixos_amd64_dev_bedrock-20261221.img.bz2",
-		"matrixos_amd64_dev_bedrock-20261221.img.zst",
 		"matrixos_amd64_dev_bedrock-20261221.img.zstd",
 		"matrixos_amd64_dev_bedrock-20261221.img.qcow2",
 		"matrixos_amd64_dev_bedrock-20261221.img.xz.sha256",
@@ -243,5 +242,55 @@ func TestCleanHostTargetsRefusesSymlinkAndRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(wsPath); err != nil {
 		t.Fatalf("whitespace-padded workspace.img was unexpectedly deleted: %v", err)
+	}
+}
+
+func TestValidateCleanChroots(t *testing.T) {
+	got, err := normalizeAndValidateCleanChroots([]string{"chroots"}, []string{" bedrock-20261221 ", "server-20261221", "bedrock-20261221"})
+	if err != nil {
+		t.Fatalf("normalizeAndValidateCleanChroots failed: %v", err)
+	}
+	want := []string{"bedrock-20261221", "server-20261221"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("normalizeAndValidateCleanChroots = %v, want %v", got, want)
+	}
+	for _, bad := range [][]string{
+		{""},
+		{"   "},
+		{"../evil"},
+		{"a/b"},
+		{"bedrock..20261221"},
+		{"-bad"},
+		{"bedrock-20261221", "bad;id"},
+		{"bedrock-20261221.ostree_rootfs"},
+		{"bedrock-20261221\n"},
+	} {
+		if _, err := normalizeAndValidateCleanChroots([]string{"chroots"}, bad); err == nil {
+			t.Fatalf("expected error for invalid cleanChroots %v", bad)
+		}
+	}
+	if _, err := normalizeAndValidateCleanChroots([]string{"logs"}, []string{"bedrock-20261221"}); err == nil {
+		t.Fatal("expected error for cleanChroots without chroots target")
+	}
+	if _, err := normalizeAndValidateCleanChroots(nil, []string{"bedrock-20261221"}); err == nil {
+		t.Fatal("expected error for cleanChroots on host-only targets")
+	}
+
+	gotImgs, err := normalizeAndValidateCleanImages([]string{"images"}, []string{" a-20261221.img.xz ", "b.qcow2", "a-20261221.img.xz"})
+	if err != nil {
+		t.Fatalf("normalizeAndValidateCleanImages failed: %v", err)
+	}
+	wantImgs := []string{"a-20261221.img.xz", "b.qcow2"}
+	if !reflect.DeepEqual(gotImgs, wantImgs) {
+		t.Fatalf("normalizeAndValidateCleanImages = %v, want %v", gotImgs, wantImgs)
+	}
+	if _, err := normalizeAndValidateCleanImages([]string{"chroots"}, []string{"a.img.xz"}); err == nil {
+		t.Fatal("expected error for cleanImages without images target")
+	}
+	if _, err := normalizeAndValidateCleanImages(nil, []string{"a.img.xz"}); err == nil {
+		t.Fatal("expected error for cleanImages on host-only targets")
+	}
+	if _, err := normalizeAndValidateCleanImages([]string{"images"}, []string{"../evil.img"}); err == nil {
+		t.Fatal("expected error for traversal in cleanImages")
 	}
 }

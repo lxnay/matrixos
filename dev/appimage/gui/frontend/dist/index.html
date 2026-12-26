@@ -58,20 +58,20 @@
           <span>Git Branch (optional)</span>
           <input type="text" id="gitBranch" placeholder="default branch">
         </label>
-        <label class="field">
-          <span>Local Repo Path (optional, overrides URL)</span>
+        <div class="field">
+          <label for="localRepoPath">Local Repo Path (optional, overrides URL)</label>
           <div class="input-row">
             <input type="text" id="localRepoPath" placeholder="Use remote Git URL">
             <button type="button" class="btn btn-small" data-browse="localRepoPath">Browse</button>
           </div>
-        </label>
-        <label class="field">
-          <span>Private Keys Dir (optional)</span>
+        </div>
+        <div class="field">
+          <label for="privateKeysDir">Private Keys Dir (optional)</label>
           <div class="input-row">
             <input type="text" id="privateKeysDir" placeholder="Unsigned build">
             <button type="button" class="btn btn-small" data-browse="privateKeysDir">Browse</button>
           </div>
-        </label>
+        </div>
         <label class="inline-check"><input type="checkbox" id="enableGpg"> Enable OSTree GPG signing</label>
       </div>
 
@@ -125,21 +125,21 @@
           </label>
         </div>
         <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM hardware acceleration</label>
-        <label class="field">
-          <span>Cache Dir (sparse btrfs workspace.img)</span>
+        <div class="field">
+          <label for="cacheDir">Cache Dir (sparse btrfs workspace.img)</label>
           <div class="input-row">
             <input type="text" id="cacheDir">
             <button type="button" class="btn btn-small" data-browse="cacheDir">Browse</button>
           </div>
-        </label>
-        <label class="field">
-          <span>Output Dir (exported images)</span>
+        </div>
+        <div class="field">
+          <label for="outputDir">Output Dir (exported images)</label>
           <div class="input-row">
             <input type="text" id="outputDir">
             <button type="button" class="btn btn-small" data-browse="outputDir">Browse</button>
             <button type="button" id="btn-open-output-sidebar" class="btn btn-small">Open</button>
           </div>
-        </label>
+        </div>
       </div>
     </section>
 
@@ -165,7 +165,9 @@
           <span class="shell-label">Chroot Shell</span>
           <select id="chrootSelect"><option value="">No chroots discovered</option></select>
           <button type="button" id="btn-chroot-refresh" class="btn btn-small">Refresh</button>
-          <button type="button" id="btn-open-shell" class="btn btn-secondary" disabled>Open Shell</button>
+          <button type="button" id="btn-open-shell" class="btn btn-secondary" disabled>Open Chroot</button>
+          <span class="shell-sep" aria-hidden="true"></span>
+          <button type="button" id="btn-stage0-shell" class="btn btn-secondary">Stage 0 Shell</button>
         </div>
 
         <div id="warnings-box" class="warnings" hidden></div>
@@ -185,7 +187,10 @@
         <div id="summary-card" class="card summary-card" hidden>
           <div class="summary-head">
             <h2 id="summary-title">Completed</h2>
-            <span id="summary-meta" class="summary-meta"></span>
+            <div class="summary-head-right">
+              <span id="summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="summary-card" aria-label="Close" title="Close">&times;</button>
+            </div>
           </div>
           <div id="summary-body" class="summary-body"></div>
         </div>
@@ -201,14 +206,14 @@
             <code id="boot-output-dir"></code>
             <button type="button" id="btn-boot-open-output" class="btn btn-small">Open Folder</button>
           </div>
-          <label class="field">
-            <span>Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</span>
+          <div class="field">
+            <label for="bootImageSelect">Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</label>
             <div class="input-row">
               <select id="bootImageSelect"><option value="">No bootable images or drives found</option></select>
               <button type="button" id="btn-boot-refresh" class="btn btn-small">Refresh</button>
               <button type="button" id="btn-boot-browse" class="btn btn-small">Browse</button>
             </div>
-          </label>
+          </div>
           <div id="boot-disk-warn" class="warnings" hidden></div>
           <div class="three-col">
             <label class="field">
@@ -261,7 +266,10 @@
         <div id="boot-summary" class="card summary-card" hidden>
           <div class="summary-head">
             <h2 id="boot-summary-title">VM Stopped</h2>
-            <span id="boot-summary-meta" class="summary-meta"></span>
+            <div class="summary-head-right">
+              <span id="boot-summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="boot-summary" aria-label="Close" title="Close">&times;</button>
+            </div>
           </div>
           <div id="boot-summary-body" class="summary-body"></div>
         </div>
@@ -277,21 +285,21 @@
             <code id="flash-output-dir"></code>
             <button type="button" id="btn-flash-open-output" class="btn btn-small">Open Folder</button>
           </div>
-          <label class="field">
-            <span>Image File (<code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</span>
+          <div class="field">
+            <label for="flashImageSelect">Image File (<code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</label>
             <div class="input-row">
               <select id="flashImageSelect"><option value="">No flashable images found in Output Dir</option></select>
               <button type="button" id="btn-flash-img-refresh" class="btn btn-small">Refresh</button>
               <button type="button" id="btn-flash-browse" class="btn btn-small">Browse</button>
             </div>
-          </label>
-          <label class="field">
-            <span>Target USB Drive</span>
+          </div>
+          <div class="field">
+            <label for="flashDeviceSelect">Target USB Drive</label>
             <div class="input-row">
               <select id="flashDeviceSelect"><option value="">Click Refresh to scan USB drives</option></select>
               <button type="button" id="btn-flash-dev-refresh" class="btn btn-small">Refresh</button>
             </div>
-          </label>
+          </div>
           <div id="flash-mounted-warn" class="warnings" hidden></div>
           <label class="inline-check danger-check">
             <input type="checkbox" id="flashConfirm">
@@ -319,7 +327,10 @@
         <div id="flash-summary" class="card summary-card" hidden>
           <div class="summary-head">
             <h2 id="flash-summary-title">Flash Complete</h2>
-            <span id="flash-summary-meta" class="summary-meta"></span>
+            <div class="summary-head-right">
+              <span id="flash-summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="flash-summary" aria-label="Close" title="Close">&times;</button>
+            </div>
           </div>
           <div id="flash-summary-body" class="summary-body"></div>
         </div>
@@ -364,9 +375,31 @@
             <div class="cleanup-group">
               <span class="cleanup-group-title">Stage 0 Workspace (inside workspace.img)</span>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="chroots" data-scope="workspace"> <span>Seed chroots (<code>out/seeder/chroots</code>)</span></label>
+              <div id="clean-chroots-box" class="clean-sub-box" hidden>
+                <div class="clean-sub-head">
+                  <span>Specific seed chroots</span>
+                  <div class="terminal-tools">
+                    <button type="button" id="btn-clean-chroots-refresh" class="btn btn-small">Refresh</button>
+                    <button type="button" id="btn-clean-chroots-all" class="btn btn-small">All</button>
+                    <button type="button" id="btn-clean-chroots-none" class="btn btn-small">None</button>
+                  </div>
+                </div>
+                <div id="clean-chroots-list" class="clean-sub-list"></div>
+              </div>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="releases" data-scope="workspace"> <span>Release staging (<code>*.ostree_rootfs</code>)</span></label>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="ostree" data-scope="workspace"> <span>OSTree repo &amp; GPG home</span></label>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="images" data-scope="workspace"> <span>Stage 0 image staging (<code>out/images</code>)</span></label>
+              <div id="clean-images-box" class="clean-sub-box" hidden>
+                <div class="clean-sub-head">
+                  <span>Specific staged images</span>
+                  <div class="terminal-tools">
+                    <button type="button" id="btn-clean-images-refresh" class="btn btn-small">Refresh</button>
+                    <button type="button" id="btn-clean-images-all" class="btn btn-small">All</button>
+                    <button type="button" id="btn-clean-images-none" class="btn btn-small">None</button>
+                  </div>
+                </div>
+                <div id="clean-images-list" class="clean-sub-list"></div>
+              </div>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="logs" data-scope="workspace"> <span>Stage 0 build logs (<code>logs/</code>)</span></label>
             </div>
             <div class="cleanup-group">
@@ -398,7 +431,10 @@
         <div id="clean-summary" class="card summary-card" hidden>
           <div class="summary-head">
             <h2 id="clean-summary-title">Cleanup Complete</h2>
-            <span id="clean-summary-meta" class="summary-meta"></span>
+            <div class="summary-head-right">
+              <span id="clean-summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="clean-summary" aria-label="Close" title="Close">&times;</button>
+            </div>
           </div>
           <div id="clean-summary-body" class="summary-body"></div>
         </div>

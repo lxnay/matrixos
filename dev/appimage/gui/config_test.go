@@ -500,15 +500,90 @@ func TestValidateAndRenderCleanAction(t *testing.T) {
 	if err := cfg.Validate("clean"); err == nil {
 		t.Fatal("expected error for host target in Stage 0 clean validation")
 	}
+	cfg.CleanTargets = []string{"logs"}
+	cfg.CleanChroots = []string{"bedrock-20261221"}
+	if err := cfg.Validate("clean"); err == nil {
+		t.Fatal("expected error for CleanChroots without chroots target")
+	}
+	cfg.CleanTargets = []string{"chroots"}
+	cfg.CleanChroots = []string{"../evil"}
+	if err := cfg.Validate("clean"); err == nil {
+		t.Fatal("expected error for invalid CleanChroots entry")
+	}
+	cfg.CleanChroots = []string{"bedrock-20261221"}
+	if err := cfg.Validate("build"); err == nil {
+		t.Fatal("expected error for CleanChroots on non-clean action")
+	}
 	cfg.CleanTargets = []string{"logs", "chroots", "logs"}
+	cfg.CleanChroots = []string{"bedrock-20261221", "server-20261221", "bedrock-20261221"}
 	env, err := RenderRunEnv("clean", cfg)
 	if err != nil {
 		t.Fatalf("RenderRunEnv(clean) failed: %v", err)
 	}
-	for _, want := range []string{"ACTION=clean\n", "CLEAN_TARGETS=chroots,logs\n"} {
+	for _, want := range []string{"ACTION=clean\n", "CLEAN_TARGETS=chroots,logs\n", "CLEAN_CHROOTS=bedrock-20261221,server-20261221\n"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("missing %q in:\n%s", want, env)
 		}
+	}
+
+	cfg.CleanImages = []string{"keep-me.img.xz"}
+	if err := cfg.Validate("clean"); err == nil {
+		t.Fatal("expected error for CleanImages without images target")
+	}
+	if err := cfg.Validate("build"); err == nil {
+		t.Fatal("expected error for CleanImages on non-clean action")
+	}
+	cfg.CleanTargets = []string{"images", "chroots"}
+	cfg.CleanImages = []string{"a-20261221.img.xz", "b-20261221.img.xz", "a-20261221.img.xz"}
+	env, err = RenderRunEnv("clean", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(clean images) failed: %v", err)
+	}
+	if !strings.Contains(env, "CLEAN_IMAGES=a-20261221.img.xz,b-20261221.img.xz\n") {
+		t.Errorf("missing CLEAN_IMAGES in:\n%s", env)
+	}
+}
+
+func TestValidateAndRenderShellAction(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CacheDir = "/tmp/c"
+	cfg.OutputDir = "/tmp/o"
+	cfg.EnterTarget = "00-bedrock"
+	if err := cfg.Validate("shell"); err == nil {
+		t.Fatal("expected error for EnterTarget with shell action")
+	}
+	cfg.EnterTarget = ""
+	cfg.EnterTerm = "xterm;id"
+	if err := cfg.Validate("shell"); err == nil {
+		t.Fatal("expected error for invalid EnterTerm with shell action")
+	}
+	cfg.EnterTerm = strings.Repeat("x", 65)
+	if err := cfg.Validate("shell"); err == nil {
+		t.Fatal("expected error for >64-char EnterTerm with shell action")
+	}
+	cfg.EnterTerm = "xterm-256color"
+	cfg.EnterRows = 999
+	if err := cfg.Validate("shell"); err == nil {
+		t.Fatal("expected error for out-of-range EnterRows with shell action")
+	}
+	cfg.EnterRows = 36
+	cfg.EnterCols = 110
+	env, err := RenderRunEnv("shell", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(shell) failed: %v", err)
+	}
+	for _, want := range []string{
+		"ACTION=shell\n",
+		"ENTER_TERM=xterm-256color\n",
+		"ENTER_ROWS=36\n",
+		"ENTER_COLS=110\n",
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("missing %q in:\n%s", want, env)
+		}
+	}
+	if strings.Contains(env, "ENTER_TARGET=") {
+		t.Errorf("unexpected ENTER_TARGET in shell run.env:\n%s", env)
 	}
 }
 

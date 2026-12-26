@@ -12,7 +12,10 @@
   let cleanRunning = false;
   let stage0Action = "";
   let cachedChroots = [];
+  let cachedStage0Images = [];
   let knownFlavors = [];
+  let uncheckedCleanChroots = new Set();
+  let uncheckedCleanImages = new Set();
   let pickedBootPath = "";
   let pickedFlashPath = "";
   let imgReqId = 0;
@@ -208,6 +211,7 @@
       opt.value = "";
       opt.textContent = "No built chroots — run a build or click Refresh";
       sel.appendChild(opt);
+      renderCleanSubLists();
       syncStage0Controls();
       return;
     }
@@ -234,19 +238,118 @@
       sel.appendChild(group);
     }
     if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    renderCleanSubLists();
     syncStage0Controls();
   }
 
-  async function refreshChrootCache() {
+  function renderCleanSubList(containerId, items, uncheckedSet, itemClass, emptyHint, formatLabel) {
+    const container = $(containerId);
+    if (!container) return;
+    container.textContent = "";
+    const list = Array.isArray(items) ? items : [];
+    const activeNames = new Set(list.map((item) => item.name));
+    for (const name of Array.from(uncheckedSet)) {
+      if (!activeNames.has(name)) uncheckedSet.delete(name);
+    }
+    if (list.length === 0) {
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      hint.style.marginBottom = "0";
+      hint.textContent = emptyHint;
+      container.appendChild(hint);
+      return;
+    }
+    for (const item of list) {
+      const label = document.createElement("label");
+      label.className = "chip";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.className = itemClass;
+      input.value = item.name;
+      input.checked = !uncheckedSet.has(item.name);
+      input.addEventListener("change", () => {
+        if (input.checked) uncheckedSet.delete(item.name);
+        else uncheckedSet.add(item.name);
+        syncStage0Controls();
+      });
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(" " + formatLabel(item)));
+      container.appendChild(label);
+    }
+  }
+
+  function renderCleanSubLists() {
+    renderCleanSubList(
+      "clean-chroots-list",
+      cachedChroots,
+      uncheckedCleanChroots,
+      "clean-chroot-item",
+      "No cached chroots yet — cleans all under out/seeder/chroots (click Refresh to inspect workspace.img).",
+      (c) => (c.status ? `${c.name} (${c.status})` : c.name),
+    );
+    renderCleanSubList(
+      "clean-images-list",
+      cachedStage0Images,
+      uncheckedCleanImages,
+      "clean-image-item",
+      "No cached staged images yet — cleans all under out/images (click Refresh to inspect workspace.img).",
+      (img) => `${img.name} (${formatBytes(img.size || 0)})`,
+    );
+  }
+
+  function resolveCleanSubSelection(targetValue, items, itemClass) {
+    const el = document.querySelector(`.clean-target[value="${targetValue}"]`);
+    if (!el || !el.checked) return { valid: true, items: [] };
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) return { valid: true, items: [] };
+    const checked = Array.from(document.querySelectorAll(`.${itemClass}:checked`)).map((node) => node.value);
+    if (checked.length === 0) return { valid: false, items: [] };
+    return { valid: true, items: checked };
+  }
+
+  async function triggerWorkspaceRefresh(logEl) {
+    if (buildRunning || cleanRunning) return;
+    const reqId = ++chrootReqId;
+    appendLineTo(logEl, "[ui] Refreshing workspace chroots and staged images from workspace.img...");
+    try {
+      const cacheDir = $("cacheDir").value.trim();
+      const chroots = await goApp().RefreshChroots(readForm());
+      const images = goApp().ListStage0Images ? await goApp().ListStage0Images(cacheDir) : [];
+      if (reqId !== chrootReqId) return;
+      cachedChroots = Array.isArray(chroots) ? chroots : [];
+      cachedStage0Images = Array.isArray(images) ? images : [];
+      renderChrootSelect();
+      appendLineTo(logEl, `[ui] Found ${cachedChroots.length} workspace chroot(s) and ${cachedStage0Images.length} staged image(s).`);
+    } catch (err) {
+      if (reqId !== chrootReqId) return;
+      appendLineTo(logEl, `[error] Refresh workspace failed: ${err}`);
+    }
+  }
+
+  function resetWorkspaceCacheState() {
+    ++chrootReqId;
+    uncheckedCleanChroots.clear();
+    uncheckedCleanImages.clear();
+    cachedChroots = [];
+    cachedStage0Images = [];
+    renderChrootSelect();
+  }
+
+  async function refreshWorkspaceCaches() {
     if (!goApp() || !goApp().ListChroots) return;
     const reqId = ++chrootReqId;
+    const cacheDir = $("cacheDir").value.trim();
     try {
-      const list = await goApp().ListChroots($("cacheDir").value.trim());
+      const [chroots, images] = await Promise.all([
+        goApp().ListChroots(cacheDir),
+        goApp().ListStage0Images ? goApp().ListStage0Images(cacheDir) : Promise.resolve([]),
+      ]);
       if (reqId !== chrootReqId) return;
-      cachedChroots = Array.isArray(list) ? list : [];
+      cachedChroots = Array.isArray(chroots) ? chroots : [];
+      cachedStage0Images = Array.isArray(images) ? images : [];
       renderChrootSelect();
     } catch (_) {
-      // Keep existing chroot entries on error.
+      // Keep existing cached entries on error.
     }
   }
 
@@ -390,12 +493,25 @@
     $("btn-wipe-cache").disabled = busy;
     $("btn-chroot-refresh").disabled = busy;
     const chrootVal = $("chrootSelect") ? $("chrootSelect").value : "";
-    const allowShell = !cleanRunning && (!buildRunning || stage0Action === "build") && chrootVal !== "";
-    $("btn-open-shell").disabled = !allowShell;
-    for (const el of document.querySelectorAll(".clean-target")) el.disabled = busy;
-    $("btn-clean-select-ws").disabled = busy;
-    $("btn-clean-clear-sel").disabled = busy;
-    $("btn-clean-start").disabled = busy || selectedCleanTargets().length === 0;
+    const allowLiveOrIdleShell = !cleanRunning && (!buildRunning || stage0Action === "build");
+    $("btn-open-shell").disabled = !(allowLiveOrIdleShell && chrootVal !== "");
+    if ($("btn-stage0-shell")) $("btn-stage0-shell").disabled = !allowLiveOrIdleShell;
+    const targets = selectedCleanTargets();
+    const chrootsChecked = targets.includes("chroots");
+    const imagesChecked = targets.includes("images");
+    if ($("clean-chroots-box")) $("clean-chroots-box").hidden = !chrootsChecked;
+    if ($("clean-images-box")) $("clean-images-box").hidden = !imagesChecked;
+    for (const el of document.querySelectorAll(".clean-target, .clean-chroot-item, .clean-image-item")) el.disabled = busy;
+    for (const id of [
+      "btn-clean-chroots-refresh", "btn-clean-chroots-all", "btn-clean-chroots-none",
+      "btn-clean-images-refresh", "btn-clean-images-all", "btn-clean-images-none",
+      "btn-clean-select-ws", "btn-clean-clear-sel",
+    ]) {
+      if ($(id)) $(id).disabled = busy;
+    }
+    const chrootSel = resolveCleanSubSelection("chroots", cachedChroots, "clean-chroot-item");
+    const imageSel = resolveCleanSubSelection("images", cachedStage0Images, "clean-image-item");
+    $("btn-clean-start").disabled = busy || targets.length === 0 || !chrootSel.valid || !imageSel.valid;
   }
 
   function setBuildRunning(running, action) {
@@ -565,7 +681,7 @@
     if (res.success) {
       refreshOutputImages();
       refreshCleanupUsage();
-      refreshChrootCache();
+      refreshWorkspaceCaches();
     }
   }
 
@@ -845,7 +961,7 @@
     }
     refreshCleanupUsage();
     refreshOutputImages();
-    refreshChrootCache();
+    refreshWorkspaceCaches();
   }
 
   function switchTab(name) {
@@ -859,12 +975,18 @@
     }
     if (name === "boot" || name === "flash") refreshOutputImages();
     if (name === "flash") refreshUSBDevices();
-    if (name === "cleanup") refreshCleanupUsage();
+    if (name === "cleanup") { refreshCleanupUsage(); refreshWorkspaceCaches(); }
   }
 
   function bindEvents() {
     for (const btn of document.querySelectorAll(".tab")) {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    }
+    for (const btn of document.querySelectorAll("[data-close-summary]")) {
+      btn.addEventListener("click", () => {
+        const card = $(btn.getAttribute("data-close-summary"));
+        if (card) card.hidden = true;
+      });
     }
 
     if (rt()) {
@@ -912,7 +1034,11 @@
     $("btn-open-output-build").addEventListener("click", () => openOutputDir($("terminal")));
     $("btn-boot-open-output").addEventListener("click", () => openOutputDir($("boot-terminal")));
     $("btn-flash-open-output").addEventListener("click", () => openOutputDir($("flash-terminal")));
-    $("cacheDir").addEventListener("change", () => { refreshCleanupUsage(); refreshChrootCache(); });
+    $("cacheDir").addEventListener("change", () => {
+      resetWorkspaceCacheState();
+      refreshCleanupUsage();
+      refreshWorkspaceCaches();
+    });
     $("chrootSelect").addEventListener("change", syncStage0Controls);
     $("localRepoPath").addEventListener("change", () => refreshFlavors($("localRepoPath").value.trim()));
     $("flashConfirm").addEventListener("change", updateFlashButton);
@@ -927,7 +1053,11 @@
           if (picked) {
             $(target).value = picked;
             if (target === "outputDir") { syncOutputDirLabels(); refreshOutputImages(); refreshCleanupUsage(); }
-            if (target === "cacheDir") { refreshCleanupUsage(); refreshChrootCache(); }
+            if (target === "cacheDir") {
+              resetWorkspaceCacheState();
+              refreshCleanupUsage();
+              refreshWorkspaceCaches();
+            }
             if (target === "localRepoPath") refreshFlavors(picked);
           }
         } catch (err) {
@@ -940,12 +1070,13 @@
       try {
         const res = await goApp().LoadConfigFile();
         if (res && res.loaded) {
+          resetWorkspaceCacheState();
           await refreshFlavors(res.config.localRepoPath, res.config.flavors);
           applyForm(res.config);
           appendLineTo($("terminal"), `[ui] Loaded configuration profile: ${res.path}`);
           refreshOutputImages();
           refreshCleanupUsage();
-          refreshChrootCache();
+          refreshWorkspaceCaches();
         }
       } catch (err) {
         appendLineTo($("terminal"), `[error] Load failed: ${err}`);
@@ -980,20 +1111,7 @@
 
     $("btn-build").addEventListener("click", () => startStage0("build", (cfg) => goApp().StartBuild(cfg)));
     $("btn-check").addEventListener("click", () => startStage0("check", (cfg) => goApp().RunEnvCheck(cfg)));
-    $("btn-chroot-refresh").addEventListener("click", async () => {
-      if (buildRunning || cleanRunning) return;
-      const reqId = ++chrootReqId;
-      appendLineTo($("terminal"), "[ui] Refreshing chroots from workspace.img...");
-      try {
-        const list = await goApp().RefreshChroots(readForm());
-        if (reqId !== chrootReqId) return;
-        cachedChroots = Array.isArray(list) ? list : [];
-        renderChrootSelect();
-        appendLineTo($("terminal"), `[ui] Found ${cachedChroots.length} workspace chroot(s).`);
-      } catch (err) {
-        appendLineTo($("terminal"), `[error] Refresh chroots failed: ${err}`);
-      }
-    });
+    $("btn-chroot-refresh").addEventListener("click", () => triggerWorkspaceRefresh($("terminal")));
     $("btn-open-shell").addEventListener("click", async () => {
       const target = $("chrootSelect").value;
       if (!target) return;
@@ -1004,12 +1122,48 @@
         appendLineTo($("terminal"), `[error] Open shell failed: ${err}`);
       }
     });
+    $("btn-stage0-shell").addEventListener("click", async () => {
+      try {
+        await goApp().OpenStage0Shell(readForm());
+        appendLineTo($("terminal"), "[ui] Opened interactive Stage 0 shell.");
+      } catch (err) {
+        appendLineTo($("terminal"), `[error] Open Stage 0 shell failed: ${err}`);
+      }
+    });
     for (const el of document.querySelectorAll(".clean-target")) {
       el.addEventListener("change", syncStage0Controls);
     }
-    $("btn-clean-refresh").addEventListener("click", refreshCleanupUsage);
+    $("btn-clean-chroots-refresh").addEventListener("click", () => triggerWorkspaceRefresh($("clean-terminal")));
+    $("btn-clean-chroots-all").addEventListener("click", () => {
+      uncheckedCleanChroots.clear();
+      renderCleanSubLists();
+      syncStage0Controls();
+    });
+    $("btn-clean-chroots-none").addEventListener("click", () => {
+      for (const c of cachedChroots) uncheckedCleanChroots.add(c.name);
+      renderCleanSubLists();
+      syncStage0Controls();
+    });
+    $("btn-clean-images-refresh").addEventListener("click", () => triggerWorkspaceRefresh($("clean-terminal")));
+    $("btn-clean-images-all").addEventListener("click", () => {
+      uncheckedCleanImages.clear();
+      renderCleanSubLists();
+      syncStage0Controls();
+    });
+    $("btn-clean-images-none").addEventListener("click", () => {
+      for (const img of cachedStage0Images) uncheckedCleanImages.add(img.name);
+      renderCleanSubLists();
+      syncStage0Controls();
+    });
+    $("btn-clean-refresh").addEventListener("click", () => {
+      refreshCleanupUsage();
+      refreshWorkspaceCaches();
+    });
     $("btn-clean-select-ws").addEventListener("click", () => {
       for (const el of document.querySelectorAll('.clean-target[data-scope="workspace"]')) el.checked = true;
+      uncheckedCleanChroots.clear();
+      uncheckedCleanImages.clear();
+      renderCleanSubLists();
       syncStage0Controls();
     });
     $("btn-clean-clear-sel").addEventListener("click", () => {
@@ -1020,12 +1174,40 @@
       if (buildRunning || cleanRunning) return;
       const targets = selectedCleanTargets();
       if (targets.length === 0) return;
-      if (!confirm(`Clean selected target(s): ${targets.join(", ")}?\n\nHost binpkgs, distfiles, and downloads will be preserved.`)) return;
+      const chrootSel = resolveCleanSubSelection("chroots", cachedChroots, "clean-chroot-item");
+      if (!chrootSel.valid) {
+        appendLineTo($("clean-terminal"), "[error] Select at least one seed chroot or uncheck Seed chroots.");
+        return;
+      }
+      const imageSel = resolveCleanSubSelection("images", cachedStage0Images, "clean-image-item");
+      if (!imageSel.valid) {
+        appendLineTo($("clean-terminal"), "[error] Select at least one staged image or uncheck Stage 0 image staging.");
+        return;
+      }
+      const desc = targets.map((t) => {
+        if (t === "chroots") {
+          return chrootSel.items.length > 0
+            ? `chroots (${chrootSel.items.join(", ")})`
+            : "chroots (all under out/seeder/chroots, incl. *.ostree_rootfs)";
+        }
+        if (t === "images") {
+          return imageSel.items.length > 0
+            ? `images (${imageSel.items.join(", ")})`
+            : "images (all under out/images)";
+        }
+        return t;
+      });
+      if (!confirm(`Clean selected target(s): ${desc.join(", ")}?\n\nHost binpkgs, distfiles, and downloads will be preserved.`)) return;
       if (buildRunning || cleanRunning) return;
       $("clean-summary").hidden = true;
       setCleanRunning(true);
       try {
-        await goApp().StartClean({ config: readForm(), targets });
+        await goApp().StartClean({
+          config: readForm(),
+          targets,
+          cleanChroots: chrootSel.items,
+          cleanImages: imageSel.items,
+        });
       } catch (err) {
         if (!buildRunning) setCleanRunning(false);
         appendLineTo($("clean-terminal"), `[error] ${err}`);
@@ -1044,8 +1226,9 @@
       try {
         await goApp().WipeWorkspaceCache(dir);
         appendLineTo($("clean-terminal"), `[ui] Removed workspace.img from ${dir}`);
+        resetWorkspaceCacheState();
         refreshCleanupUsage();
-        refreshChrootCache();
+        refreshWorkspaceCaches();
       } catch (err) {
         appendLineTo($("clean-terminal"), `[error] ${err}`);
       }
@@ -1150,7 +1333,7 @@
       refreshOutputImages();
       refreshUSBDevices();
       refreshCleanupUsage();
-      refreshChrootCache();
+      refreshWorkspaceCaches();
     } catch (err) {
       appendLineTo($("terminal"), `[error] Initialization failed: ${err}`);
     }
