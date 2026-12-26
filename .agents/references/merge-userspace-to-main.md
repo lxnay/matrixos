@@ -57,3 +57,9 @@ go test -race ./vector/...
 ```
 
 Do **not** run `git push` without explicit user instruction.
+
+## Future Follow-Ups
+
+*(Keep or move these notes somewhere persistent before deleting this file after the merge.)*
+
+- Consider embedding **Option 2: Install from Live matrixOS** (`vector flash` / installing the running system to a target drive) into the matrixOS Builder AppImage GUI.
