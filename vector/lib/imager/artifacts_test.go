@@ -367,6 +367,45 @@ func TestCreateQcow2Image(t *testing.T) {
 	})
 }
 
+func TestQcow2Helpers(t *testing.T) {
+	t.Run("OutputName", func(t *testing.T) {
+		valid := map[string]string{
+			"matrixos.img":     "matrixos.img.qcow2",
+			"matrixos.img.xz":  "matrixos.img.qcow2",
+			"matrixos.img.gz":  "matrixos.img.qcow2",
+			"matrixos.img.bz2": "matrixos.img.qcow2",
+		}
+		for in, want := range valid {
+			got, err := Qcow2OutputName(in)
+			if err != nil {
+				t.Errorf("Qcow2OutputName(%q) unexpected error: %v", in, err)
+			}
+			if got != want {
+				t.Errorf("Qcow2OutputName(%q) = %q, want %q", in, got, want)
+			}
+		}
+		invalid := []string{"", ".img", ".img.xz", "matrixos.qcow2", "matrixos.img.qcow2", "matrixos.img.zstd", "dir/matrixos.img", `dir\matrixos.img`, "matrixos.iso"}
+		for _, in := range invalid {
+			if _, err := Qcow2OutputName(in); err == nil {
+				t.Errorf("Qcow2OutputName(%q) expected error, got nil", in)
+			}
+		}
+	})
+
+	t.Run("ConvertArgs", func(t *testing.T) {
+		comp := Qcow2ConvertArgs("/in.img", "/out.qcow2", true)
+		wantComp := []string{"convert", "-f", "raw", "-c", "-O", "qcow2", "-p", "/in.img", "/out.qcow2"}
+		if strings.Join(comp, "\x00") != strings.Join(wantComp, "\x00") {
+			t.Errorf("compressed args = %v, want %v", comp, wantComp)
+		}
+		uncomp := Qcow2ConvertArgs("/in.img", "/out.qcow2", false)
+		wantUncomp := []string{"convert", "-f", "raw", "-O", "qcow2", "-p", "/in.img", "/out.qcow2"}
+		if strings.Join(uncomp, "\x00") != strings.Join(wantUncomp, "\x00") {
+			t.Errorf("uncompressed args = %v, want %v", uncomp, wantUncomp)
+		}
+	})
+}
+
 // --- RemoveImageFile Tests ---
 
 func TestRemoveImageFile(t *testing.T) {

@@ -327,7 +327,7 @@ func TestProductionizeImageWithQcow2(t *testing.T) {
 	im.runner = func(cmd *runner.Cmd) error {
 		switch cmd.Name {
 		case "qemu-img":
-			// qemu-img convert -c -O qcow2 -p <input> <output>
+			// qemu-img convert -f raw -c -O qcow2 -p <input> <output>
 			// The last arg is the output qcow2 path.
 			if len(cmd.Args) >= 2 {
 				qcow2Path := cmd.Args[len(cmd.Args)-1]

@@ -190,6 +190,40 @@ func (im *Imager) CompressImage() error {
 	return nil
 }
 
+// CompressedRawImageExts returns the supported compressed raw image extensions.
+func CompressedRawImageExts() []string {
+	return []string{".img.xz", ".img.gz", ".img.bz2"}
+}
+
+// Qcow2OutputName returns the canonical .img.qcow2 basename for a raw or
+// compressed raw image filename (.img, .img.xz, .img.gz, .img.bz2).
+func Qcow2OutputName(srcName string) (string, error) {
+	if srcName == "" || strings.ContainsAny(srcName, `/\`) {
+		return "", fmt.Errorf("invalid image filename %q", srcName)
+	}
+	base := srcName
+	for _, ext := range CompressedRawImageExts() {
+		if strings.HasSuffix(base, ext) {
+			base = strings.TrimSuffix(base, strings.TrimPrefix(ext, ".img"))
+			break
+		}
+	}
+	if !strings.HasSuffix(base, ".img") || len(base) <= len(".img") {
+		return "", fmt.Errorf("unsupported image format %q: expected .img, .img.xz, .img.gz, or .img.bz2", srcName)
+	}
+	return base + ".qcow2", nil
+}
+
+// Qcow2ConvertArgs returns canonical qemu-img arguments to convert a raw image
+// into QCOW2 format.
+func Qcow2ConvertArgs(srcRaw, dstPath string, compress bool) []string {
+	args := []string{"convert", "-f", "raw"}
+	if compress {
+		args = append(args, "-c")
+	}
+	return append(args, "-O", "qcow2", "-p", srcRaw, dstPath)
+}
+
 func (im *Imager) Qcow2ImagePath() (string, error) {
 	if err := im.validateImageModeForCreation(); err != nil {
 		return "", err
@@ -203,16 +237,8 @@ func (im *Imager) CreateQcow2Image() error {
 	}
 	qcow2Path, _ := im.Qcow2ImagePath()
 	return im.runner(&runner.Cmd{
-		Name: "qemu-img",
-		Args: []string{
-			"convert",
-			"-c",
-			"-O",
-			"qcow2",
-			"-p",
-			im.imagePath,
-			qcow2Path,
-		},
+		Name:   "qemu-img",
+		Args:   Qcow2ConvertArgs(im.imagePath, qcow2Path, true),
 		Stdout: im.Stdout(),
 		Stderr: im.Stderr(),
 	})
