@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"matrixos/vector/lib/config"
@@ -557,6 +558,58 @@ func TestPostCleanShrink_ChrootRunFailure(t *testing.T) {
 	}
 	if !chrootRunCalled {
 		t.Error("expected ChrootRun to be called")
+	}
+}
+
+func TestPostCleanShrink_DisablesMergeSyncFeature(t *testing.T) {
+	mockMountSyscalls(t)
+
+	imageDir := t.TempDir()
+	devDir := t.TempDir()
+	initDir := filepath.Join(devDir, "build", "init")
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(initDir, "init.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var gotArgs []string
+	cfg := &config.MockConfig{
+		Items: map[string][]string{
+			"matrixOS.Root": {devDir},
+		},
+		Bools: map[string]bool{},
+	}
+	qa, _ := validation.New(cfg)
+	r := &Releaser{
+		ReleaserConfig: &ReleaserConfig{cfg: cfg},
+		ostree:         &ostree.MockOstree{},
+		chrootRunner: runner.ChrootRunFunc(func(c *runner.ChrootCmd) error {
+			gotArgs = append([]string(nil), c.Args...)
+			return nil
+		}),
+		qa:       qa,
+		imageDir: imageDir,
+	}
+	r.SetStdout(&bytes.Buffer{})
+	r.SetStderr(&bytes.Buffer{})
+
+	if err := r.PostCleanShrink(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	joined := ""
+	for _, a := range gotArgs {
+		joined += a + "\n"
+	}
+	wantCmd := `FEATURES="${FEATURES:+${FEATURES} }-merge-sync" emerge "$@"`
+	if !strings.Contains(joined, wantCmd) {
+		t.Fatalf("expected PostCleanShrink chroot args to contain %q, got %q", wantCmd, gotArgs)
+	}
+	for _, flag := range []string{"--depclean", "--with-bdeps=n", "--complete-graph"} {
+		if !strings.Contains(joined, flag+"\n") {
+			t.Fatalf("expected PostCleanShrink chroot args to contain %q, got %q", flag, gotArgs)
+		}
 	}
 }
 
