@@ -74,6 +74,7 @@ func runHeadless(args []string) int {
 	memGiB := fsFlags.Int("mem", 0, "Stage 0 RAM in GiB")
 	cpus := fsFlags.Int("cpus", 0, "Stage 0 vCPU count")
 	diskGiB := fsFlags.Int("disk-gib", 0, "Sparse workspace.img size in GiB")
+	diskCache := fsFlags.String("disk-cache", "", "Stage 0 workspace.img QEMU cache mode: writeback (safe default) or unsafe (faster, skips host fsync)")
 	noKVM := fsFlags.Bool("no-kvm", false, "Force TCG emulation instead of KVM")
 
 	if err := fsFlags.Parse(args); err != nil {
@@ -129,6 +130,14 @@ func runHeadless(args []string) int {
 	}
 	if *diskGiB > 0 {
 		cfg.DiskSizeGiB = *diskGiB
+	}
+	if seen["disk-cache"] {
+		mode, err := normalizeDiskCacheMode(*diskCache)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+			return 2
+		}
+		cfg.DiskCacheMode = mode
 	}
 	if *noKVM {
 		cfg.UseKVM = false

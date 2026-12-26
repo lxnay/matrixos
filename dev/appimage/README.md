@@ -137,6 +137,10 @@ When launched standalone outside any repository, defaults fall back to
   chroots inside `workspace.img`; they are not deleted unless you explicitly
   clean them via the **Cleanup** tab, `--action=clean`,
   `--action=clean-chroots`, or **Wipe Workspace Disk**.
+- `workspace.img` defaults to safe QEMU `cache=writeback`. To trade crash
+  safety of the disposable workspace for faster builds (skipping host `fsync`),
+  enable **Unsafe workspace disk cache** in the sidebar, set
+  `DiskCacheMode=unsafe` under `[AppImage]`, or pass `--disk-cache=unsafe`.
 
 ### 2. Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)
 - **Shared caches (automatic inside a checkout, or via `Local Repo Path`)**:

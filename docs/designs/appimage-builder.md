@@ -104,6 +104,10 @@ on `tmpfs`).
      `--action=clean`, `--action=clean-chroots`, or **Wipe Workspace Disk**.
    - Re-running Stage 0 automatically finds and reuses matching completed
      chroots already inside `workspace.img`.
+   - QEMU attaches `workspace.img` with `cache=writeback` by default; users may
+     opt into `cache=unsafe` via the sidebar checkbox, `DiskCacheMode=unsafe`
+     under `[AppImage]`, or `--disk-cache=unsafe` to skip host `fsync` at the
+     cost of crash safety for the disposable workspace.
 2. **Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)**:
    - **Shared caches (automatic inside a checkout, or via `LocalRepoPath`)**:
      `DefaultConfig()` does *not* auto-populate `LocalRepoPath`. When

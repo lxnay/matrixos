@@ -127,6 +127,9 @@
           <input type="number" id="diskSizeGiB" class="disk-input" min="20" max="2048" value="300">
           <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM acceleration</label>
         </div>
+        <label class="inline-check" title="Default is writeback (safe). Unsafe skips host fsync on workspace.img for faster builds, risking workspace.img corruption only if the host crashes or loses power mid-build.">
+          <input type="checkbox" id="unsafeDiskCache"> Unsafe workspace disk cache (faster, skips host fsync)
+        </label>
         <div class="field">
           <label for="cacheDir">Cache Dir (sparse btrfs workspace.img)</label>
           <div class="input-row">

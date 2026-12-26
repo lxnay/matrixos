@@ -36,7 +36,21 @@ const (
 	maxVMCPUs             = 128
 
 	defaultMaxBootCPUs = 8
+
+	defaultDiskCacheMode = "writeback"
+	diskCacheModeUnsafe  = "unsafe"
 )
+
+func normalizeDiskCacheMode(mode string) (string, error) {
+	switch strings.TrimSpace(mode) {
+	case "", defaultDiskCacheMode:
+		return defaultDiskCacheMode, nil
+	case diskCacheModeUnsafe:
+		return diskCacheModeUnsafe, nil
+	default:
+		return "", fmt.Errorf("invalid diskCacheMode %q (want %s or %s)", mode, defaultDiskCacheMode, diskCacheModeUnsafe)
+	}
+}
 
 var (
 	flavorRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -78,6 +92,7 @@ type BuilderConfig struct {
 	BootMemoryGiB int      `json:"bootMemoryGiB"`
 	BootCPUs      int      `json:"bootCPUs"`
 	DiskSizeGiB   int      `json:"diskSizeGiB"`
+	DiskCacheMode string   `json:"diskCacheMode"`
 	UseKVM        bool     `json:"useKVM"`
 	CacheDir      string   `json:"cacheDir"`
 	OutputDir     string   `json:"outputDir"`
@@ -307,6 +322,7 @@ func DefaultConfig() BuilderConfig {
 		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
 		BootCPUs:      defaultBootCPUs(hostCPUs),
 		DiskSizeGiB:   defaultDiskSizeGiB,
+		DiskCacheMode: defaultDiskCacheMode,
 		UseKVM:        true,
 	}
 
@@ -464,6 +480,9 @@ func (c BuilderConfig) Validate(action string) error {
 		}
 	}
 	if _, err := validateDiskSizeGiB(c.DiskSizeGiB); err != nil {
+		return err
+	}
+	if _, err := normalizeDiskCacheMode(c.DiskCacheMode); err != nil {
 		return err
 	}
 	return nil
@@ -667,6 +686,7 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 	setPosInt(&cfg.BootMemoryGiB, sec, "BootMemoryGiB")
 	setPosInt(&cfg.BootCPUs, sec, "BootCPUs")
 	setPosInt(&cfg.DiskSizeGiB, sec, "DiskSizeGiB")
+	setStr(&cfg.DiskCacheMode, sec, "DiskCacheMode", false)
 	setBool(&cfg.UseKVM, sec, "UseKVM")
 	setStr(&cfg.CacheDir, sec, "CacheDir", false)
 	setStr(&cfg.OutputDir, sec, "OutputDir", false)
@@ -702,7 +722,12 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	if cfg.BootCPUs > 0 {
 		fmt.Fprintf(&b, "BootCPUs=%d\n", cfg.BootCPUs)
 	}
+	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(&b, "DiskSizeGiB=%d\n", cfg.DiskSizeGiB)
+	fmt.Fprintf(&b, "DiskCacheMode=%s\n", cacheMode)
 	fmt.Fprintf(&b, "UseKVM=%t\n", cfg.UseKVM)
 	fmt.Fprintf(&b, "CacheDir=%s\n", cfg.CacheDir)
 	fmt.Fprintf(&b, "OutputDir=%s\n", cfg.OutputDir)

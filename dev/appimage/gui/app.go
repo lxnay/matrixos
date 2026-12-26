@@ -647,6 +647,9 @@ func (a *App) openStage0Terminal(cfg BuilderConfig, chrootTarget string) error {
 			"--disk-gib=" + strconv.Itoa(cfg.DiskSizeGiB),
 			"--private-keys=" + strings.TrimSpace(cfg.PrivateKeysDir),
 		}
+		if mode, err := normalizeDiskCacheMode(cfg.DiskCacheMode); err == nil && mode == diskCacheModeUnsafe {
+			args = append(args, "--disk-cache="+mode)
+		}
 		if chrootTarget != "" {
 			args = append(args, "--chroot="+chrootTarget)
 		}

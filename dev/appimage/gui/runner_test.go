@@ -76,6 +76,37 @@ func TestBuildQemuArgs(t *testing.T) {
 			t.Errorf("unexpected optional share %q in minimal args:\n%s", unwanted, tcgJoined)
 		}
 	}
+	if !strings.Contains(tcgJoined, "cache=writeback,discard=unmap") {
+		t.Errorf("expected default cache=writeback, got:\n%s", tcgJoined)
+	}
+
+	unsafeArgs, err := BuildQemuArgs(QemuOptions{
+		Assets:        assets,
+		WorkspaceDisk: "/cache/workspace.img",
+		ConfigShare:   "/tmp/cfg",
+		OutputShare:   "/out",
+		MemoryGiB:     4,
+		CPUs:          2,
+		DiskCacheMode: "unsafe",
+	})
+	if err != nil {
+		t.Fatalf("unsafe BuildQemuArgs failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(unsafeArgs, " "), "cache=unsafe,discard=unmap") {
+		t.Errorf("expected cache=unsafe, got:\n%s", strings.Join(unsafeArgs, " "))
+	}
+
+	if _, err := BuildQemuArgs(QemuOptions{
+		Assets:        assets,
+		WorkspaceDisk: "/cache/workspace.img",
+		ConfigShare:   "/tmp/cfg",
+		OutputShare:   "/out",
+		MemoryGiB:     4,
+		CPUs:          2,
+		DiskCacheMode: "unsafe,readonly=on",
+	}); err == nil {
+		t.Fatal("expected error for invalid DiskCacheMode")
+	}
 }
 
 func TestParseStage0Exit(t *testing.T) {

@@ -83,6 +83,7 @@ func TestConfigRoundTripAndPermissions(t *testing.T) {
 	cfg.VMMemoryGiB = 12
 	cfg.VMCPUs = 6
 	cfg.DiskSizeGiB = 80
+	cfg.DiskCacheMode = "unsafe"
 	cfg.Bootloader = "grub"
 	cfg.BootFilesystemType = "btrfs"
 	cfg.ImageSize = "40G"
@@ -108,8 +109,18 @@ func TestConfigRoundTripAndPermissions(t *testing.T) {
 	if loaded.Subcommand != "images" || loaded.Bootloader != "grub" || loaded.BootFilesystemType != "btrfs" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
-	if loaded.VMMemoryGiB != 12 || loaded.VMCPUs != 6 || loaded.DiskSizeGiB != 80 || !loaded.EnableGpg {
+	if loaded.VMMemoryGiB != 12 || loaded.VMCPUs != 6 || loaded.DiskSizeGiB != 80 || loaded.DiskCacheMode != "unsafe" || !loaded.EnableGpg {
 		t.Fatalf("unexpected loaded VM/GPG settings: %+v", loaded)
+	}
+	if got := DefaultConfig().DiskCacheMode; got != "writeback" {
+		t.Fatalf("DefaultConfig().DiskCacheMode = %q, want writeback", got)
+	}
+	for _, bad := range []string{"none", "writethrough", "unsafe,readonly=on"} {
+		badCfg := DefaultConfig()
+		badCfg.DiskCacheMode = bad
+		if err := badCfg.Validate("build"); err == nil {
+			t.Errorf("expected Validate error for DiskCacheMode=%q", bad)
+		}
 	}
 	if strings.Join(loaded.Flavors, ",") != "00-bedrock,10-server" {
 		t.Fatalf("unexpected flavors: %v", loaded.Flavors)

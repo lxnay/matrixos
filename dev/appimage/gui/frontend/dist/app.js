@@ -228,6 +228,7 @@
       bootMemoryGiB: readStrictKnobInt("bootMemoryGiB", -1, true),
       bootCPUs: readStrictKnobInt("bootCPUs", -1, true),
       diskSizeGiB: parseIntOr("diskSizeGiB", defaultDiskSizeGiB),
+      diskCacheMode: $("unsafeDiskCache").checked ? "unsafe" : "writeback",
       useKVM: $("useKVM").checked,
       cacheDir: $("cacheDir").value.trim(),
       outputDir: $("outputDir").value.trim(),
@@ -599,6 +600,7 @@
     $("bootMemoryGiB").value = cfg.bootMemoryGiB || defaultBootMemoryGiB;
     $("bootCPUs").value = cfg.bootCPUs || defaultBootCPUs;
     $("diskSizeGiB").value = cfg.diskSizeGiB || defaultDiskSizeGiB;
+    $("unsafeDiskCache").checked = cfg.diskCacheMode === "unsafe";
     $("useKVM").checked = cfg.useKVM !== false;
     $("cacheDir").value = cfg.cacheDir || "";
     $("outputDir").value = cfg.outputDir || "";

@@ -87,6 +87,7 @@ type QemuOptions struct {
 	DownloadsDir  string
 	MemoryGiB     int
 	CPUs          int
+	DiskCacheMode string
 	UseKVM        bool
 	Interactive   bool
 	ShellSocket   string
@@ -653,6 +654,10 @@ func BuildQemuArgs(opts QemuOptions) ([]string, error) {
 	if err := validateVMResources(opts.MemoryGiB, opts.CPUs); err != nil {
 		return nil, err
 	}
+	cacheMode, err := normalizeDiskCacheMode(opts.DiskCacheMode)
+	if err != nil {
+		return nil, err
+	}
 	for _, req := range [][2]string{
 		{"kernel", opts.Assets.Kernel},
 		{"initrd", opts.Assets.Initrd},
@@ -685,7 +690,7 @@ func BuildQemuArgs(opts QemuOptions) ([]string, error) {
 		"-kernel", opts.Assets.Kernel,
 		"-initrd", opts.Assets.Initrd,
 		"-append", "console=ttyS0 panic=-1 quiet loglevel=4",
-		"-drive", fmt.Sprintf("file=%s,if=virtio,format=raw,cache=writeback,discard=unmap", escapeQemuOpt(absWS)),
+		"-drive", fmt.Sprintf("file=%s,if=virtio,format=raw,cache=%s,discard=unmap", escapeQemuOpt(absWS), cacheMode),
 		"-drive", fmt.Sprintf("file=%s,if=virtio,format=raw,readonly=on", escapeQemuOpt(absRootfs)),
 		"-netdev", "user,id=net0",
 		"-device", "virtio-net-pci,netdev=net0",
@@ -1065,6 +1070,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		DownloadsDir:  downloadsDir,
 		MemoryGiB:     cfg.VMMemoryGiB,
 		CPUs:          cfg.VMCPUs,
+		DiskCacheMode: cfg.DiskCacheMode,
 		UseKVM:        p.useKVM,
 		Interactive:   interactive,
 		ShellSocket:   shellSock,
@@ -1203,7 +1209,11 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 		}
 	}
 
-	writeLine(fmt.Sprintf("[host] Starting Stage 0 MicroVM (action=%s, kvm=%t, mem=%dG, cpus=%d)", action, prep.useKVM, cfg.VMMemoryGiB, cfg.VMCPUs))
+	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
+	if err != nil {
+		cacheMode = defaultDiskCacheMode
+	}
+	writeLine(fmt.Sprintf("[host] Starting Stage 0 MicroVM (action=%s, kvm=%t, mem=%dG, cpus=%d, cache=%s)", action, prep.useKVM, cfg.VMMemoryGiB, cfg.VMCPUs, cacheMode))
 	writeLine(fmt.Sprintf("[host] Log file: %s", prep.logPath))
 	if action == "build" || action == "check" {
 		writeLine(formatHostSeederCachesLog(prep.binpkgsDir, prep.distfilesDir, prep.downloadsDir))
