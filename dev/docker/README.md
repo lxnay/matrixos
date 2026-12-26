@@ -7,12 +7,12 @@ Minimal **Debian Trixie slim** container for running the **Seeder -> Releaser ->
 - [Dockerfile](Dockerfile) — Single-stage `debian:trixie-slim` image with `golang-go` from `trixie-backports`, packages required for seeding, releasing, imaging, and QEMU/KVM smoke tests, all setuid/setgid regular-file bits stripped, and file-capability `newuidmap`/`newgidmap` (`cap_setuid+ep` / `cap_setgid+ep`).
 - [compose.yml](compose.yml) — Non-privileged Compose setup with `cgroup: private`, no `DAC_OVERRIDE`, minimal `cap_add` (`SETUID`/`SETGID`, plus startup-only `CHOWN`, `SETPCAP`, and optional `SYS_ADMIN` for hard cgroup limits — removable for soft worker limits) permanently locked down via `setpriv --inh-caps=-all --bounding-set=-all,+setuid,+setgid`, [seccomp.json](seccomp.json) default-deny allowlist (`SCMP_ACT_ERRNO` / `ENOSYS`), `apparmor=unconfined` + `systempaths=unconfined` (required for unprivileged `unshare` and fresh `/proc` mounts), `/dev/kvm`, and a single `../..:/matrixos` bind mount.
 - [seccomp-overlay.json](seccomp-overlay.json) — Tiny delta over the SHA-256-pinned upstream `moby/profiles` `seccomp/default.json` (`add` rootless mount/namespace syscalls, `remove` high-risk defaults, `dropCapConditionalRules: true`, `ENOSYS` fallback).
-- [gen-seccomp.py](gen-seccomp.py) — Deterministic generator (Python 3 stdlib only) that fetches or reads a pinned Moby `default.json`, verifies its SHA-256, strips capability-conditional rules (so startup-only `SYS_ADMIN` never unlocks `bpf`/`setns`/`perf_event_open`/etc.) and any extra-rule entries named in `overlay.add`/`overlay.remove` (such as Moby's `clone`/`clone3` rules), merges [seccomp-overlay.json](seccomp-overlay.json), and writes [seccomp.json](seccomp.json). Supports `--base <path>` and `--check`.
+- [genseccomp/](genseccomp/main.go) — Deterministic generator (Go stdlib only) that fetches or reads a pinned Moby `default.json`, verifies its SHA-256, strips capability-conditional rules (so startup-only `SYS_ADMIN` never unlocks `bpf`/`setns`/`perf_event_open`/etc.) and any extra-rule entries named in `overlay.add`/`overlay.remove` (such as Moby's `clone`/`clone3` rules), merges [seccomp-overlay.json](seccomp-overlay.json), and writes [seccomp.json](seccomp.json). Supports `--base <path>` and `--check`.
 - [seccomp.json](seccomp.json) — Default-deny allowlist (`SCMP_ACT_ERRNO`, `defaultErrnoRet: 38` / `ENOSYS`) committed for offline/hermetic `docker compose` runs. Inherits Moby's `archMap`, `personality`, and `socket`/`socketpair` AF filters while adding rootless mount/namespace syscalls and dropping capability-conditional rules.
 - [entrypoint.sh](entrypoint.sh) — Matches `builder` UID/GID to the mounted `/matrixos` checkout, delegates private cgroup v2 `builder.slice/session.scope` (moving PID 1 before `chown` so zero `DAC_OVERRIDE` is needed), aligns `/dev/kvm` group access, and drops to `builder` with zero effective/permitted/inheritable caps and `CapBnd` locked to `SETUID`/`SETGID` before `exec`ing the command.
 - [build.sh](build.sh) — Thin wrapper around `docker compose run --rm matrixos-builder ./dev/build.sh`.
 - [entrypoint_test.bats](entrypoint_test.bats) — BATS unit tests for `entrypoint.sh` cgroup delegation (`_setup_cgroup_delegation`, write-before-`chown`, `chown`-failure `NOTE`), UID/GID resolution (`_resolve_builder_ids`), and `setpriv` `CapBnd` lock.
-- [build_test.bats](build_test.bats) — BATS unit tests for `build.sh` argument forwarding, container invocation, `compose.yml` capability scoping, `seccomp-overlay.json` / `seccomp.json` profile validation, and `gen-seccomp.py` merge/`--check`/SHA-256 tests.
+- [build_test.bats](build_test.bats) — BATS unit tests for `build.sh` argument forwarding, container invocation, and `compose.yml` seccomp wiring (`seccomp.json`, `compose.yml` capability policy, and `genseccomp` merge/`--check`/SHA-256 tests live in [genseccomp/main_test.go](genseccomp/main_test.go)).
 
 ## Usage
 
@@ -28,8 +28,8 @@ From the repository root, use [build.sh](build.sh):
 docker compose -f dev/docker/compose.yml build
 
 # Regenerate or verify seccomp.json from the pinned Moby default.json + overlay:
-./dev/docker/gen-seccomp.py
-./dev/docker/gen-seccomp.py --check
+go run ./dev/docker/genseccomp
+go run ./dev/docker/genseccomp --check
 ```
 
 The workspace must live on a reflink-capable filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`), checked automatically by `./dev/install.sh --check`. On hosts without KVM (or L1 VMs without nested virtualization), remove `devices:` in `compose.yml` and set `Imager.ImageTests=false` in `conf/matrixos.conf`.

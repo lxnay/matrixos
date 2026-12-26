@@ -47,10 +47,11 @@ fi
 
 failed=0
 
-# --- Go tests (vector/ and dev/appimage/gui/) ---
+# --- Go tests (vector/, dev/docker/, dev/appimage/stage0/, and dev/appimage/gui/) ---
 echo "=== Go tests ==="
 if command -v go &>/dev/null; then
     (cd "${REPO_ROOT}/vector" && go test ./...)
+    (cd "${REPO_ROOT}" && go test ./dev/docker/... ./dev/appimage/stage0/...)
     (cd "${REPO_ROOT}/dev/appimage/gui" && go test ./...)
     echo
 else

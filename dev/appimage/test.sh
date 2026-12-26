@@ -445,6 +445,12 @@ if [[ "${SKIP_UNIT}" != "true" ]]; then
         go test -race -count=2 ./...
     )
 
+    echo "==> Go checks (dev/appimage/stage0)"
+    (
+        cd "${REPO_ROOT}"
+        go test -race -count=1 ./dev/appimage/stage0/...
+    )
+
     echo "==> BATS checks (dev/appimage)"
     bats "${SCRIPT_DIR}/build_test.bats" "${SCRIPT_DIR}/stage0/stage0_init_test.bats"
 fi
@@ -670,11 +676,10 @@ EOF
     fi
 
     SPACE_JSON="${TMP_TEST}/cache/workspace-space.json"
-    python3 - "${SPACE_JSON}" <<'EOF'
-import json, sys
-data = json.load(open(sys.argv[1]))
-assert data["totalBytes"] > 0 and 0 < data["freeBytes"] <= data["totalBytes"], data
-EOF
+    (
+        cd "${REPO_ROOT}"
+        MATRIXOS_LIVE_SPACE_JSON="${SPACE_JSON}" go test -v -count=1 -run '^TestLiveStage0WorkspaceSpace$' ./dev/appimage/stage0
+    )
 
     echo "==> Live headless Stage 0 list-chroots action check (populated workspace)"
     rm -f -- "${CHROOTS_JSON}" "${SPACE_JSON}"
@@ -721,12 +726,12 @@ EOF
         echo "ERROR: expected workspace.img grown to 24 GiB, got ${WS_SIZE} bytes" >&2
         exit 1
     fi
-    python3 - "${SPACE_JSON}" <<'EOF'
-import json, sys
-data = json.load(open(sys.argv[1]))
-assert data["totalBytes"] >= 23 * 1024 * 1024 * 1024, data
-assert 0 < data["freeBytes"] <= data["totalBytes"], data
-EOF
+    (
+        cd "${REPO_ROOT}"
+        MATRIXOS_LIVE_SPACE_JSON="${SPACE_JSON}" \
+            MATRIXOS_LIVE_SPACE_MIN_TOTAL="$((23 * 1024 * 1024 * 1024))" \
+            go test -v -count=1 -run '^TestLiveStage0WorkspaceSpace$' ./dev/appimage/stage0
+    )
 
     echo "==> Live headless Stage 0 grow-workspace rejects shrink (24G -> 20G)"
     if shrink_out="$("${APPRUN}" --headless \
@@ -745,7 +750,7 @@ EOF
         exit 1
     fi
 
-    BUILT_CHROOT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["name"])' "${CHROOTS_JSON}")"
+    BUILT_CHROOT="$(grep -oE '"name":"[^"]+"' "${CHROOTS_JSON}" | head -n 1 | cut -d'"' -f4)"
     if [[ -z "${BUILT_CHROOT}" ]]; then
         echo "ERROR: could not extract built chroot name from ${CHROOTS_JSON}" >&2
         exit 1
@@ -778,54 +783,13 @@ EOF
     _assert_chroots_json_contains "${CHROOTS_JSON}" '[]'
 
     echo "==> Live headless Stage 0 interactive shell smoke check"
-    python3 - "${APPRUN}" "${TMP_TEST}/cache" "${TMP_TEST}/out" <<'EOF'
-import os, pty, select, subprocess, sys, time
-
-apprun, cache_dir, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-master, slave = pty.openpty()
-proc = subprocess.Popen(
-    [
-        apprun, "--headless",
-        "--action=shell",
-        "--private-keys=",
-        f"--cache={cache_dir}",
-        f"--out={out_dir}",
-        "--mem=2",
-        "--cpus=2",
-        "--disk-gib=20",
-    ],
-    stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-)
-os.close(slave)
-buf = b""
-sent = False
-deadline = time.monotonic() + 60.0
-try:
-    while time.monotonic() < deadline:
-        r, _, _ = select.select([master], [], [], 0.25)
-        if r:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            buf += chunk
-            if not sent and b"Interactive Stage 0 shell" in buf:
-                os.write(master, b'mkdir -p /workspace/matrixos/out/images && printf keep > /workspace/matrixos/out/images/keep-20261221.img.xz && printf drop > /workspace/matrixos/out/images/drop-20261221.img.xz && echo STAGE0_SHELL_LIVE_"OK"\nexit 0\n')
-                sent = True
-        elif proc.poll() is not None:
-            break
-    rc = proc.wait(timeout=15.0)
-    if not sent or b"STAGE0_SHELL_LIVE_OK" not in buf or rc != 0:
-        sys.stderr.write(f"ERROR: Stage 0 shell check failed (sent={sent}, rc={rc}):\n{buf.decode(errors='replace')}\n")
-        sys.exit(1)
-finally:
-    if proc.poll() is None:
-        proc.kill()
-        proc.wait(timeout=5.0)
-    os.close(master)
-EOF
+    (
+        cd "${REPO_ROOT}"
+        MATRIXOS_LIVE_SHELL_APPRUN="${APPRUN}" \
+            MATRIXOS_LIVE_SHELL_CACHE="${TMP_TEST}/cache" \
+            MATRIXOS_LIVE_SHELL_OUT="${TMP_TEST}/out" \
+            go test -v -count=1 -run '^TestLiveStage0InteractiveShell$' ./dev/appimage/stage0
+    )
 
     echo "==> Live headless Stage 0 selective clean staged images check"
     STAGE0_IMAGES_JSON="${TMP_TEST}/cache/stage0-images.json"

@@ -22,10 +22,11 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 1. **Single Source of Truth & Zero Duplication (`P1` blocking)**: Before adding any helper, parser, scanner, validator, config reader, path/marker check, or domain rule (in Go, Bash, or JS — including `dev/appimage/gui/` and `dev/appimage/stage0/stage0-init.sh`), grep `vector/lib/`, `vector/commands/`, `build/seeders/lib/`, and `conf/` first. Extend the canonical owner instead of reimplementing in callers. See [ownership-map.md](.agents/references/ownership-map.md).
 2. **Never execute target chroot/rootfs binaries from host-side code**: Use host tools (`modinfo`, `systemctl --root=<dir>`, `glib-compile-schemas`, direct reads, `statInRoot`). Only seeder chroot phases (Gentoo Portage and desktop `dconf update` in `build/seeders`), `releaser` `PostCleanShrink`, and interactive `vector dev enter` may execute inside a chroot.
 3. **Go `1.27.0` pin & minimal deps**: Do not use Go language/stdlib features newer than `go 1.27.0` (`go.mod`, `.github/workflows/release-vendor.yml`), and do not add third-party dependencies without explicit user approval.
-4. **Lean, small functions (~15–40 lines)**: No speculative knobs, redundant abstraction layers, duplicated checks, or unnecessary files.
-5. **Iterative adversarial review & reproduce-first**: Every completed change requires fresh independent antagonistic review passes (including a Duplication & SSOT audit in every pass and subagent prompt) until **zero `P0` and zero `P1`** issues remain. For bugs/races, write a failing reproducer test first and keep it as a regression test.
-6. **Act decisively & verify on disk**: Implement clear, safe, non-destructive fixes directly without asking "Want me to…?". Confirm permission only for ambiguous design forks or destructive/irreversible actions (`git push`, wiping data, adding dependencies). Verify every referenced path directly on disk before reporting wrap-up state.
-7. **Git hygiene**: Keep commits small, focused, and stacked with messages explaining *why*. Do **not** run `git push` or rewrite published history unless explicitly instructed by the user.
+4. **No Python in repository code, scripts, or tests (`P1` blocking)**: Do not add `.py` files or invoke `python`/`python3` in repository tooling, generators, build scripts, or tests. Use Go (within `go 1.27.0` stdlib and approved deps) or Bash with standard host utilities. Only upstream Gentoo Portage package/USE/mask/ebuild metadata under `build/seeders/` may reference Python.
+5. **Lean, small functions (~15–40 lines)**: No speculative knobs, redundant abstraction layers, duplicated checks, or unnecessary files.
+6. **Iterative adversarial review & reproduce-first**: Every completed change requires fresh independent antagonistic review passes (including a Duplication & SSOT audit in every pass and subagent prompt) until **zero `P0` and zero `P1`** issues remain. For bugs/races, write a failing reproducer test first and keep it as a regression test.
+7. **Act decisively & verify on disk**: Implement clear, safe, non-destructive fixes directly without asking "Want me to…?". Confirm permission only for ambiguous design forks or destructive/irreversible actions (`git push`, wiping data, adding dependencies). Verify every referenced path directly on disk before reporting wrap-up state.
+8. **Git hygiene**: Keep commits small, focused, and stacked with messages explaining *why*. Do **not** run `git push` or rewrite published history unless explicitly instructed by the user.
 
 ## Reference Guides (Read Before Editing Each Area)
 
@@ -43,11 +44,11 @@ Run all applicable checks after your final edit (add `-count=3` on concurrency f
 ```bash
 go build ./vector/...
 go vet ./vector/...
-gofmt -l vector/
+gofmt -l vector/ dev/docker/ dev/appimage/stage0/
 go test -race ./vector/...
 ./dev/test.sh
 ```
 
-- `./dev/test.sh` runs Go tests for both `vector/` and the standalone `dev/appimage/gui/` Go module, BATS shell tests, and AppImage live tests automatically when `out/appimage/matrixOS-Builder-x86_64.AppImage` exists (pass `--no-live` to skip or `--live` to require them).
+- `./dev/test.sh` runs Go tests for `vector/`, `dev/docker/`, `dev/appimage/stage0/`, and the standalone `dev/appimage/gui/` Go module, BATS shell tests, and AppImage live tests automatically when `out/appimage/matrixOS-Builder-x86_64.AppImage` exists (pass `--no-live` to skip or `--live` to require them).
 - When `dev/appimage/gui/` or `dev/appimage/packaging/` changes: also run `go -C dev/appimage/gui vet -tags "desktop,production,webkit2_41" ./...` and `go -C dev/appimage/gui test -race ./...`, rebuild (`./dev/appimage/build.sh`), and run `./dev/appimage/test.sh --ui` (or `./dev/test.sh`) — zero GTK markup/critical warnings and zero JSC signal-override warnings.
 - When `dev/appimage/stage0/` or Stage 0 integration changes: rebuild (`./dev/appimage/build.sh`) and run `./dev/appimage/test.sh --live` (or `./dev/test.sh --live`).
