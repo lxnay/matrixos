@@ -60,6 +60,13 @@ func (r *subcommandRouter) dispatchSubcommand(scs map[string]func() error) error
 	return cmd()
 }
 
+func rejectExtraArgs(fs *flag.FlagSet) error {
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %q", fs.Args())
+	}
+	return nil
+}
+
 // groupCommand is a reusable subcommand router embedded by uber-commands
 // such as BuildCommand and DevCommand.
 type groupCommand struct {

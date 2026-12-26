@@ -79,6 +79,9 @@ func (c *ReleaseCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectExtraArgs(c.fs); err != nil {
+		return err
+	}
 
 	if c.ref == "" {
 		return fmt.Errorf("--ref is required")

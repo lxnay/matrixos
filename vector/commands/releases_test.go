@@ -606,3 +606,14 @@ func TestReleasesBuildSubcommand(t *testing.T) {
 		)
 	}
 }
+
+func TestReleasesParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewReleasesCommand()
+	err := cmd.parseArgs([]string{"releases", "--only-seeders=00-bedrock"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

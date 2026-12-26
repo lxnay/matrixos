@@ -116,6 +116,9 @@ func (c *ReleasesCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectExtraArgs(c.fs); err != nil {
+		return err
+	}
 
 	// Validate release stage.
 	if _, err := releaser.ValidateReleaseStage(c.releaseStage); err != nil {

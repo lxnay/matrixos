@@ -370,3 +370,14 @@ func TestReleaseBuildSubcommand(t *testing.T) {
 		t.Errorf("Expected 'release' to be a known subcommand, got: %v", err)
 	}
 }
+
+func TestReleaseParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewReleaseCommand()
+	err := cmd.parseArgs([]string{"--ref", "matrixos/amd64/dev/bedrock", "--chroot-dir", "/a", "--image-dir", "/b", "extra"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

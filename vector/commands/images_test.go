@@ -437,3 +437,14 @@ func TestImagesDetectRemotedAndPlainRefs_LocalRefsError(t *testing.T) {
 		t.Errorf("expected warning to contain wrapped error, got: %s", combined)
 	}
 }
+
+func TestImagesParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewImagesCommand()
+	err := cmd.parseArgs([]string{"images", "--only-releases=foo"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

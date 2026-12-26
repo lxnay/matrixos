@@ -155,6 +155,9 @@ func (c *AllCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectExtraArgs(c.fs); err != nil {
+		return err
+	}
 
 	if c.buildID == "" {
 		return fmt.Errorf("build ID cannot be empty")

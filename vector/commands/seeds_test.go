@@ -1135,3 +1135,14 @@ func TestSeedsParallelUsedWhenConfigured(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedsParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewSeedsCommand()
+	err := cmd.parseArgs([]string{"seeds", "--only-seeders=00-bedrock"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

@@ -135,6 +135,9 @@ func (c *SeedsCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectExtraArgs(c.fs); err != nil {
+		return err
+	}
 
 	c.skipSeeders = SplitCSV(c.skipSeedersRaw)
 	c.onlySeeders = SplitCSV(c.onlySeedersRaw)

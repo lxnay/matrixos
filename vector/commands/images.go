@@ -91,6 +91,9 @@ func (c *ImagesCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectExtraArgs(c.fs); err != nil {
+		return err
+	}
 
 	// Parse the comma-separated filter lists.
 	c.skipReleases = SplitCSV(c.skipReleasesRaw)

@@ -621,3 +621,14 @@ func TestImageDetectRemotedAndPlainRefs_LocalRefsError(t *testing.T) {
 		t.Errorf("expected warning to contain wrapped error, got: %s", combined)
 	}
 }
+
+func TestImageParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewImageCommand()
+	err := cmd.parseArgs([]string{"--ref", "matrixos/amd64/dev/bedrock", "extra"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
