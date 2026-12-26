@@ -72,6 +72,8 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 
 ## Screenshots
 
+Recapture with `./dev/appimage/screenshots.sh` (or `--only=build-dark,build-light,...` for selected tabs).
+
 ### Build (Dark Mode)
 
 ![Build tab (dark mode)](screenshots/build-dark.png)

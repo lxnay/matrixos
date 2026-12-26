@@ -4,6 +4,8 @@ set -eu
 
 SCRIPT_DIR="$(dirname "$(realpath "${0}")")"
 REPO_ROOT="$(realpath "${SCRIPT_DIR}/../..")"
+# shellcheck source=dev/appimage/ui_test_lib.sh
+source "${SCRIPT_DIR}/ui_test_lib.sh"
 APPIMAGE="${REPO_ROOT}/out/appimage/matrixOS-Builder-x86_64.AppImage"
 # Keep ephemeral path short so Unix domain sockets (sun_path <= 107 bytes,
 # e.g. ${TMP_TEST}/cache/run/stage0-shell.sock and XDG_RUNTIME_DIR) fit comfortably.
@@ -17,12 +19,7 @@ UI_TEST="false"
 SKIP_UNIT="false"
 
 _cleanup_tmp_test() {
-    if [[ -n "${TMP_TEST}" ]]; then
-        if ! rm -rf -- "${TMP_TEST}"; then
-            echo "WARNING: failed to remove ephemeral test dir: ${TMP_TEST}" >&2
-        fi
-        rmdir -- "${TEST_TMP_BASE}" 2>/dev/null || true
-    fi
+    ui_cleanup_tmp "${TMP_TEST}" "${TEST_TMP_BASE}"
 }
 
 while [[ "${#}" -gt 0 ]]; do
@@ -299,134 +296,60 @@ _assert_chroots_json_contains() {
     fi
 }
 
-_write_ui_smoke_script() {
+_write_ui_smoke_action() {
     local dst="${1}"
     cat > "${dst}" <<'EOF'
-#!/bin/bash
-set -eu
-APPRUN_PATH="${1}"
-WORK_BASE="${2:-${TMPDIR:-/tmp}}"
-mkdir -p -- "${WORK_BASE}"
-WORK_DIR=""
-trap 'if [[ -n "${WORK_DIR}" ]]; then rm -rf -- "${WORK_DIR}"; fi' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-WORK_DIR="$(mktemp -d "${WORK_BASE}/ui.XXXXXX")"
-ERR_LOG="${WORK_DIR}/gui.err"
-
-mkdir -p "${WORK_DIR}/home" "${WORK_DIR}/config" "${WORK_DIR}/cache" "${WORK_DIR}/data" "${WORK_DIR}/run"
-chmod 0700 "${WORK_DIR}/run"
-
-HOME="${WORK_DIR}/home" \
-    XDG_CONFIG_HOME="${WORK_DIR}/config" \
-    XDG_CACHE_HOME="${WORK_DIR}/cache" \
-    XDG_DATA_HOME="${WORK_DIR}/data" \
-    XDG_RUNTIME_DIR="${WORK_DIR}/run" \
-    WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    xvfb-run -a -s "-screen 0 1280x960x24" \
-    dbus-run-session -- bash -c '
-        set -eu
-        app_run="$1"
-        err_log="$2"
-        unset JSC_SIGNAL_FOR_GC
-        "${app_run}" 2>"${err_log}" &
-        pid=$!
-        cleanup() {
-            kill "${pid}" 2>/dev/null || true
-            for _ in $(seq 1 20); do
-                if ! kill -0 "${pid}" 2>/dev/null; then
-                    break
-                fi
-                sleep 0.25
-            done
-            kill -9 "${pid}" 2>/dev/null || true
-            wait "${pid}" 2>/dev/null || true
-        }
-        trap cleanup EXIT
-
-        win=""
-        for _ in $(seq 1 60); do
-            if ! kill -0 "${pid}" 2>/dev/null; then
-                echo "ERROR: matrixOS Builder GUI exited prematurely." >&2
-                cat "${err_log}" >&2 || true
-                exit 1
-            fi
-            win="$(xdotool search --name "matrixOS Builder" 2>/dev/null | head -n 1 || true)"
-            if [[ -n "${win}" ]]; then
-                break
-            fi
-            sleep 0.25
-        done
-        if [[ -z "${win}" ]]; then
-            echo "ERROR: timed out waiting for matrixOS Builder window." >&2
-            cat "${err_log}" >&2 || true
-            exit 1
-        fi
-        xdotool windowmove "${win}" 0 0 windowsize "${win}" 1280 960
-        sleep 1.2
-        # Navigate every tab and open the Bootable Target GTK3 select menu.
-        xdotool mousemove --window "${win}" 740 88 click 1
-        sleep 0.5
-        xdotool mousemove --window "${win}" 680 275 click 1
-        sleep 0.4
-        xdotool key --window "${win}" Escape
-        sleep 0.2
-        xdotool mousemove --window "${win}" 950 88 click 1
-        sleep 0.4
-        xdotool mousemove --window "${win}" 1160 88 click 1
-        sleep 0.4
-        xdotool mousemove --window "${win}" 530 88 click 1
-        sleep 0.3
-        if ! kill -0 "${pid}" 2>/dev/null; then
-            echo "ERROR: matrixOS Builder GUI died during tab navigation." >&2
-            cat "${err_log}" >&2 || true
-            exit 1
-        fi
-    ' _ "${APPRUN_PATH}" "${ERR_LOG}"
+# Sourced by _ui_gui_inner in ui_test_lib.sh with win, pid, err_log, and UI_TAB_* set.
+# Navigate every tab and open the Bootable Target GTK3 select menu.
+xdotool mousemove --window "${win}" "${UI_TAB_BOOT_X}" "${UI_TAB_Y}" click 1
+sleep 0.5
+xdotool mousemove --window "${win}" 680 275 click 1
+sleep 0.4
+xdotool key --window "${win}" Escape
+sleep 0.2
+xdotool mousemove --window "${win}" "${UI_TAB_FLASH_X}" "${UI_TAB_Y}" click 1
+sleep 0.4
+xdotool mousemove --window "${win}" "${UI_TAB_CLEANUP_X}" "${UI_TAB_Y}" click 1
+sleep 0.4
+xdotool mousemove --window "${win}" "${UI_TAB_BUILD_X}" "${UI_TAB_Y}" click 1
+sleep 0.3
 
 bad_re='(Gtk-WARNING.*(Failed to set text from markup|error parsing markup)|Gtk-CRITICAL|GLib-CRITICAL|GLib-GObject-CRITICAL|Gdk-CRITICAL|WebKit.*CRITICAL|Overriding existing handler for signal|invalid option: JSC_SIGNAL_FOR_GC|panic:|fatal error:|SIGSEGV|SIGABRT)'
-if grep -qE "${bad_re}" "${ERR_LOG}"; then
+if grep -qE "${bad_re}" "${err_log}"; then
     echo "ERROR: forbidden GUI runtime warning/error detected:" >&2
-    grep -nE "${bad_re}" "${ERR_LOG}" >&2
+    grep -nE "${bad_re}" "${err_log}" >&2
     exit 1
 fi
 echo "OK: UI loading integration test passed (zero GTK markup/critical or JSC signal warnings)."
 EOF
-    chmod 0755 "${dst}"
+    chmod 0644 -- "${dst}"
 }
 
 _test_ui_load() {
-    local smoke_script="${TMP_TEST}/ui-smoke.sh"
-    _write_ui_smoke_script "${smoke_script}"
+    local action_script="${TMP_TEST}/ui-smoke-action.sh"
+    _write_ui_smoke_action "${action_script}"
 
-    if command -v xvfb-run >/dev/null 2>&1 \
-        && command -v xdotool >/dev/null 2>&1 \
-        && command -v dbus-run-session >/dev/null 2>&1; then
+    if ui_have_native_tools; then
         echo "==> UI loading integration test (native Xvfb)"
-        bash "${smoke_script}" "${APPRUN}" "${TMP_TEST}"
+        ui_run_gui_action "${APPRUN}" "" "${TMP_TEST}" "${action_script}"
         return 0
     fi
 
-    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-        local ui_img="matrixos-appimage-ui-test:trixie"
-        if ! docker image inspect "${ui_img}" >/dev/null 2>&1; then
-            echo "==> Building cached UI test helper image (${ui_img})"
-            docker build -t "${ui_img}" - <<'EOF'
-FROM debian:trixie-slim
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        xvfb xauth xdotool dbus-x11 \
-        libgtk-3-0 libwebkit2gtk-4.1-0 fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/*
-EOF
-        fi
+    if ui_have_docker; then
+        ui_ensure_helper_image "false"
         echo "==> UI loading integration test (Docker Xvfb)"
-        docker run --rm \
+        docker run --rm --init \
+            --user "$(id -u):$(id -g)" \
             -v "${APPDIR_EXTRACTED}:/appdir:ro" \
-            -v "${smoke_script}:/ui-smoke.sh:ro" \
-            "${ui_img}" bash /ui-smoke.sh /appdir/AppRun
+            -v "${UI_TEST_LIB_PATH}:/ui_test_lib.sh:ro" \
+            -v "${action_script}:/ui-smoke-action.sh:ro" \
+            "${UI_HELPER_IMAGE}" \
+            bash -c '
+                set -eu
+                # shellcheck source=/dev/null
+                source /ui_test_lib.sh
+                ui_run_gui_action /appdir/AppRun "" /tmp /ui-smoke-action.sh
+            '
         return 0
     fi
 
