@@ -90,6 +90,12 @@ gnome.tweak_resolved() {
     fi
 }
 
+gnome.update_dconf() {
+    # Compile system dconf databases (/etc/dconf/db/*.d -> /etc/dconf/db/*,
+    # e.g. matrixos and ibus) so OSTree commits ship pre-compiled DBs.
+    dconf update
+}
+
 main() {
     cd /
 
@@ -101,6 +107,7 @@ main() {
         gnome.build_everything
         gnome.tweak_nsswitch
         gnome.tweak_resolved
+        gnome.update_dconf
     )
 
     # Pre-run tests to check that for every phase we have a function declared
