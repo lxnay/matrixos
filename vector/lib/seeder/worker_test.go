@@ -1593,10 +1593,58 @@ func TestImportGentooGpgKeys_Success(t *testing.T) {
 		t.Errorf("Name = %q, want %q", mr.Calls[0].Name, "gpg")
 	}
 	argsStr := strings.Join(mr.Calls[0].Args, " ")
-	for _, want := range []string{"--keyserver=hkps://keys.gentoo.org", "--auto-key-locate=clear,nodefault,wkd,keyserver"} {
+	for _, want := range []string{"--keyserver=hkps://keys.gentoo.org", "--recv-keys", gentooRelengFingerprint} {
 		if !strings.Contains(argsStr, want) {
 			t.Errorf("gpg args %q missing %q", argsStr, want)
 		}
+	}
+	if strings.Contains(argsStr, "--auto-key-locate") {
+		t.Errorf("gpg args %q should not use --auto-key-locate on primary recv-keys call", argsStr)
+	}
+}
+
+func TestImportGentooGpgKeys_FallbackToWKD(t *testing.T) {
+	tmp := t.TempDir()
+	gpgDir := filepath.Join(tmp, "gpg")
+
+	calls := 0
+	var gotArgs [][]string
+	var stderr bytes.Buffer
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner: func(cmd *runner.Cmd) error {
+			calls++
+			gotArgs = append(gotArgs, append([]string(nil), cmd.Args...))
+			if calls == 1 {
+				return fmt.Errorf("keyserver unreachable")
+			}
+			return nil
+		},
+		chrootRunner: runner.NewMockRunner().ChrootRun,
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&stderr)
+
+	if err := sd.ImportGentooGpgKeys(); err != nil {
+		t.Fatalf("ImportGentooGpgKeys: unexpected error %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 gpg calls, got %d", calls)
+	}
+	wkdArgs := strings.Join(gotArgs[1], " ")
+	for _, want := range []string{"--auto-key-locate=clear,nodefault,wkd", "--locate-key", gentooRelengEmail} {
+		if !strings.Contains(wkdArgs, want) {
+			t.Errorf("WKD args %q missing %q", wkdArgs, want)
+		}
+	}
+	if strings.Contains(wkdArgs, "keyserver") {
+		t.Errorf("WKD fallback args %q should not include keyserver", wkdArgs)
+	}
+	if !strings.Contains(stderr.String(), "WKD fallback") {
+		t.Errorf("expected WKD fallback warning on stderr, got %q", stderr.String())
 	}
 }
 
@@ -1656,14 +1704,24 @@ func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
 	tmp := t.TempDir()
 	gpgDir := filepath.Join(tmp, "gpg")
 
-	mr := runner.NewMockRunnerFailOnCall(0, fmt.Errorf("gpg failed"))
+	calls := 0
 	cfg := workerTestConfig()
 	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
-		runner:       mr.Run,
-		chrootRunner: mr.ChrootRun,
+		runner: func(cmd *runner.Cmd) error {
+			calls++
+			switch calls {
+			case 1:
+				return fmt.Errorf("recv failed")
+			case 2:
+				return fmt.Errorf("wkd failed")
+			default:
+				return fmt.Errorf("list failed")
+			}
+		},
+		chrootRunner: runner.NewMockRunner().ChrootRun,
 	}
 	sd.SetStdout(&bytes.Buffer{})
 	sd.SetStderr(&bytes.Buffer{})
@@ -1672,8 +1730,11 @@ func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from runner")
 	}
-	if !strings.Contains(err.Error(), "gpg failed") {
+	if !strings.Contains(err.Error(), "recv failed") || !strings.Contains(err.Error(), "wkd failed") {
 		t.Errorf("unexpected error: %v", err)
+	}
+	if calls != 3 {
+		t.Errorf("expected 3 gpg calls (recv, wkd, list-keys), got %d", calls)
 	}
 }
 
@@ -1690,11 +1751,15 @@ func TestImportGentooGpgKeys_FallbackToCachedKey(t *testing.T) {
 		SeederConfig: NewSeederConfig(cfg),
 		runner: func(cmd *runner.Cmd) error {
 			calls++
-			if calls == 1 {
+			switch calls {
+			case 1:
+				return fmt.Errorf("keyserver unreachable")
+			case 2:
 				return fmt.Errorf("wkd 503")
+			default:
+				_, _ = cmd.Stdout.Write([]byte("pub:-:4096:1:BB572E0E2D182910:1251236664:1846022400::-:::scSC::::::23:\n"))
+				return nil
 			}
-			_, _ = cmd.Stdout.Write([]byte("pub:-:4096:1:BB572E0E2D182910:1251236664:1846022400::-:::scSC::::::23:\n"))
-			return nil
 		},
 		chrootRunner: runner.NewMockRunner().ChrootRun,
 	}
@@ -1704,8 +1769,8 @@ func TestImportGentooGpgKeys_FallbackToCachedKey(t *testing.T) {
 	if err := sd.ImportGentooGpgKeys(); err != nil {
 		t.Fatalf("ImportGentooGpgKeys: unexpected error %v", err)
 	}
-	if calls != 2 {
-		t.Fatalf("expected 2 gpg calls, got %d", calls)
+	if calls != 3 {
+		t.Fatalf("expected 3 gpg calls, got %d", calls)
 	}
 	if !strings.Contains(stderr.String(), "reusing cached Gentoo GPG keys") {
 		t.Errorf("expected cached key warning on stderr, got %q", stderr.String())
@@ -1731,11 +1796,15 @@ func TestImportGentooGpgKeys_FallbackRejectsExpiredOrRevokedKey(t *testing.T) {
 				SeederConfig: NewSeederConfig(cfg),
 				runner: func(cmd *runner.Cmd) error {
 					calls++
-					if calls == 1 {
+					switch calls {
+					case 1:
+						return fmt.Errorf("keyserver unreachable")
+					case 2:
 						return fmt.Errorf("wkd 503")
+					default:
+						_, _ = cmd.Stdout.Write([]byte(tc.line))
+						return nil
 					}
-					_, _ = cmd.Stdout.Write([]byte(tc.line))
-					return nil
 				},
 				chrootRunner: runner.NewMockRunner().ChrootRun,
 			}
@@ -1743,8 +1812,8 @@ func TestImportGentooGpgKeys_FallbackRejectsExpiredOrRevokedKey(t *testing.T) {
 			sd.SetStderr(&bytes.Buffer{})
 
 			err := sd.ImportGentooGpgKeys()
-			if err == nil || !strings.Contains(err.Error(), "wkd 503") {
-				t.Fatalf("expected original wkd 503 error, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), "wkd 503") || !strings.Contains(err.Error(), "keyserver unreachable") {
+				t.Fatalf("expected combined keyserver/wkd error, got %v", err)
 			}
 		})
 	}
