@@ -236,8 +236,11 @@ func releaseWorker(ctx context.Context, opts *ParallelReleaseOptions, info seede
 	return err
 }
 
+// OstreeRootfsSuffix is the directory suffix used for OSTree release staging roots.
+const OstreeRootfsSuffix = ".ostree_rootfs"
+
 // ChrootDirForImageDir computes the image directory path from a chroot
 // directory, mirroring the bash chroot_dir_for_image_dir function.
 func ChrootDirForImageDir(chrootDir string) string {
-	return chrootDir + ".ostree_rootfs"
+	return chrootDir + OstreeRootfsSuffix
 }

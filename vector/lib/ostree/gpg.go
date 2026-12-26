@@ -113,9 +113,12 @@ func walkGpgHomeDir(homeDir string, visit func(string, os.FileInfo) error) error
 	})
 }
 
+// GpgSignatureExt is the file extension appended to detached GPG signatures.
+const GpgSignatureExt = ".asc"
+
 // GpgSignedFilePath returns the path to a GPG signed file.
 func GpgSignedFilePath(filePath string) string {
-	return filePath + ".asc"
+	return filePath + GpgSignatureExt
 }
 
 func (o *Ostree) getDevGpgHomeDir() (string, error) {
