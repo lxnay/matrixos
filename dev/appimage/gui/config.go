@@ -19,6 +19,11 @@ import (
 	"matrixos/vector/lib/seeder"
 )
 
+const (
+	defaultDiskSizeGiB = 300
+	maxDiskSizeGiB     = 2048
+)
+
 var (
 	flavorRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	branchRe  = regexp.MustCompile(`^([a-zA-Z0-9._/][a-zA-Z0-9._/-]*)?$`)
@@ -233,7 +238,7 @@ func DefaultConfig() BuilderConfig {
 		Subcommand:  "all",
 		VMMemoryGiB: 8,
 		VMCPUs:      cpus,
-		DiskSizeGiB: 120,
+		DiskSizeGiB: defaultDiskSizeGiB,
 		UseKVM:      true,
 	}
 
@@ -366,8 +371,8 @@ func (c BuilderConfig) Validate(action string) error {
 	if c.VMCPUs < 1 {
 		return fmt.Errorf("vmCPUs must be >= 1 (got %d)", c.VMCPUs)
 	}
-	if c.DiskSizeGiB < 20 {
-		return fmt.Errorf("diskSizeGiB must be >= 20 (got %d)", c.DiskSizeGiB)
+	if c.DiskSizeGiB < 20 || c.DiskSizeGiB > maxDiskSizeGiB {
+		return fmt.Errorf("diskSizeGiB must be between 20 and %d (got %d)", maxDiskSizeGiB, c.DiskSizeGiB)
 	}
 	return nil
 }

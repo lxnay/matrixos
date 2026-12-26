@@ -23,6 +23,7 @@
   let flavorReqId = 0;
   let usageReqId = 0;
   let chrootReqId = 0;
+  let defaultDiskSizeGiB = 300;
 
   function stripNonSgrEscapes(s) {
     return s
@@ -181,7 +182,7 @@
       encryptionKey: $("encryptionKey").value,
       vmMemoryGiB: parseIntOr("vmMemoryGiB", 8),
       vmCPUs: parseIntOr("vmCPUs", 4),
-      diskSizeGiB: parseIntOr("diskSizeGiB", 120),
+      diskSizeGiB: parseIntOr("diskSizeGiB", defaultDiskSizeGiB),
       useKVM: $("useKVM").checked,
       cacheDir: $("cacheDir").value.trim(),
       outputDir: $("outputDir").value.trim(),
@@ -320,6 +321,7 @@
       cachedStage0Images = Array.isArray(images) ? images : [];
       renderChrootSelect();
       appendLineTo(logEl, `[ui] Found ${cachedChroots.length} workspace chroot(s) and ${cachedStage0Images.length} staged image(s).`);
+      refreshCleanupUsage();
     } catch (err) {
       if (reqId !== chrootReqId) return;
       appendLineTo(logEl, `[error] Refresh workspace failed: ${err}`);
@@ -445,7 +447,7 @@
     $("encKeyField").hidden = !cfg.encryption;
     $("vmMemoryGiB").value = cfg.vmMemoryGiB || 8;
     $("vmCPUs").value = cfg.vmCPUs || 4;
-    $("diskSizeGiB").value = cfg.diskSizeGiB || 120;
+    $("diskSizeGiB").value = cfg.diskSizeGiB || defaultDiskSizeGiB;
     $("useKVM").checked = cfg.useKVM !== false;
     $("cacheDir").value = cfg.cacheDir || "";
     $("outputDir").value = cfg.outputDir || "";
@@ -899,6 +901,31 @@
     $("btn-flash-start").disabled = !ready;
   }
 
+  const LOW_WORKSPACE_FREE_BYTES = 20 * 1024 * 1024 * 1024;
+
+  function formatWorkspaceFree(u) {
+    if (!u || !u.workspaceExists) {
+      const diskGiB = parseIntOr("diskSizeGiB", defaultDiskSizeGiB);
+      return { exists: false, low: false, freeText: "None", subText: "workspace.img not created", hintText: `workspace.img: not created (sparse, up to ${diskGiB} GiB)` };
+    }
+    const free = Math.max(u.workspaceFree || 0, 0);
+    const alloc = u.workspaceAllocated || 0;
+    const virt = u.workspaceVirtual || 0;
+    const total = u.workspaceTotal || virt;
+    const exact = !!u.workspaceFreeExact;
+    const prefix = exact ? "" : "~";
+    const freeText = `${prefix}${formatBytes(free)} free`;
+    const fsLabel = exact ? `${formatBytes(total)} fs` : `${formatBytes(virt)} virtual (est.)`;
+    const virtExtra = exact && virt > total + 1024 * 1024 * 1024 ? ` / ${formatBytes(virt)} virtual` : "";
+    return {
+      exists: true,
+      low: free < LOW_WORKSPACE_FREE_BYTES,
+      freeText,
+      subText: `${formatBytes(alloc)} on host · ${fsLabel}${virtExtra}`,
+      hintText: `workspace.img: ${freeText} (${formatBytes(alloc)} on host / ${formatBytes(virt)})`,
+    };
+  }
+
   async function refreshCleanupUsage() {
     if (!goApp() || !goApp().GetCleanupUsage) return;
     const reqId = ++usageReqId;
@@ -907,12 +934,15 @@
     try {
       const u = await goApp().GetCleanupUsage(cacheDir, outDir);
       if (reqId !== usageReqId || !u) return;
-      if (u.workspaceExists) {
-        $("usage-workspace").textContent = formatBytes(u.workspaceAllocated || 0);
-        $("usage-workspace-sub").textContent = `allocated (${formatBytes(u.workspaceVirtual || 0)} virtual)`;
-      } else {
-        $("usage-workspace").textContent = "None";
-        $("usage-workspace-sub").textContent = "workspace.img not created";
+      const ws = formatWorkspaceFree(u);
+      const usageWsEl = $("usage-workspace");
+      usageWsEl.textContent = ws.freeText;
+      usageWsEl.classList.toggle("low-space", ws.low);
+      $("usage-workspace-sub").textContent = ws.subText;
+      const hintEl = $("workspace-space-hint");
+      if (hintEl) {
+        hintEl.textContent = ws.hintText;
+        hintEl.classList.toggle("low-space", ws.low);
       }
       $("usage-images").textContent = formatBytes(u.hostImagesBytes || 0);
       $("usage-images-sub").textContent = `${u.hostImagesCount || 0} file(s) in Output Dir`;
@@ -1039,6 +1069,7 @@
       refreshCleanupUsage();
       refreshWorkspaceCaches();
     });
+    $("diskSizeGiB").addEventListener("change", refreshCleanupUsage);
     $("chrootSelect").addEventListener("change", syncStage0Controls);
     $("localRepoPath").addEventListener("change", () => refreshFlavors($("localRepoPath").value.trim()));
     $("flashConfirm").addEventListener("change", updateFlashButton);
@@ -1326,6 +1357,7 @@
         populateSelectOptions("bootloader", imgOpts.bootloaders, "Default (from matrixos.conf)");
         populateSelectOptions("bootFilesystemType", imgOpts.bootFilesystems, "Default (from matrixos.conf)");
       }
+      if (cfg && cfg.diskSizeGiB) defaultDiskSizeGiB = cfg.diskSizeGiB;
       await refreshFlavors(cfg.localRepoPath, cfg.flavors);
       applyForm(cfg);
       renderPreflight(pf);

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,16 +184,42 @@ func PreflightCheck(assets AssetPaths) PreflightResult {
 	return res
 }
 
-// EnsureWorkspaceDisk creates a sparse raw disk image if it does not yet exist.
+// EnsureWorkspaceDisk creates a sparse raw disk image if it does not yet exist,
+// and grows an existing smaller regular disk image (never shrinking).
 func EnsureWorkspaceDisk(path string, sizeGiB int) error {
-	if sizeGiB < 1 {
-		return fmt.Errorf("workspace disk size must be >= 1 GiB (got %d)", sizeGiB)
+	const giB = int64(1024 * 1024 * 1024)
+	if sizeGiB < 1 || int64(sizeGiB) > math.MaxInt64/giB {
+		return fmt.Errorf("workspace disk size must be between 1 and %d GiB (got %d)", math.MaxInt64/giB, sizeGiB)
 	}
-	if st, err := os.Stat(path); err == nil {
-		if st.IsDir() {
-			return fmt.Errorf("workspace disk path is a directory: %s", path)
+	sizeBytes := int64(sizeGiB) * giB
+	if st, err := os.Lstat(path); err == nil {
+		if !st.Mode().IsRegular() {
+			return fmt.Errorf("workspace disk path is not a regular file: %s", path)
 		}
-		return nil
+		if st.Size() >= sizeBytes {
+			return nil
+		}
+		f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return err
+		}
+		fst, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return err
+		}
+		if !fst.Mode().IsRegular() {
+			_ = f.Close()
+			return fmt.Errorf("workspace disk path is not a regular file: %s", path)
+		}
+		if fst.Size() >= sizeBytes {
+			return f.Close()
+		}
+		if err := f.Truncate(sizeBytes); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -203,7 +230,6 @@ func EnsureWorkspaceDisk(path string, sizeGiB int) error {
 	if err != nil {
 		return err
 	}
-	sizeBytes := int64(sizeGiB) * 1024 * 1024 * 1024
 	if err := f.Truncate(sizeBytes); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
@@ -624,11 +650,8 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 	if err := os.Remove(ws); err != nil {
 		return err
 	}
-	for _, cacheFile := range []string{"chroots.json", "stage0-images.json"} {
-		p := filepath.Join(cleanDir, cacheFile)
-		if cinfo, cerr := os.Lstat(p); cerr == nil && cinfo.Mode().IsRegular() {
-			_ = os.Remove(p)
-		}
+	for _, cacheFile := range []string{"chroots.json", "stage0-images.json", workspaceSpaceCacheFile} {
+		removeCacheFile(cleanDir, cacheFile)
 	}
 	return nil
 }
@@ -818,6 +841,7 @@ func execStage0Qemu(
 	writeLine func(string),
 	onChroots func([]ChrootEntry),
 	onImages func([]Stage0ImageEntry),
+	onSpace func(WorkspaceSpace),
 ) (gotSentinel bool, code int, waitErr error) {
 	cmd := exec.CommandContext(ctx, qemuBin, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -854,6 +878,10 @@ func execStage0Qemu(
 				} else if imgs, ok := parseStage0ImagesSentinel(trimmed); ok {
 					if onImages != nil {
 						onImages(imgs)
+					}
+				} else if space, ok := parseWorkspaceSpaceSentinel(trimmed); ok {
+					if onSpace != nil {
+						onSpace(space)
 					}
 				} else {
 					writeLine(trimmed)
@@ -925,6 +953,7 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 		writeLine,
 		func(entries []ChrootEntry) { _ = SaveChrootsCache(cfg.CacheDir, entries) },
 		func(imgs []Stage0ImageEntry) { _ = SaveStage0ImagesCache(cfg.CacheDir, imgs) },
+		func(space WorkspaceSpace) { _ = SaveWorkspaceSpaceCache(cfg.CacheDir, space) },
 	)
 	finalizeRunResult(&result, start, cfg.OutputDir, runCtx.Err() != nil, gotSentinel, code, waitErr)
 	return result

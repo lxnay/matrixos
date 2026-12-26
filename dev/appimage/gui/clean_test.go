@@ -126,6 +126,24 @@ func TestInspectAndCleanHostTargets(t *testing.T) {
 	if !u.WorkspaceExists || u.WorkspaceVirtual != 4*1024*1024 {
 		t.Fatalf("unexpected workspace usage: %+v", u)
 	}
+	if u.WorkspaceFreeExact || u.WorkspaceTotal != u.WorkspaceVirtual || u.WorkspaceFree != u.WorkspaceVirtual-u.WorkspaceAllocated {
+		t.Fatalf("expected fallback estimated free space, got %+v", u)
+	}
+	if err := SaveWorkspaceSpaceCache(cacheDir, WorkspaceSpace{TotalBytes: 3 * 1024 * 1024, FreeBytes: 2 * 1024 * 1024}); err != nil {
+		t.Fatal(err)
+	}
+	uExact := InspectCleanupUsage(cacheDir, outDir)
+	if !uExact.WorkspaceFreeExact || uExact.WorkspaceTotal != 3*1024*1024 || uExact.WorkspaceFree != 2*1024*1024 {
+		t.Fatalf("expected exact cached workspace space, got %+v", uExact)
+	}
+	// Stale cache reporting total > virtual must fall back to estimate.
+	if err := SaveWorkspaceSpaceCache(cacheDir, WorkspaceSpace{TotalBytes: 8 * 1024 * 1024, FreeBytes: 4 * 1024 * 1024}); err != nil {
+		t.Fatal(err)
+	}
+	uStale := InspectCleanupUsage(cacheDir, outDir)
+	if uStale.WorkspaceFreeExact || uStale.WorkspaceTotal != uStale.WorkspaceVirtual {
+		t.Fatalf("expected fallback on stale workspace-space.json, got %+v", uStale)
+	}
 	if u.HostImagesCount != 3 {
 		t.Fatalf("HostImagesCount = %d, want 3", u.HostImagesCount)
 	}

@@ -12,6 +12,9 @@ func TestConfigRoundTripAndPermissions(t *testing.T) {
 	path := filepath.Join(dir, "profile.conf")
 
 	cfg := DefaultConfig()
+	if cfg.DiskSizeGiB != defaultDiskSizeGiB || defaultDiskSizeGiB != 300 {
+		t.Fatalf("DefaultConfig().DiskSizeGiB = %d, want 300", cfg.DiskSizeGiB)
+	}
 	cfg.Subcommand = "images"
 	cfg.Flavors = []string{"00-bedrock", "10-server"}
 	cfg.Encryption = true
@@ -123,6 +126,7 @@ func TestRenderRunEnvRejectsInjection(t *testing.T) {
 		{"encryption without key", func(c *BuilderConfig) { c.Encryption = true; c.EncryptionKey = "" }, "build"},
 		{"tiny vm ram", func(c *BuilderConfig) { c.VMMemoryGiB = 1 }, "build"},
 		{"tiny disk", func(c *BuilderConfig) { c.DiskSizeGiB = 10 }, "build"},
+		{"oversized disk", func(c *BuilderConfig) { c.DiskSizeGiB = maxDiskSizeGiB + 1 }, "build"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

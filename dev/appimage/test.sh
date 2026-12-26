@@ -498,8 +498,15 @@ EOF
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
 
-    echo "==> Live headless Stage 0 list-chroots action check (populated workspace)"
-    rm -f -- "${CHROOTS_JSON}"
+    SPACE_JSON="${TMP_TEST}/cache/workspace-space.json"
+    python3 - "${SPACE_JSON}" <<'EOF'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["totalBytes"] > 0 and 0 < data["freeBytes"] <= data["totalBytes"], data
+EOF
+
+    echo "==> Live headless Stage 0 list-chroots action check (populated workspace + sparse grow 20G -> 24G)"
+    rm -f -- "${CHROOTS_JSON}" "${SPACE_JSON}"
     "${APPIMAGE}" --appimage-extract-and-run --headless \
         --action=list-chroots \
         --private-keys="" \
@@ -507,9 +514,20 @@ EOF
         --out="${TMP_TEST}/out" \
         --mem=2 \
         --cpus=2 \
-        --disk-gib=20
+        --disk-gib=24
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
+    WS_SIZE="$(stat -c '%s' -- "${TMP_TEST}/cache/workspace.img")"
+    if [[ "${WS_SIZE}" -ne $((24 * 1024 * 1024 * 1024)) ]]; then
+        echo "ERROR: expected workspace.img grown to 24 GiB, got ${WS_SIZE} bytes" >&2
+        exit 1
+    fi
+    python3 - "${SPACE_JSON}" <<'EOF'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["totalBytes"] >= 23 * 1024 * 1024 * 1024, data
+assert 0 < data["freeBytes"] <= data["totalBytes"], data
+EOF
 
     BUILT_CHROOT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["name"])' "${CHROOTS_JSON}")"
     if [[ -z "${BUILT_CHROOT}" ]]; then

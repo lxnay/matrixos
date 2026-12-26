@@ -30,6 +30,9 @@ type CleanupUsage struct {
 	WorkspaceExists    bool  `json:"workspaceExists"`
 	WorkspaceAllocated int64 `json:"workspaceAllocated"`
 	WorkspaceVirtual   int64 `json:"workspaceVirtual"`
+	WorkspaceTotal     int64 `json:"workspaceTotal"`
+	WorkspaceFree      int64 `json:"workspaceFree"`
+	WorkspaceFreeExact bool  `json:"workspaceFreeExact"`
 	HostImagesCount    int   `json:"hostImagesCount"`
 	HostImagesBytes    int64 `json:"hostImagesBytes"`
 	HostLogsCount      int   `json:"hostLogsCount"`
@@ -267,6 +270,14 @@ func InspectCleanupUsage(cacheDir, outputDir string) CleanupUsage {
 			u.WorkspaceVirtual = info.Size()
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
 				u.WorkspaceAllocated = st.Blocks * 512
+			}
+			if space, ok := LoadWorkspaceSpaceCache(cleanCache); ok && space.TotalBytes <= u.WorkspaceVirtual {
+				u.WorkspaceTotal = space.TotalBytes
+				u.WorkspaceFree = space.FreeBytes
+				u.WorkspaceFreeExact = true
+			} else {
+				u.WorkspaceTotal = u.WorkspaceVirtual
+				u.WorkspaceFree = max(u.WorkspaceVirtual-u.WorkspaceAllocated, 0)
 			}
 		}
 		u.HostLogsCount, u.HostLogsBytes = scanMatchingFiles(filepath.Join(cleanCache, "logs"), "", isHostLogFile)

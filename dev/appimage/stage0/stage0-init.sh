@@ -66,6 +66,7 @@ _cleanup_and_exit() {
         LIVE_SHELL_PID=""
     fi
     if [[ "${ACTION}" != "enter" ]] && [[ "${ACTION}" != "shell" ]]; then
+        _emit_workspace_space || true
         echo "__MATRIXOS_STAGE0_EXIT=${rc}__"
     fi
     cd / || true
@@ -373,6 +374,13 @@ _mount_workspace() {
     fi
     mkdir -p "${WORKSPACE}"
     mount -t btrfs -o noatime /dev/vda "${WORKSPACE}"
+    # Grow btrfs online when the host extended the sparse workspace.img.
+    if command -v btrfs >/dev/null 2>&1; then
+        local resize_out=""
+        if ! resize_out="$(btrfs filesystem resize max "${WORKSPACE}" 2>&1)"; then
+            _log "WARN: btrfs resize max failed: ${resize_out}"
+        fi
+    fi
     export GOMODCACHE="${WORKSPACE}/go-mod"
     export GOCACHE="${WORKSPACE}/go-build"
     _log "Mounted btrfs workspace at ${WORKSPACE}."
@@ -871,6 +879,18 @@ _emit_stage0_images_list() {
         csv+="${name}:${size}"
     done < <(find "${img_dir}" -mindepth 1 -maxdepth 1 -type f -printf '%f\0' 2>/dev/null | LC_ALL=C sort -z || true)
     echo "__MATRIXOS_STAGE0_IMAGES=${csv}"
+}
+
+_emit_workspace_space() {
+    if ! mountpoint -q "${WORKSPACE}" 2>/dev/null; then
+        return 0
+    fi
+    local line="" total="" avail=""
+    line="$(df -B1 --output=size,avail "${WORKSPACE}" 2>/dev/null | tail -n 1 || true)"
+    read -r total avail <<< "${line}" || true
+    if [[ "${total}" =~ ^[0-9]+$ ]] && [[ "${avail}" =~ ^[0-9]+$ ]] && [[ "${total}" -gt 0 ]] && [[ "${avail}" -le "${total}" ]]; then
+        echo "__MATRIXOS_WORKSPACE_SPACE=${total}:${avail}"
+    fi
 }
 
 _run_list_chroots() {

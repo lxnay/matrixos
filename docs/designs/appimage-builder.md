@@ -88,10 +88,19 @@ on `tmpfs`).
 ## Reuse & Isolation Subtleties: AppImage vs Native / Docker Builds
 
 1. **Across AppImage (Stage 0) re-runs**:
-   - `<CacheDir>/workspace.img` (`out/appimage/cache/workspace.img`) persists
-     across runs. Finished seed chroots, release staging, the OSTree repo, and
-     Go build caches stay inside it until explicitly removed via the **Cleanup**
-     tab, `--action=clean`, `--action=clean-chroots`, or **Wipe Workspace Disk**.
+   - `<CacheDir>/workspace.img` (`out/appimage/cache/workspace.img`) is a sparse
+     btrfs raw disk image defaulting to **300 GiB** virtual size (allocating
+     only used host blocks). Increasing `DiskSizeGiB` / `--disk-gib` extends
+     the sparse image (never shrinking) and runs `btrfs filesystem resize max`
+     online in `_mount_workspace`.
+   - Exact btrfs total/free bytes are emitted via
+     `__MATRIXOS_WORKSPACE_SPACE=<total>:<avail>` before Stage 0 exit, cached
+     atomically (`0600`) in `<CacheDir>/workspace-space.json`, and shown in
+     both the sidebar (`#workspace-space-hint`) and **Cleanup → Storage
+     Overview** (with a `virtual - allocated` estimate before the first run).
+   - Finished seed chroots, release staging, the OSTree repo, and Go build
+     caches stay inside it until explicitly removed via the **Cleanup** tab,
+     `--action=clean`, `--action=clean-chroots`, or **Wipe Workspace Disk**.
    - Re-running Stage 0 automatically finds and reuses matching completed
      chroots already inside `workspace.img`.
 2. **Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)**:

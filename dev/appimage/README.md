@@ -105,7 +105,17 @@ When launched standalone outside any repository, defaults fall back to
 ### 1. Across AppImage (Stage 0) re-runs
 - Finished seed chroots, release staging, OSTree repo/commits, and Go build
   caches persist inside `<CacheDir>/workspace.img`
-  (`out/appimage/cache/workspace.img`).
+  (`out/appimage/cache/workspace.img`), a **sparse** btrfs raw disk image
+  defaulting to **300 GiB** virtual size (allocating only the host blocks
+  actually used).
+- Increasing **Disk (GiB)** / `--disk-gib` automatically extends the sparse
+  file and runs `btrfs filesystem resize max` online inside Stage 0 on the next
+  boot (existing disks are never shrunk).
+- After each non-interactive Stage 0 run, exact btrfs total/free bytes are
+  cached in `<CacheDir>/workspace-space.json` (`0600`) and displayed in both
+  the **Stage 0 VM & Storage** sidebar and **Cleanup → Storage Overview**
+  (falling back to an estimated `virtual - allocated` figure before the first
+  run).
 - Re-running the AppImage automatically finds and reuses matching completed
   chroots inside `workspace.img`; they are not deleted unless you explicitly
   clean them via the **Cleanup** tab, `--action=clean`,

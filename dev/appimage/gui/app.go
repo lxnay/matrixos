@@ -432,12 +432,13 @@ func (a *App) ListStage0Images(cacheDir string) []Stage0ImageEntry {
 	return LoadStage0ImagesCache(cacheDir)
 }
 
-// RefreshChroots boots Stage 0 briefly (when workspace.img exists) to refresh chroots.json and stage0-images.json.
+// RefreshChroots boots Stage 0 briefly (when workspace.img exists) to refresh chroots.json and stage0-images.json (and clears stale workspace-space.json when absent).
 func (a *App) RefreshChroots(cfg BuilderConfig) ([]ChrootEntry, error) {
 	if _, err := ensureExistingWorkspace(cfg.CacheDir); err != nil {
 		if strings.Contains(err.Error(), "no workspace.img") {
 			_ = SaveChrootsCache(cfg.CacheDir, []ChrootEntry{})
 			_ = SaveStage0ImagesCache(cfg.CacheDir, []Stage0ImageEntry{})
+			removeCacheFile(cfg.CacheDir, workspaceSpaceCacheFile)
 			return []ChrootEntry{}, nil
 		}
 		return nil, err

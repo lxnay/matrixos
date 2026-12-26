@@ -121,7 +121,7 @@
           </label>
           <label class="field">
             <span>Disk (GiB)</span>
-            <input type="number" id="diskSizeGiB" min="20" max="2048" value="120">
+            <input type="number" id="diskSizeGiB" min="20" max="2048" value="300">
           </label>
         </div>
         <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM hardware acceleration</label>
@@ -131,6 +131,7 @@
             <input type="text" id="cacheDir">
             <button type="button" class="btn btn-small" data-browse="cacheDir">Browse</button>
           </div>
+          <div id="workspace-space-hint" class="field-hint">workspace.img: checking…</div>
         </div>
         <div class="field">
           <label for="outputDir">Output Dir (exported images)</label>

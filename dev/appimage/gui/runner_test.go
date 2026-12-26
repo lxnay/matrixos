@@ -93,7 +93,7 @@ func TestParseStage0Exit(t *testing.T) {
 	}
 }
 
-func TestEnsureWorkspaceDiskIdempotent(t *testing.T) {
+func TestEnsureWorkspaceDiskIdempotentAndGrowOnly(t *testing.T) {
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "workspace.img")
 	if err := EnsureWorkspaceDisk(ws, 1); err != nil {
@@ -106,16 +106,61 @@ func TestEnsureWorkspaceDiskIdempotent(t *testing.T) {
 	if info.Size() != 1<<30 {
 		t.Fatalf("expected 1 GiB sparse disk, got %d", info.Size())
 	}
-	// Write a marker and ensure subsequent call never truncates existing file.
-	if err := os.WriteFile(ws, []byte("keep"), 0o600); err != nil {
-		t.Fatalf("WriteFile failed: %v", err)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 mode on workspace.img, got %o", info.Mode().Perm())
 	}
+	// Overflowing sizeGiB must be rejected.
+	if err := EnsureWorkspaceDisk(ws, 1<<35); err == nil {
+		t.Fatal("expected EnsureWorkspaceDisk to reject overflowing sizeGiB")
+	}
+	// Write a marker and verify EnsureWorkspaceDisk grows (never shrinks) while preserving bytes.
+	f, err := os.OpenFile(ws, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("keep"), 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
 	if err := EnsureWorkspaceDisk(ws, 2); err != nil {
-		t.Fatalf("second EnsureWorkspaceDisk failed: %v", err)
+		t.Fatalf("grow EnsureWorkspaceDisk failed: %v", err)
 	}
-	data, err := os.ReadFile(ws)
-	if err != nil || string(data) != "keep" {
-		t.Fatalf("expected existing disk preserved, got %q (err=%v)", string(data), err)
+	info, err = os.Stat(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 2<<30 {
+		t.Fatalf("expected grown 2 GiB sparse disk, got %d", info.Size())
+	}
+	// Requesting a smaller size must never shrink an existing disk.
+	if err := EnsureWorkspaceDisk(ws, 1); err != nil {
+		t.Fatalf("no-shrink EnsureWorkspaceDisk failed: %v", err)
+	}
+	info, err = os.Stat(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 2<<30 {
+		t.Fatalf("disk unexpectedly shrank to %d", info.Size())
+	}
+	buf := make([]byte, 4)
+	f, err = os.Open(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.ReadAt(buf, 0)
+	_ = f.Close()
+	if err != nil || string(buf) != "keep" {
+		t.Fatalf("expected marker preserved, got %q (err=%v)", string(buf), err)
+	}
+	// Symlinks must be rejected.
+	link := filepath.Join(dir, "workspace-link.img")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureWorkspaceDisk(link, 3); err == nil {
+		t.Fatal("expected EnsureWorkspaceDisk to reject symlink")
 	}
 }
 
@@ -179,11 +224,18 @@ func TestWipeWorkspaceCacheRejectsEmptyDir(t *testing.T) {
 	if err := os.WriteFile(ws, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	spaceCache := filepath.Join(dir, workspaceSpaceCacheFile)
+	if err := SaveWorkspaceSpaceCache(dir, WorkspaceSpace{TotalBytes: 100, FreeBytes: 50}); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.WipeWorkspaceCache("  " + dir + "  "); err != nil {
 		t.Fatalf("expected trimmed WipeWorkspaceCache to succeed, got %v", err)
 	}
 	if _, err := os.Stat(ws); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected workspace.img removed, got err=%v", err)
+	}
+	if _, err := os.Stat(spaceCache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s removed, got err=%v", workspaceSpaceCacheFile, err)
 	}
 	if err := EnsureWorkspaceDisk(dir, 1); err == nil {
 		t.Fatal("expected EnsureWorkspaceDisk to reject directory path")

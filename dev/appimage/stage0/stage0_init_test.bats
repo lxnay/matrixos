@@ -839,3 +839,63 @@ finally:
     os.close(s)
 EOF
 }
+
+@test "_emit_workspace_space emits total and free bytes when mounted" {
+    WORKSPACE="${TMPDIR_TEST}/ws"
+    mkdir -p "${WORKSPACE}"
+    local stub_bin="${TMPDIR_TEST}/bin"
+    mkdir -p "${stub_bin}"
+    local orig_path="${PATH}"
+    PATH="${stub_bin}:${PATH}"
+
+    cat > "${stub_bin}/mountpoint" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+    cat > "${stub_bin}/df" <<'EOF'
+#!/bin/bash
+printf '      1B-blocks          Avail\n322122547200 280000000000\n'
+EOF
+    chmod +x "${stub_bin}/mountpoint" "${stub_bin}/df"
+
+    run _emit_workspace_space
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "__MATRIXOS_WORKSPACE_SPACE=322122547200:280000000000" ]
+
+    # Malformed df output produces nothing.
+    cat > "${stub_bin}/df" <<'EOF'
+#!/bin/bash
+printf 'bad output\n'
+EOF
+    run _emit_workspace_space
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "" ]
+
+    # avail > total is rejected.
+    cat > "${stub_bin}/df" <<'EOF'
+#!/bin/bash
+printf '      1B-blocks          Avail\n100 200\n'
+EOF
+    run _emit_workspace_space
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "" ]
+
+    # Unmounted workspace produces nothing.
+    cat > "${stub_bin}/mountpoint" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+    cat > "${stub_bin}/df" <<'EOF'
+#!/bin/bash
+printf '      1B-blocks          Avail\n322122547200 280000000000\n'
+EOF
+    run _emit_workspace_space
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "" ]
+
+    PATH="${orig_path}"
+}
+
+@test "_mount_workspace triggers btrfs filesystem resize max" {
+    grep -q 'btrfs filesystem resize max "${WORKSPACE}"' "${BATS_TEST_DIRNAME}/stage0-init.sh"
+}

@@ -250,3 +250,42 @@ func TestRunAttachStage0ShellHandshake(t *testing.T) {
 		t.Fatalf("unexpected SHELL handshake: %q", line)
 	}
 }
+
+func TestParseAndCacheWorkspaceSpace(t *testing.T) {
+	sp, ok := parseWorkspaceSpaceSentinel("  __MATRIXOS_WORKSPACE_SPACE=322122547200:280000000000\r")
+	if !ok || sp.TotalBytes != 322122547200 || sp.FreeBytes != 280000000000 {
+		t.Fatalf("got (%+v, %v), want valid space", sp, ok)
+	}
+	for _, bad := range []string{
+		"__MATRIXOS_WORKSPACE_SPACE=",
+		"__MATRIXOS_WORKSPACE_SPACE=100",
+		"__MATRIXOS_WORKSPACE_SPACE=0:0",
+		"__MATRIXOS_WORKSPACE_SPACE=100:101",
+		"__MATRIXOS_WORKSPACE_SPACE=100:-1",
+		"__MATRIXOS_WORKSPACE_SPACE=a:b",
+		"normal line",
+	} {
+		if _, ok := parseWorkspaceSpaceSentinel(bad); ok {
+			t.Errorf("expected parse failure for %q", bad)
+		}
+	}
+
+	dir := t.TempDir()
+	if err := SaveWorkspaceSpaceCache(dir, sp); err != nil {
+		t.Fatalf("SaveWorkspaceSpaceCache: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, workspaceSpaceCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("cache file mode = %o, want 0600", info.Mode().Perm())
+	}
+	loaded, ok := LoadWorkspaceSpaceCache(dir)
+	if !ok || loaded != sp {
+		t.Fatalf("LoadWorkspaceSpaceCache = (%+v, %v), want %+v", loaded, ok, sp)
+	}
+	if err := SaveWorkspaceSpaceCache(dir, WorkspaceSpace{TotalBytes: 10, FreeBytes: 20}); err == nil {
+		t.Fatal("expected error for invalid free > total")
+	}
+}

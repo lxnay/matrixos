@@ -160,6 +160,8 @@ h2 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spac
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .field:last-child { margin-bottom: 0; }
 .field > span, .field > label { font-size: 11px; color: var(--muted); }
+.field-hint { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; line-height: 1.25; }
+.field-hint.low-space, .usage-item strong.low-space { color: var(--warn-text); }
 
 input[type="text"],
 input[type="password"],

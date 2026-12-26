@@ -24,12 +24,14 @@ import (
 )
 
 const (
-	stage0ChrootsPrefix  = "__MATRIXOS_CHROOTS="
-	stage0ImagesPrefix   = "__MATRIXOS_STAGE0_IMAGES="
-	stage0ShellEOFPrefix = "__MATRIXOS_SHELL_EOF_"
-	defaultShellTerm     = "xterm-256color"
-	maxChrootTargetLen   = 128
-	maxTermSize          = 500
+	stage0ChrootsPrefix     = "__MATRIXOS_CHROOTS="
+	stage0ImagesPrefix      = "__MATRIXOS_STAGE0_IMAGES="
+	stage0SpacePrefix       = "__MATRIXOS_WORKSPACE_SPACE="
+	stage0ShellEOFPrefix    = "__MATRIXOS_SHELL_EOF_"
+	workspaceSpaceCacheFile = "workspace-space.json"
+	defaultShellTerm        = "xterm-256color"
+	maxChrootTargetLen      = 128
+	maxTermSize             = 500
 )
 
 var (
@@ -62,6 +64,16 @@ type ChrootEntry struct {
 type Stage0ImageEntry struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
+}
+
+// WorkspaceSpace holds the last reported btrfs total and available bytes inside workspace.img.
+type WorkspaceSpace struct {
+	TotalBytes int64 `json:"totalBytes"`
+	FreeBytes  int64 `json:"freeBytes"`
+}
+
+func (s WorkspaceSpace) valid() bool {
+	return s.TotalBytes > 0 && s.FreeBytes >= 0 && s.FreeBytes <= s.TotalBytes
 }
 
 func isValidChrootTarget(target string) bool {
@@ -225,6 +237,36 @@ func parseStage0ImagesSentinel(line string) ([]Stage0ImageEntry, bool) {
 	return entries, true
 }
 
+func parseWorkspaceSpaceSentinel(line string) (WorkspaceSpace, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, stage0SpacePrefix) {
+		return WorkspaceSpace{}, false
+	}
+	payload := strings.TrimPrefix(trimmed, stage0SpacePrefix)
+	totalStr, freeStr, hasColon := strings.Cut(payload, ":")
+	if !hasColon {
+		return WorkspaceSpace{}, false
+	}
+	total, err1 := strconv.ParseInt(totalStr, 10, 64)
+	free, err2 := strconv.ParseInt(freeStr, 10, 64)
+	space := WorkspaceSpace{TotalBytes: total, FreeBytes: free}
+	if err1 != nil || err2 != nil || !space.valid() {
+		return WorkspaceSpace{}, false
+	}
+	return space, true
+}
+
+func removeCacheFile(cacheDir, fileName string) {
+	cleanCache, exists, err := validateSafeHostDir(cacheDir)
+	if err != nil || !exists {
+		return
+	}
+	p := filepath.Join(cleanCache, fileName)
+	if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
+		_ = os.Remove(p)
+	}
+}
+
 func readCacheFile(cacheDir, fileName string) ([]byte, bool) {
 	cleanCache, exists, err := validateSafeHostDir(cacheDir)
 	if err != nil || !exists {
@@ -344,6 +386,30 @@ func SaveStage0ImagesCache(cacheDir string, entries []Stage0ImageEntry) error {
 		entries = []Stage0ImageEntry{}
 	}
 	return writeJSONCacheFile(cacheDir, "stage0-images.json", entries)
+}
+
+// LoadWorkspaceSpaceCache reads the last reported btrfs workspace space from <cacheDir>/workspace-space.json.
+func LoadWorkspaceSpaceCache(cacheDir string) (WorkspaceSpace, bool) {
+	data, ok := readCacheFile(cacheDir, workspaceSpaceCacheFile)
+	if !ok {
+		return WorkspaceSpace{}, false
+	}
+	var space WorkspaceSpace
+	if err := json.Unmarshal(data, &space); err != nil {
+		return WorkspaceSpace{}, false
+	}
+	if !space.valid() {
+		return WorkspaceSpace{}, false
+	}
+	return space, true
+}
+
+// SaveWorkspaceSpaceCache atomically writes <cacheDir>/workspace-space.json with mode 0600.
+func SaveWorkspaceSpaceCache(cacheDir string, space WorkspaceSpace) error {
+	if !space.valid() {
+		return fmt.Errorf("invalid workspace space %+v", space)
+	}
+	return writeJSONCacheFile(cacheDir, workspaceSpaceCacheFile, space)
 }
 
 func resolveSelfExecutable() (string, error) {
