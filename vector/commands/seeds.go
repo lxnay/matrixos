@@ -353,7 +353,7 @@ func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*
 	if err := syscall.Sysinfo(&si); err != nil {
 		return nil, nil, fmt.Errorf("failed to query system memory: %w", err)
 	}
-	totalBytes := si.Totalram * uint64(si.Unit)
+	totalBytes := cgroups.EffectiveMemoryBytes(c.cgroupRoot, "", si.Totalram*uint64(si.Unit))
 	if opts.maxMemGiB > 0 {
 		configBytes := uint64(opts.maxMemGiB) * 1024 * 1024 * 1024
 		if configBytes < totalBytes {
@@ -364,7 +364,7 @@ func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*
 		parallelism = 1
 	}
 	memPerWorker := totalBytes / uint64(parallelism)
-	numCPUs := runtime.NumCPU()
+	numCPUs := cgroups.EffectiveCPUs(c.cgroupRoot, "", runtime.NumCPU())
 	if opts.maxCores > 0 && opts.maxCores < numCPUs {
 		numCPUs = opts.maxCores
 	}
