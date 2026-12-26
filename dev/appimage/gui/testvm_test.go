@@ -197,6 +197,54 @@ func TestDecompressImageToSparseFile(t *testing.T) {
 			t.Fatalf("expected context.Canceled, got: %v", err)
 		}
 	})
+
+	t.Run("zstd", func(t *testing.T) {
+		zstdBin := resolveBundledBinary("matrixos-zstd", "zstd")
+		if zstdBin == "" {
+			t.Skip("zstd not available")
+		}
+		zstSrc := rawSrc + ".zst"
+		if err := exec.Command(zstdBin, "-f", "-q", "-o", zstSrc, rawSrc).Run(); err != nil {
+			t.Fatalf("zstd compress failed: %v", err)
+		}
+		verifySparseRoundTrip(t, zstSrc)
+
+		zstdAlias := rawSrc + ".zstd"
+		data, err := os.ReadFile(zstSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(zstdAlias, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		verifySparseRoundTrip(t, zstdAlias)
+
+		corrupt := filepath.Join(t.TempDir(), "corrupt.img.zst")
+		if err := os.WriteFile(corrupt, []byte("not a zstd stream"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := decompressImageToSparseFile(context.Background(), corrupt, filepath.Join(t.TempDir(), "bad.img"), func(string) {}); err == nil {
+			t.Fatal("expected error for corrupt .img.zst")
+		} else if !strings.Contains(strings.ToLower(err.Error()), "zstd") && !strings.Contains(strings.ToLower(err.Error()), "unsupported") && !strings.Contains(strings.ToLower(err.Error()), "decompression") {
+			t.Errorf("expected descriptive zstd error, got: %v", err)
+		}
+
+		emptyRaw := filepath.Join(t.TempDir(), "empty.img")
+		_ = os.WriteFile(emptyRaw, nil, 0o644)
+		emptyZst := emptyRaw + ".zst"
+		if err := exec.Command(zstdBin, "-f", "-q", "-o", emptyZst, emptyRaw).Run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := decompressImageToSparseFile(context.Background(), emptyZst, filepath.Join(t.TempDir(), "empty-out.img"), func(string) {}); err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Fatalf("expected empty image error, got: %v", err)
+		}
+
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := decompressImageToSparseFile(cancelCtx, zstSrc, filepath.Join(t.TempDir(), "cancel.img"), func(string) {}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got: %v", err)
+		}
+	})
 }
 
 func TestPrepareBootImage(t *testing.T) {
@@ -325,6 +373,18 @@ func TestPrepareBootImage(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(filepath.Join(cancelCache, bootCacheDirName)); err != nil || len(entries) != 0 {
 		t.Fatalf("expected clean boot-cache after cancel, got entries=%v err=%v", entries, err)
+	}
+
+	if zstdBin := resolveBundledBinary("matrixos-zstd", "zstd"); zstdBin != "" {
+		if err := exec.Command(zstdBin, "-f", "-q", "-o", raw+".zst", raw).Run(); err != nil {
+			t.Fatal(err)
+		}
+		tmpZST := t.TempDir()
+		if p, err := prepareBootImage(context.Background(), raw+".zst", tmpZST, "", func(string) {}); err != nil || p != filepath.Join(tmpZST, "image.img") {
+			t.Fatalf("prepareBootImage(.img.zst) got (%q, %v)", p, err)
+		} else if data, err := os.ReadFile(p); err != nil || string(data) != "raw-content" {
+			t.Fatalf("unexpected unpacked .zst content: %q (err=%v)", string(data), err)
+		}
 	}
 
 	if _, err := exec.LookPath("xz"); err == nil {

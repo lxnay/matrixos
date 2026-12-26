@@ -39,6 +39,14 @@ func TestPreviewAndValidateConvertOptions(t *testing.T) {
 	if err := os.WriteFile(rawImg, []byte("raw"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	zstImg := filepath.Join(dir, "matrixos.img.zst")
+	if err := os.WriteFile(zstImg, []byte("zst"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	zstdImg := filepath.Join(dir, "matrixos.img.zstd")
+	if err := os.WriteFile(zstdImg, []byte("zstd"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	xzImg := filepath.Join(dir, "matrixos.img.xz")
 	if err := os.WriteFile(xzImg, []byte("xz"), 0o644); err != nil {
 		t.Fatal(err)
@@ -52,9 +60,11 @@ func TestPreviewAndValidateConvertOptions(t *testing.T) {
 	if p.Error != "" || p.Exists || p.OutputPath != filepath.Join(outDir, "matrixos.img.qcow2") {
 		t.Fatalf("unexpected preview for raw img: %+v", p)
 	}
-	p = PreviewConvertOutput(xzImg, outDir)
-	if p.Error != "" || p.Exists || p.OutputPath != filepath.Join(outDir, "matrixos.img.qcow2") {
-		t.Fatalf("unexpected preview for xz img: %+v", p)
+	for _, src := range []string{zstImg, zstdImg, xzImg} {
+		p = PreviewConvertOutput(src, outDir)
+		if p.Error != "" || p.Exists || p.OutputPath != filepath.Join(outDir, "matrixos.img.qcow2") {
+			t.Fatalf("unexpected preview for %s: %+v", src, p)
+		}
 	}
 	if p := PreviewConvertOutput(qcowImg, outDir); p.Error == "" {
 		t.Fatalf("expected error for .qcow2 source, got %+v", p)
@@ -254,6 +264,13 @@ func TestResolveBundledBinary_QemuImg(t *testing.T) {
 	t.Setenv("APPDIR", appDir)
 	if got := resolveBundledBinary("matrixos-qemu-img", "qemu-img"); got != want {
 		t.Fatalf("resolveBundledBinary = %q, want %q", got, want)
+	}
+	wantZstd := filepath.Join(binDir, "matrixos-zstd")
+	if err := os.WriteFile(wantZstd, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveBundledBinary("matrixos-zstd", "zstd"); got != wantZstd {
+		t.Fatalf("resolveBundledBinary(zstd) = %q, want %q", got, wantZstd)
 	}
 }
 

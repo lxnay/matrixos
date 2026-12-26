@@ -221,6 +221,26 @@ func TestFlashDirectFormats(t *testing.T) {
 		writeGzipFile(t, gzSrc, payload)
 		checkStream(t, gzSrc)
 	})
+	t.Run("zstd", func(t *testing.T) {
+		zstdBin := resolveBundledBinary("matrixos-zstd", "zstd")
+		if zstdBin == "" {
+			t.Skip("zstd not available")
+		}
+		zstSrc := rawSrc + ".zst"
+		if err := exec.Command(zstdBin, "-f", "-q", "-o", zstSrc, rawSrc).Run(); err != nil {
+			t.Fatal(err)
+		}
+		checkStream(t, zstSrc)
+		data, err := os.ReadFile(zstSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zstdSrc := rawSrc + ".zstd"
+		if err := os.WriteFile(zstdSrc, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		checkStream(t, zstdSrc)
+	})
 	t.Run("xz", func(t *testing.T) {
 		if _, err := exec.LookPath("xz"); err != nil {
 			t.Skip("xz not available")

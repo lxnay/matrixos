@@ -1103,7 +1103,7 @@ _export_artifacts() {
     fi
     local count=0
     local f=""
-    for f in "${img_dir}"/*.img "${img_dir}"/*.img.xz "${img_dir}"/*.img.gz "${img_dir}"/*.img.bz2 "${img_dir}"/*.img.zstd "${img_dir}"/*.qcow2 "${img_dir}"/*.sha256 "${img_dir}"/*.asc "${img_dir}"/*.packages.txt; do
+    for f in "${img_dir}"/*.img "${img_dir}"/*.img.zst "${img_dir}"/*.img.zstd "${img_dir}"/*.img.xz "${img_dir}"/*.img.gz "${img_dir}"/*.img.bz2 "${img_dir}"/*.qcow2 "${img_dir}"/*.sha256 "${img_dir}"/*.asc "${img_dir}"/*.packages.txt; do
         if [[ ! -L "${f}" ]] && [[ -f "${f}" ]]; then
             cp -f -- "${f}" "${OUT_DIR}/$(basename -- "${f}")"
             count=$((count + 1))

@@ -145,8 +145,16 @@
     }
   }
 
+  const COMPRESSED_RAW_EXTS = [".img.zst", ".img.zstd", ".img.xz", ".img.gz", ".img.bz2"];
+  const FLASH_FILE_FILTER = ["*.img", ...COMPRESSED_RAW_EXTS.map((e) => `*${e}`)].join(";");
+  const BOOT_FILE_FILTER = `*.qcow2;${FLASH_FILE_FILTER}`;
+
+  function isCompressedBootImage(path) {
+    return COMPRESSED_RAW_EXTS.some((ext) => path.endsWith(ext));
+  }
+
   function isFlashableArtifact(name) {
-    return name.endsWith(".img.xz") || name.endsWith(".img.gz") || name.endsWith(".img.bz2") || name.endsWith(".img");
+    return isCompressedBootImage(name) || name.endsWith(".img");
   }
 
   function isBootableArtifact(name) {
@@ -882,10 +890,6 @@
       refreshOutputImages();
       refreshWorkspaceCaches();
     }
-  }
-
-  function isCompressedBootImage(path) {
-    return path.endsWith(".img.xz") || path.endsWith(".img.gz") || path.endsWith(".img.bz2");
   }
 
   function isPhysicalDiskPath(path) {
@@ -1737,7 +1741,7 @@
     $("btn-boot-refresh").addEventListener("click", refreshOutputImages);
     $("btn-boot-browse").addEventListener("click", async () => {
       try {
-        const picked = await goApp().BrowseImageFile("Select Bootable Image", "*.qcow2;*.img;*.img.xz;*.img.gz;*.img.bz2");
+        const picked = await goApp().BrowseImageFile("Select Bootable Image", BOOT_FILE_FILTER);
         if (picked) {
           pickedBootPath = picked;
           addPickedImage("bootImageSelect", picked);
@@ -1774,7 +1778,7 @@
       const cacheDir = $("cacheDir").value.trim();
       const compress = $("convertCompress").checked;
       if (!isConvertibleImagePath(imagePath)) {
-        appendLineTo($("boot-terminal"), "[error] Select an .img, .img.xz, .img.gz, or .img.bz2 image to convert.");
+        appendLineTo($("boot-terminal"), `[error] Select an .img, ${COMPRESSED_RAW_EXTS.join(", ")} image to convert.`);
         return;
       }
       convertPending = true;
@@ -1822,7 +1826,7 @@
     $("btn-flash-dev-refresh").addEventListener("click", refreshUSBDevices);
     $("btn-flash-browse").addEventListener("click", async () => {
       try {
-        const picked = await goApp().BrowseImageFile("Select Flashable Image", "*.img;*.img.xz;*.img.gz;*.img.bz2");
+        const picked = await goApp().BrowseImageFile("Select Flashable Image", FLASH_FILE_FILTER);
         if (picked) {
           pickedFlashPath = picked;
           addPickedImage("flashImageSelect", picked);

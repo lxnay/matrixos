@@ -47,11 +47,14 @@ func TestSplitCleanTargets(t *testing.T) {
 func TestIsExportedImageArtifact(t *testing.T) {
 	for _, yes := range []string{
 		"matrixos_amd64_dev_bedrock-20261221.img",
+		"matrixos_amd64_dev_bedrock-20261221.img.zst",
+		"matrixos_amd64_dev_bedrock-20261221.img.zstd",
 		"matrixos_amd64_dev_bedrock-20261221.img.xz",
 		"matrixos_amd64_dev_bedrock-20261221.img.gz",
 		"matrixos_amd64_dev_bedrock-20261221.img.bz2",
-		"matrixos_amd64_dev_bedrock-20261221.img.zstd",
 		"matrixos_amd64_dev_bedrock-20261221.img.qcow2",
+		"matrixos_amd64_dev_bedrock-20261221.img.zst.sha256",
+		"matrixos_amd64_dev_bedrock-20261221.img.zst.asc",
 		"matrixos_amd64_dev_bedrock-20261221.img.xz.sha256",
 		"matrixos_amd64_dev_bedrock-20261221.img.xz.asc",
 		"matrixos_amd64_dev_bedrock-20261221.img.qcow2.sha256",
@@ -66,6 +69,8 @@ func TestIsExportedImageArtifact(t *testing.T) {
 	for _, no := range []string{
 		"",
 		".img",
+		".img.zst",
+		".img.zstd",
 		".img.xz",
 		".qcow2",
 		".sha256",

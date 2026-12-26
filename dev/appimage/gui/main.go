@@ -63,7 +63,7 @@ func runHeadless(args []string) int {
 	cleanChroots := fsFlags.String("clean-chroots", "", "Optional comma-separated seed chroot directory names to remove when chroots is in --clean-targets")
 	cleanImages := fsFlags.String("clean-images", "", "Optional comma-separated staged image file names to remove when images is in --clean-targets")
 	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter for --action=enter")
-	imagePath := fsFlags.String("image", "", "Source .img/.img.xz/.img.gz/.img.bz2 image path for --action=convert-qcow2")
+	imagePath := fsFlags.String("image", "", "Source .img/.img.zst/.img.zstd/.img.xz/.img.gz/.img.bz2 image path for --action=convert-qcow2")
 	compress := fsFlags.Bool("compress", true, "Enable QCOW2 compression for --action=convert-qcow2")
 	overwrite := fsFlags.Bool("overwrite", false, "Overwrite existing QCOW2 file for --action=convert-qcow2")
 	cfgPath := fsFlags.String("config", "", "Optional INI config file to load")

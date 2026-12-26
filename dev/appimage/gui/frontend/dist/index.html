@@ -209,14 +209,14 @@
       <div id="tab-boot" class="tab-pane">
         <div class="card">
           <h2>Boot Image or USB/EFI Drive</h2>
-          <p class="hint">Boots via bundled OVMF UEFI firmware (RAM snapshot keeps the original image/drive hash intact). Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and can be converted on demand with <strong>Convert to QCOW2</strong>.</p>
+          <p class="hint">Boots via bundled OVMF UEFI firmware (RAM snapshot keeps the original image/drive hash intact). Compressed images (<code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and can be converted on demand with <strong>Convert to QCOW2</strong>.</p>
           <div class="output-dir-bar">
             <span>Output folder:</span>
             <code id="boot-output-dir"></code>
             <button type="button" id="btn-boot-open-output" class="btn btn-small">Open Folder</button>
           </div>
           <div class="field">
-            <label for="bootImageSelect">Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</label>
+            <label for="bootImageSelect">Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</label>
             <div class="input-row">
               <select id="bootImageSelect"><option value="">No bootable images or drives found</option></select>
               <button type="button" id="btn-boot-refresh" class="btn btn-small">Refresh</button>
@@ -302,7 +302,7 @@
             <button type="button" id="btn-flash-open-output" class="btn btn-small">Open Folder</button>
           </div>
           <div class="field">
-            <label for="flashImageSelect">Image File (<code>.img</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</label>
+            <label for="flashImageSelect">Image File (<code>.img</code>, <code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</label>
             <div class="input-row">
               <select id="flashImageSelect"><option value="">No flashable images found in Output Dir</option></select>
               <button type="button" id="btn-flash-img-refresh" class="btn btn-small">Refresh</button>

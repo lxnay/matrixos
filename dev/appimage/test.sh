@@ -754,26 +754,32 @@ EOF
         --cpus=2 \
         --disk-gib=20
 
-    echo "==> Live headless convert-qcow2 check (bundled matrixos-qemu-img)"
-    CONV_SRC="${TMP_TEST}/out/qcow-smoke.img.xz"
+    echo "==> Live headless convert-qcow2 check (bundled matrixos-qemu-img + matrixos-zstd)"
     CONV_RAW="${TMP_TEST}/qcow-smoke.img"
+    CONV_ZST="${TMP_TEST}/out/qcow-smoke.img.zst"
+    CONV_SRC="${TMP_TEST}/out/qcow-smoke.img.xz"
     CONV_DST="${TMP_TEST}/out/qcow-smoke.img.qcow2"
     truncate -s 1M "${CONV_RAW}"
+    if [[ ! -x "${APPDIR_EXTRACTED}/usr/bin/matrixos-zstd" ]]; then
+        echo "ERROR: expected bundled matrixos-zstd wrapper in AppDir" >&2
+        exit 1
+    fi
+    "${APPDIR_EXTRACTED}/usr/bin/matrixos-zstd" -f -q -o "${CONV_ZST}" "${CONV_RAW}"
     xz -c "${CONV_RAW}" > "${CONV_SRC}"
     rm -f -- "${CONV_RAW}"
     "${APPRUN}" --headless \
         --action=convert-qcow2 \
-        --image="${CONV_SRC}" \
+        --image="${CONV_ZST}" \
         --out="${TMP_TEST}/out" \
         --cache="${TMP_TEST}/cache"
     if [[ ! -f "${CONV_DST}" ]] || [[ ! -f "${CONV_DST}.sha256" ]]; then
-        echo "ERROR: expected ${CONV_DST} and .sha256 after convert-qcow2" >&2
+        echo "ERROR: expected ${CONV_DST} and .sha256 after convert-qcow2 (.img.zst)" >&2
         exit 1
     fi
     (cd "${TMP_TEST}/out" && sha256sum -c qcow-smoke.img.qcow2.sha256)
     if "${APPRUN}" --headless \
         --action=convert-qcow2 \
-        --image="${CONV_SRC}" \
+        --image="${CONV_ZST}" \
         --out="${TMP_TEST}/out" \
         --cache="${TMP_TEST}/cache" >/dev/null 2>&1; then
         echo "ERROR: expected convert-qcow2 without --overwrite to fail" >&2
@@ -785,10 +791,13 @@ EOF
         --out="${TMP_TEST}/out" \
         --cache="${TMP_TEST}/cache" \
         --overwrite
-    rm -f -- "${CONV_SRC}" "${CONV_DST}" "${CONV_DST}.sha256"
+    (cd "${TMP_TEST}/out" && sha256sum -c qcow-smoke.img.qcow2.sha256)
+    rm -f -- "${CONV_ZST}" "${CONV_SRC}" "${CONV_DST}" "${CONV_DST}.sha256"
 
     echo "==> Live headless Stage 0 selective clean action check"
     touch \
+        "${TMP_TEST}/out/dummy.img.zst" \
+        "${TMP_TEST}/out/dummy.img.zst.sha256" \
         "${TMP_TEST}/out/dummy.img.xz" \
         "${TMP_TEST}/out/dummy.img.xz.sha256" \
         "${TMP_TEST}/out/keep.txt" \
@@ -804,7 +813,7 @@ EOF
         --mem=2 \
         --cpus=2 \
         --disk-gib=20
-    for gone in "${TMP_TEST}/out/dummy.img.xz" "${TMP_TEST}/out/dummy.img.xz.sha256" "${TMP_TEST}/cache/logs/old-test.log"; do
+    for gone in "${TMP_TEST}/out/dummy.img.zst" "${TMP_TEST}/out/dummy.img.zst.sha256" "${TMP_TEST}/out/dummy.img.xz" "${TMP_TEST}/out/dummy.img.xz.sha256" "${TMP_TEST}/cache/logs/old-test.log"; do
         if [[ -e "${gone}" ]]; then
             echo "ERROR: expected selective clean to remove ${gone}" >&2
             exit 1

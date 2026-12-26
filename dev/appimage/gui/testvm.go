@@ -180,7 +180,7 @@ func ListBootableDisks() ([]BootableDisk, error) {
 	return listBootableDisksFrom("/sys/block", "/proc/self/mountinfo", "/run/udev/data")
 }
 
-// ListBootableImages lists .qcow2, .img, .img.xz, .img.gz, and .img.bz2 images in dir, newest first.
+// ListBootableImages lists .qcow2, .img, and supported compressed raw images in dir, newest first.
 func ListBootableImages(dir string) []ArtifactInfo {
 	return listImagesByExt(dir, bootableImageExts)
 }
@@ -241,7 +241,7 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 		case isRawOrCompressedImage(opts.ImagePath):
 			format = "raw"
 		default:
-			return "", fmt.Errorf("unsupported image format %q (expected .qcow2, .img, .img.xz, .img.gz, .img.bz2, or a non-OS USB/EFI /dev/<disk>)", filepath.Base(opts.ImagePath))
+			return "", fmt.Errorf("unsupported image format %q (expected %s, or a non-OS USB/EFI /dev/<disk>)", filepath.Base(opts.ImagePath), strings.Join(bootableImageExts, ", "))
 		}
 		st, err := os.Stat(opts.ImagePath)
 		if err != nil || !st.Mode().IsRegular() {

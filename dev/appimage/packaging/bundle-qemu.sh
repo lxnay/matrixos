@@ -1,5 +1,5 @@
 #!/bin/bash
-# bundle-qemu.sh - Bundle headless qemu-system-x86_64, qemu-img, firmware, and non-glibc libs.
+# bundle-qemu.sh - Bundle headless qemu-system-x86_64, qemu-img, zstd, firmware, and non-glibc libs.
 set -eu
 
 if [[ "${#}" -lt 1 ]]; then
@@ -18,16 +18,23 @@ if [[ -z "${QEMU_IMG_BIN}" ]]; then
     echo "ERROR: qemu-img not found." >&2
     exit 1
 fi
+ZSTD_BIN="$(command -v zstd || true)"
+if [[ -z "${ZSTD_BIN}" ]]; then
+    echo "ERROR: zstd not found." >&2
+    exit 1
+fi
 
-mkdir -p "${DESTDIR}/usr/bin" "${DESTDIR}/usr/lib/qemu-libs" "${DESTDIR}/usr/share/qemu"
+mkdir -p -- "${DESTDIR}/usr/bin" "${DESTDIR}/usr/lib/qemu-libs" "${DESTDIR}/usr/share/qemu"
 cp -L -- "${QEMU_BIN}" "${DESTDIR}/usr/bin/qemu-system-x86_64.real"
-chmod 0755 "${DESTDIR}/usr/bin/qemu-system-x86_64.real"
+chmod 0755 -- "${DESTDIR}/usr/bin/qemu-system-x86_64.real"
 cp -L -- "${QEMU_IMG_BIN}" "${DESTDIR}/usr/bin/qemu-img.real"
-chmod 0755 "${DESTDIR}/usr/bin/qemu-img.real"
+chmod 0755 -- "${DESTDIR}/usr/bin/qemu-img.real"
+cp -L -- "${ZSTD_BIN}" "${DESTDIR}/usr/bin/zstd.real"
+chmod 0755 -- "${DESTDIR}/usr/bin/zstd.real"
 
 # Copy BIOS/option ROM firmware, dereferencing Debian's ../seabios and ../ipxe symlinks.
 if [[ -d /usr/share/qemu ]]; then
-    cp -rL /usr/share/qemu/. "${DESTDIR}/usr/share/qemu/"
+    cp -rL -- /usr/share/qemu/. "${DESTDIR}/usr/share/qemu/"
 fi
 dangling="$(find "${DESTDIR}/usr/share/qemu" -xtype l || true)"
 if [[ -n "${dangling}" ]]; then
@@ -49,7 +56,7 @@ _is_base_lib() {
     esac
 }
 
-for bin in "${QEMU_BIN}" "${QEMU_IMG_BIN}"; do
+for bin in "${QEMU_BIN}" "${QEMU_IMG_BIN}" "${ZSTD_BIN}"; do
     while read -r lib; do
         if [[ -z "${lib}" ]] || [[ ! -f "${lib}" ]]; then
             continue
@@ -64,54 +71,48 @@ for bin in "${QEMU_BIN}" "${QEMU_IMG_BIN}"; do
     done < <(ldd "${bin}" | awk '/=> \// {print $3}')
 done
 
-cat > "${DESTDIR}/usr/bin/matrixos-qemu" <<'EOF'
+_write_wrapper() {
+    local wrapper_name="${1}"
+    local real_name="${2}"
+    local host_name="${3}"
+    local override_env="${4}"
+    local extra_args="${5:-}"
+    local dst="${DESTDIR}/usr/bin/${wrapper_name}"
+    cat > "${dst}" <<EOF
 #!/bin/bash
 set -eu
-SELF_DIR="$(dirname -- "$(realpath -- "${0}")")"
-BUNDLE_ROOT="$(dirname "${SELF_DIR}")"
-BUNDLED_QEMU="${SELF_DIR}/qemu-system-x86_64.real"
-LIB_DIR="${BUNDLE_ROOT}/lib/qemu-libs"
-FW_DIR="${BUNDLE_ROOT}/share/qemu"
+SELF_DIR="\$(dirname -- "\$(realpath -- "\${0}")")"
+BUNDLE_ROOT="\$(dirname -- "\${SELF_DIR}")"
+BUNDLED_BIN="\${SELF_DIR}/${real_name}"
+LIB_DIR="\${BUNDLE_ROOT}/lib/qemu-libs"
+EOF
+    if [[ -n "${extra_args}" ]]; then
+        cat >> "${dst}" <<EOF
+FW_DIR="\${BUNDLE_ROOT}/share/qemu"
+EOF
+    fi
+    cat >> "${dst}" <<EOF
 
-if [[ "${MATRIXOS_USE_HOST_QEMU:-0}" != "1" ]] && [[ -x "${BUNDLED_QEMU}" ]]; then
-    if LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
-        "${BUNDLED_QEMU}" --version >/dev/null 2>&1; then
-        export LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-        exec "${BUNDLED_QEMU}" -L "${FW_DIR}" "${@}"
+if [[ "\${${override_env}:-0}" != "1" ]] && [[ -x "\${BUNDLED_BIN}" ]]; then
+    if LD_LIBRARY_PATH="\${LIB_DIR}\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}" \\
+        "\${BUNDLED_BIN}" --version >/dev/null 2>&1; then
+        export LD_LIBRARY_PATH="\${LIB_DIR}\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}"
+        exec "\${BUNDLED_BIN}"${extra_args:+ ${extra_args}} "\${@}"
     fi
 fi
 
-if command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    exec qemu-system-x86_64 "${@}"
+if command -v "${host_name}" >/dev/null 2>&1; then
+    exec "${host_name}" "\${@}"
 fi
 
-echo "ERROR: neither bundled QEMU nor host qemu-system-x86_64 is usable." >&2
+echo "ERROR: neither bundled ${host_name} nor host ${host_name} is usable." >&2
 exit 1
 EOF
-chmod 0755 "${DESTDIR}/usr/bin/matrixos-qemu"
+    chmod 0755 -- "${dst}"
+}
 
-cat > "${DESTDIR}/usr/bin/matrixos-qemu-img" <<'EOF'
-#!/bin/bash
-set -eu
-SELF_DIR="$(dirname -- "$(realpath -- "${0}")")"
-BUNDLE_ROOT="$(dirname -- "${SELF_DIR}")"
-BUNDLED_QEMU_IMG="${SELF_DIR}/qemu-img.real"
-LIB_DIR="${BUNDLE_ROOT}/lib/qemu-libs"
+_write_wrapper "matrixos-qemu" "qemu-system-x86_64.real" "qemu-system-x86_64" "MATRIXOS_USE_HOST_QEMU" '-L "${FW_DIR}"'
+_write_wrapper "matrixos-qemu-img" "qemu-img.real" "qemu-img" "MATRIXOS_USE_HOST_QEMU"
+_write_wrapper "matrixos-zstd" "zstd.real" "zstd" "MATRIXOS_USE_HOST_ZSTD"
 
-if [[ "${MATRIXOS_USE_HOST_QEMU:-0}" != "1" ]] && [[ -x "${BUNDLED_QEMU_IMG}" ]]; then
-    if LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
-        "${BUNDLED_QEMU_IMG}" --version >/dev/null 2>&1; then
-        export LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-        exec "${BUNDLED_QEMU_IMG}" "${@}"
-    fi
-fi
-
-if command -v qemu-img >/dev/null 2>&1; then
-    exec qemu-img "${@}"
-fi
-
-echo "ERROR: neither bundled qemu-img nor host qemu-img is usable." >&2
-exit 1
-EOF
-chmod 0755 "${DESTDIR}/usr/bin/matrixos-qemu-img"
-echo "Bundled QEMU + qemu-img into ${DESTDIR} (libs: $(find "${DESTDIR}/usr/lib/qemu-libs" -type f | wc -l))"
+echo "Bundled QEMU + qemu-img + zstd into ${DESTDIR} (libs: $(find "${DESTDIR}/usr/lib/qemu-libs" -type f | wc -l))"

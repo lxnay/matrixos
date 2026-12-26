@@ -203,6 +203,7 @@ EOF
         "${MATRIXOS_DIR}/ostree/repo/obj" \
         "${MATRIXOS_DIR}/out/ostree-gpg-private/key" \
         "${MATRIXOS_DIR}/out/images/a.img.xz" \
+        "${MATRIXOS_DIR}/out/images/b.img.zst" \
         "${MATRIXOS_DIR}/logs/run.log"
 
     # First clean only releases (*.ostree_rootfs) — seed chroot and binpkgs remain.
@@ -220,6 +221,7 @@ EOF
     [ ! -e "${MATRIXOS_DIR}/ostree/repo/obj" ]
     [ ! -e "${MATRIXOS_DIR}/out/ostree-gpg-private/key" ]
     [ ! -e "${MATRIXOS_DIR}/out/images/a.img.xz" ]
+    [ ! -e "${MATRIXOS_DIR}/out/images/b.img.zst" ]
     [ ! -e "${MATRIXOS_DIR}/logs/run.log" ]
 
     # Clean chroots removes bedrock-1 while preserving binpkgs.

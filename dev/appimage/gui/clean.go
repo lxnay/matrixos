@@ -27,7 +27,7 @@ var (
 	cleanNeedsUserNS = runner.NeedsUserNS
 	cleanUserNSRun   = runner.UserNSRun
 
-	exportedRawImageExts       = append(append([]string(nil), bootableImageExts...), ".img.zstd")
+	exportedRawImageExts       = bootableImageExts
 	exportedImageExtraSuffixes = []string{
 		".img" + imager.PackagesFileExt, ".img" + imager.GpgPubKeyAscExt,
 	}

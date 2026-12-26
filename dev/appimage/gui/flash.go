@@ -357,7 +357,7 @@ func listImagesByExt(dir string, exts []string) []ArtifactInfo {
 	return out
 }
 
-// ListFlashableImages lists .img, .img.xz, .img.gz, and .img.bz2 images in dir, newest first.
+// ListFlashableImages lists .img and supported compressed raw images in dir, newest first.
 func ListFlashableImages(dir string) []ArtifactInfo {
 	return listImagesByExt(dir, flashableImageExts)
 }
@@ -370,11 +370,12 @@ func ValidateFlashRequest(req FlashRequest, sysBlockDir, mountsPath string) erro
 	if req.ImagePath == "" {
 		return errors.New("missing image path")
 	}
+	supported := strings.Join(append([]string{".img"}, compressedRawExts...), ", ")
 	if strings.HasSuffix(req.ImagePath, ".qcow2") {
-		return errors.New(".qcow2 images cannot be flashed directly to USB; select an .img, .img.xz, .img.gz, or .img.bz2 image")
+		return fmt.Errorf(".qcow2 images cannot be flashed directly to USB; select one of: %s", supported)
 	}
 	if !isRawOrCompressedImage(req.ImagePath) {
-		return fmt.Errorf("unsupported image format %q (expected .img, .img.xz, .img.gz, or .img.bz2)", filepath.Base(req.ImagePath))
+		return fmt.Errorf("unsupported image format %q (expected %s)", filepath.Base(req.ImagePath), supported)
 	}
 	st, err := os.Stat(req.ImagePath)
 	if err != nil || !st.Mode().IsRegular() {
@@ -418,33 +419,44 @@ func (c *compositeReadCloser) Close() error {
 	return c.err
 }
 
+func openCommandStream(ctx context.Context, bin, label string, args ...string) (rc io.ReadCloser, waitFn func() error, err error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("failed to start %s: %w", label, err)
+	}
+	return stdout, func() error {
+		if err := cmd.Wait(); err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return fmt.Errorf("%w: %s", err, msg)
+			}
+			return err
+		}
+		return nil
+	}, nil
+}
+
 func openImageStream(ctx context.Context, imgPath string) (rc io.ReadCloser, waitFn func() error, err error) {
 	noopWait := func() error { return nil }
 	switch {
+	case strings.HasSuffix(imgPath, ".img.zst"), strings.HasSuffix(imgPath, ".img.zstd"):
+		zstdBin := resolveBundledBinary("matrixos-zstd", "zstd")
+		if zstdBin == "" {
+			return nil, nil, errors.New("zstd binary not found (bundled matrixos-zstd or host zstd)")
+		}
+		// Do not pass -T0 on decompress: zstd logs a warning to stderr.
+		return openCommandStream(ctx, zstdBin, "zstd", "-dc", "--", imgPath)
 	case strings.HasSuffix(imgPath, ".img.xz"):
 		xzBin, err := exec.LookPath("xz")
 		if err != nil {
 			return nil, nil, errors.New("xz binary not found in PATH")
 		}
-		cmd := exec.CommandContext(ctx, xzBin, "-T0", "-dc", "--", imgPath)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := cmd.Start(); err != nil {
-			return nil, nil, fmt.Errorf("failed to start xz: %w", err)
-		}
-		return stdout, func() error {
-			if err := cmd.Wait(); err != nil {
-				if msg := strings.TrimSpace(stderr.String()); msg != "" {
-					return fmt.Errorf("%w: %s", err, msg)
-				}
-				return err
-			}
-			return nil
-		}, nil
+		return openCommandStream(ctx, xzBin, "xz", "-T0", "-dc", "--", imgPath)
 	case strings.HasSuffix(imgPath, ".img.gz"):
 		f, err := os.Open(imgPath)
 		if err != nil {
@@ -994,7 +1006,7 @@ func (f *FlashRunner) runWithCtx(runCtx context.Context, req FlashRequest, emit 
 		writeErr = copyStreamWithPkexec(runCtx, stream, cancelSrc, req.DevicePath, log)
 	}
 	if writeErr != nil {
-		// Cancel and close stdout pipe before waitSrc() so xz never deadlocks.
+		// Cancel and close stdout pipe before waitSrc() so zstd/xz never deadlocks.
 		cancelSrc()
 		_ = stream.Close()
 		_ = waitSrc()

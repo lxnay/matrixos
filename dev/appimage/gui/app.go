@@ -720,7 +720,7 @@ func (a *App) BrowseImageFile(title, pattern string) (string, error) {
 	})
 }
 
-// StartFlash streams an .img/.img.xz/.img.gz/.img.bz2 image to a confirmed removable USB stick.
+// StartFlash streams an .img/.img.zst/.img.zstd/.img.xz/.img.gz/.img.bz2 image to a confirmed removable USB stick.
 func (a *App) StartFlash(req FlashRequest) error {
 	if err := ValidateFlashRequest(req, "/sys/block", "/proc/self/mountinfo"); err != nil {
 		return err
@@ -762,7 +762,7 @@ func (a *App) StopFlash() {
 	a.flasher.Stop()
 }
 
-// StartTestVM boots a generated .qcow2/.img/.img.xz/.img.gz/.img.bz2 image or non-OS USB/EFI drive.
+// StartTestVM boots a generated .qcow2/.img/.img.zst/.img.zstd/.img.xz/.img.gz/.img.bz2 image or non-OS USB/EFI drive.
 func (a *App) StartTestVM(opts TestVMOptions) error {
 	if _, err := ValidateTestVMOptions(opts); err != nil {
 		return err
@@ -816,7 +816,7 @@ func (a *App) PreviewConvertQCOW2(imagePath, outputDir string) ConvertPreview {
 	return PreviewConvertOutput(imagePath, outputDir)
 }
 
-// StartConvertQCOW2 converts an .img/.img.xz/.img.gz/.img.bz2 image into QCOW2 format.
+// StartConvertQCOW2 converts an .img/.img.zst/.img.zstd/.img.xz/.img.gz/.img.bz2 image into QCOW2 format.
 func (a *App) StartConvertQCOW2(opts ConvertOptions) error {
 	if _, err := ValidateConvertOptions(opts, a.assets.QemuImgBin); err != nil {
 		return err
