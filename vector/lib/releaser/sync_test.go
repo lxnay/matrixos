@@ -291,6 +291,89 @@ func TestSyncFilesystem_UseCpReflinkConfigError(t *testing.T) {
 	}
 }
 
+func TestSyncFilesystem_RefusesDirtyChroot(t *testing.T) {
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "image-should-not-exist")
+	flagDir := filepath.Join(src, "build", ".seeders_phases")
+	if err := os.MkdirAll(flagDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(flagDir, "seeder.complete_00-bedrock"), nil, 0o644); err != nil {
+		t.Fatalf("WriteFile done: %v", err)
+	}
+	dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+	if err := os.WriteFile(dirtyPath, []byte("pid=123\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile dirty: %v", err)
+	}
+
+	r := newTestReleaser()
+	r.chrootDir = src
+	r.imageDir = dst
+
+	err := r.SyncFilesystem()
+	if err == nil {
+		t.Fatal("expected error for dirty chroot, got nil")
+	}
+	if !strings.Contains(err.Error(), "did not shut down cleanly") || !strings.Contains(err.Error(), dirtyPath) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Stat(dst); !os.IsNotExist(statErr) {
+		t.Fatalf("imageDir %s must not be created when source chroot is dirty", dst)
+	}
+}
+
+func TestSyncFilesystem_AllowsCleanChrootWithDoneFlag(t *testing.T) {
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "image")
+	flagDir := filepath.Join(src, "build", ".seeders_phases")
+	if err := os.MkdirAll(flagDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(flagDir, "seeder.complete_00-bedrock"), nil, 0o644); err != nil {
+		t.Fatalf("WriteFile done: %v", err)
+	}
+
+	r := newTestReleaser()
+	r.chrootDir = src
+	r.imageDir = dst
+
+	if err := r.SyncFilesystem(); err != nil {
+		t.Fatalf("SyncFilesystem failed for clean chroot: %v", err)
+	}
+}
+
+func TestSyncFilesystem_MissingPhasesStateDirConfigError(t *testing.T) {
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "image")
+	cfg := &config.MockConfig{
+		Items: map[string][]string{
+			"Seeder.ChrootBuildArtifactsDir":      {"/build-artifacts"},
+			"Seeder.ChrootPreppersPhasesStateDir": {"/preppers-state"},
+		},
+		Bools: map[string]bool{},
+	}
+	r := &Releaser{
+		ReleaserConfig: &ReleaserConfig{cfg: cfg},
+		ostree:         &ostree.MockOstree{},
+		chrootRunner:   runner.ChrootRunFunc(func(c *runner.ChrootCmd) error { return nil }),
+		chrootDir:      src,
+		imageDir:       dst,
+	}
+	r.SetStdout(&bytes.Buffer{})
+	r.SetStderr(&bytes.Buffer{})
+
+	err := r.SyncFilesystem()
+	if err == nil {
+		t.Fatal("expected error when Seeder.ChrootSeedersPhasesStateDir is missing, got nil")
+	}
+	if !strings.Contains(err.Error(), "Seeder.ChrootSeedersPhasesStateDir") {
+		t.Fatalf("expected error mentioning Seeder.ChrootSeedersPhasesStateDir, got %v", err)
+	}
+	if _, statErr := os.Stat(dst); !os.IsNotExist(statErr) {
+		t.Fatalf("imageDir %s must not be created when phases state dir config is missing", dst)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Integration tests – actual rsync / cp --reflink copy
 // ---------------------------------------------------------------------------

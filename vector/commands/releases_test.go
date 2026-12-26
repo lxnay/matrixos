@@ -509,6 +509,37 @@ func TestReleasesFindChrootDirParamsError(t *testing.T) {
 	}
 }
 
+func TestReleasesFindChrootDirDirtyRefused(t *testing.T) {
+	baseDir, chrootDir := setupReleasesTestDir(t)
+	info := defaultReleasesTestSeeders(baseDir)[0]
+	wantErr := errors.New("did not shut down cleanly")
+
+	sd := seeder.DefaultMockSeeder()
+	sd.ParseSeederParams_ = &seeder.SeederParams{
+		LatestAvailableChrootDir: chrootDir,
+	}
+	sd.CheckNoSyncDirtyErr = wantErr
+
+	cmd, err := newTestReleasesCommand(
+		&ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64"},
+		sd,
+		&seeder.MockSeederDetector{Detect_: []seeder.SeederInfo{info}},
+		defaultReleasesTestConfig(t),
+		[]string{},
+	)
+	if err != nil {
+		t.Fatalf("newTestReleasesCommand: %v", err)
+	}
+
+	got, err := cmd.findChrootDir(info)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("findChrootDir error = %v, want %v", err, wantErr)
+	}
+	if got != "" {
+		t.Fatalf("findChrootDir path = %q, want empty on error", got)
+	}
+}
+
 // --- Built releases file ---
 
 func TestReleasesBuiltReleasesFile(t *testing.T) {

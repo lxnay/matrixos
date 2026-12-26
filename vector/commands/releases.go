@@ -283,6 +283,9 @@ func (c *ReleasesCommand) findChrootDir(info seeder.SeederInfo) (string, error) 
 			"unable to find chroot dir: %s", chrootDir,
 		)
 	}
+	if err := c.sd.CheckNoSyncDirty(info.Name, chrootDir); err != nil {
+		return "", err
+	}
 	return chrootDir, nil
 }
 

@@ -17,6 +17,7 @@ func newTestReleaser() *Releaser {
 		ReleaserConfig: &ReleaserConfig{cfg: &config.MockConfig{Items: map[string][]string{
 			"Seeder.ChrootBuildArtifactsDir":      {"/build-artifacts"},
 			"Seeder.ChrootPreppersPhasesStateDir": {"/preppers-state"},
+			"Seeder.ChrootSeedersPhasesStateDir":  {"/build/.seeders_phases"},
 		}, Bools: map[string]bool{}}},
 		ostree:       &ostree.MockOstree{},
 		runner:       runner.Run,
