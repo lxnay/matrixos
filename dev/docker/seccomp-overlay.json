@@ -1,0 +1,49 @@
+{
+  "upstream": {
+    "repo": "moby/profiles",
+    "commit": "8c7b0d245fcc96dcb12ded02e1c2a976933cda90",
+    "path": "seccomp/default.json",
+    "url": "https://raw.githubusercontent.com/moby/profiles/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json",
+    "sha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406"
+  },
+  "defaultAction": "SCMP_ACT_ERRNO",
+  "defaultErrnoRet": 38,
+  "dropCapConditionalRules": true,
+  "add": [
+    "chroot",
+    "clone",
+    "clone3",
+    "fsconfig",
+    "fsmount",
+    "fsopen",
+    "fspick",
+    "mount",
+    "mount_setattr",
+    "move_mount",
+    "open_tree",
+    "umount2",
+    "unshare"
+  ],
+  "remove": [
+    "adjtimex",
+    "clock_adjtime",
+    "clock_adjtime64",
+    "fanotify_mark",
+    "io_cancel",
+    "io_destroy",
+    "io_getevents",
+    "io_pgetevents",
+    "io_pgetevents_time64",
+    "io_setup",
+    "io_submit",
+    "memfd_secret",
+    "modify_ldt",
+    "name_to_handle_at",
+    "process_mrelease",
+    "process_vm_readv",
+    "process_vm_writev",
+    "ptrace",
+    "remap_file_pages",
+    "vmsplice"
+  ]
+}
