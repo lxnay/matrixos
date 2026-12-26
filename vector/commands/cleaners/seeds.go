@@ -126,7 +126,7 @@ func (c *SeedsCleaner) Run() error {
 		if err != nil {
 			fmt.Fprintf(
 				c.stderr,
-				"[%s] Unable to parse params: %v",
+				"[%s] Unable to parse params: %v\n",
 				info.Name, err,
 			)
 			continue
@@ -135,7 +135,7 @@ func (c *SeedsCleaner) Run() error {
 		if params.LatestAvailableChrootDir == "" {
 			fmt.Fprintf(
 				c.stderr,
-				"[%s] A latest available chroot dir variable does not exist. Skipping ...",
+				"[%s] A latest available chroot dir variable does not exist. Skipping ...\n",
 				info.Name,
 			)
 			continue
@@ -151,7 +151,7 @@ func (c *SeedsCleaner) Run() error {
 		if len(consideredDirs) == 0 {
 			fmt.Fprintf(
 				c.stderr,
-				"[%s] No chroot dirs exist. Skipping ...",
+				"[%s] No chroot dirs exist. Skipping ...\n",
 				info.Name,
 			)
 			continue

@@ -1,6 +1,7 @@
 package cleaners
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"matrixos/vector/lib/config"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -567,5 +569,91 @@ func TestSeedsCleaner_RemoveSeedDir_UserNSPath(t *testing.T) {
 	}
 	if got == nil || got.Name != "rm" || len(got.Args) != 3 || got.Args[0] != "-rf" || got.Args[1] != "--" || got.Args[2] != target {
 		t.Fatalf("unexpected UserNSRun command: %+v", got)
+	}
+}
+
+func TestSeedsCleaner_Run_StderrMessagesEndWithNewline(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available, skipping integration test")
+	}
+
+	tempDir := t.TempDir()
+	seedersDir := filepath.Join(tempDir, "seeders")
+	chrootsDir := filepath.Join(tempDir, "chroots")
+	devDir := filepath.Join(tempDir, "dev")
+	chrootsSeedersDir := filepath.Join(t.TempDir(), "build", "seeders")
+	for _, d := range []string{seedersDir, chrootsDir, chrootsSeedersDir, devDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatalf("Failed to create dir %s: %v", d, err)
+		}
+	}
+
+	// 00-broken: failing params.sh -> "Unable to parse params: ..."
+	createTestSeeder(t, seedersDir, chrootsDir, "00-broken", "broken", nil)
+	if err := os.WriteFile(filepath.Join(seedersDir, "00-broken", "params.sh"), []byte("#!/bin/bash\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// 10-server and 20-gnome: empty LatestAvailableChrootDir -> "A latest available chroot dir variable does not exist. Skipping ..."
+	for _, s := range []struct{ dir, name string }{
+		{"10-server", "server"},
+		{"20-gnome", "gnome"},
+	} {
+		createTestSeeder(t, seedersDir, chrootsDir, s.dir, s.name, nil)
+		params := fmt.Sprintf(`#!/bin/bash
+SEEDER_CHROOT_NAME="%s"
+SEEDER_CHROOTS_DIR="%s"
+PREFERRED_SEEDER_CHROOT_DIR="%s/%s-20260101"
+SEEDER_DEPENDS=""
+%s_params.find_latest_chroot_dir() { echo; }
+%s_params.find_all_chroot_dirs() { echo; }
+%s_params.find_partial_chroot_dirs() { echo; }
+`, s.name, chrootsDir, chrootsDir, s.name, s.name, s.name, s.name)
+		if err := os.WriteFile(filepath.Join(seedersDir, s.dir, "params.sh"), []byte(params), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 30-empty: non-empty latest chroot dir, but zero complete/partial chroot dirs -> "No chroot dirs exist. Skipping ..."
+	createTestSeeder(t, seedersDir, chrootsDir, "30-empty", "empty", nil)
+	emptyParams := fmt.Sprintf(`#!/bin/bash
+SEEDER_CHROOT_NAME="empty"
+SEEDER_CHROOTS_DIR="%s"
+PREFERRED_SEEDER_CHROOT_DIR="%s/empty-20260101"
+SEEDER_DEPENDS=""
+empty_params.find_latest_chroot_dir() { echo "%s/empty-20260101"; }
+empty_params.find_all_chroot_dirs() { echo; }
+empty_params.find_partial_chroot_dirs() { echo; }
+`, chrootsDir, chrootsDir, chrootsDir)
+	if err := os.WriteFile(filepath.Join(seedersDir, "30-empty", "params.sh"), []byte(emptyParams), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	mockCfg := buildSeedsCleanerConfig(seedersDir, chrootsSeedersDir, devDir, "true", "2")
+	var stdout, stderr bytes.Buffer
+	cleaner := &SeedsCleaner{removeDirFn: os.RemoveAll}
+	if err := cleaner.Init(mockCfg, &stdout, &stderr); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	if err := cleaner.Run(); err != nil {
+		t.Fatalf("Run() failed: %v", err)
+	}
+
+	got := stderr.String()
+	if !strings.HasSuffix(got, "\n") {
+		t.Fatalf("stderr must end with newline, got: %q", got)
+	}
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	wantPrefixes := []string{
+		"[00-broken] Unable to parse params:",
+		"[10-server] A latest available chroot dir variable does not exist. Skipping ...",
+		"[20-gnome] A latest available chroot dir variable does not exist. Skipping ...",
+		"[30-empty] No chroot dirs exist. Skipping ...",
+	}
+	if len(lines) != len(wantPrefixes) {
+		t.Fatalf("expected %d separate stderr lines, got %d:\n%q", len(wantPrefixes), len(lines), got)
+	}
+	for i, prefix := range wantPrefixes {
+		if !strings.HasPrefix(lines[i], prefix) {
+			t.Errorf("line %d = %q, want prefix %q", i, lines[i], prefix)
+		}
 	}
 }
