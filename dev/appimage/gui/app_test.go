@@ -291,3 +291,36 @@ func TestAppOpenDirectoryAndLogFile(t *testing.T) {
 		}
 	}
 }
+
+func TestStartCleanBootCacheMutuallyExclusiveWithTestVM(t *testing.T) {
+	a := NewApp()
+	a.ctx = context.Background()
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	cfg.OutputDir = t.TempDir()
+
+	// Running testVM blocks boot-cache cleanup.
+	_, cancel, ok := a.testVM.tryStart(context.Background())
+	if !ok {
+		t.Fatal("failed to start mock testVM")
+	}
+	if err := a.StartClean(CleanRequest{Config: cfg, Targets: []string{"boot-cache"}}); err == nil || !strings.Contains(err.Error(), "boot cache") {
+		t.Fatalf("expected boot-cache busy error, got %v", err)
+	}
+	a.testVM.finish(cancel)
+
+	// Active cleaningBootCache blocks StartTestVM.
+	img := filepath.Join(cfg.OutputDir, "m.img")
+	if err := os.WriteFile(img, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.cleaningBootCache = true
+	a.mu.Unlock()
+	if err := a.StartTestVM(TestVMOptions{ImagePath: img, MemoryGiB: 2, CPUs: 2, DisplayMode: "graphical"}); err == nil || !strings.Contains(err.Error(), "boot cache") {
+		t.Fatalf("expected StartTestVM blocked by boot cache cleanup, got %v", err)
+	}
+	a.mu.Lock()
+	a.cleaningBootCache = false
+	a.mu.Unlock()
+}

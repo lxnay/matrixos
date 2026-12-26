@@ -29,6 +29,8 @@ const (
 	stage0SpacePrefix       = "__MATRIXOS_WORKSPACE_SPACE="
 	stage0ShellEOFPrefix    = "__MATRIXOS_SHELL_EOF_"
 	workspaceSpaceCacheFile = "workspace-space.json"
+	jsonCacheTempPrefix     = ".cache-"
+	jsonCacheTempSuffix     = ".json"
 	defaultShellTerm        = "xterm-256color"
 	maxChrootTargetLen      = 128
 	maxTermSize             = 500
@@ -302,7 +304,7 @@ func writeJSONCacheFile(cacheDir, fileName string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(cleanCache, ".cache-*.json")
+	tmp, err := os.CreateTemp(cleanCache, jsonCacheTempPrefix+"*"+jsonCacheTempSuffix)
 	if err != nil {
 		return err
 	}

@@ -17,7 +17,7 @@ import (
 
 var (
 	stage0CleanOrder = []string{"chroots", "releases", "ostree", "images", "logs"}
-	hostCleanOrder   = []string{"host-images", "host-logs"}
+	hostCleanOrder   = []string{"host-images", "host-logs", "boot-cache"}
 
 	exportedRawImageExts       = append(append([]string(nil), bootableImageExts...), ".img.zstd")
 	exportedImageExtraSuffixes = []string{
@@ -37,6 +37,8 @@ type CleanupUsage struct {
 	HostImagesBytes    int64 `json:"hostImagesBytes"`
 	HostLogsCount      int   `json:"hostLogsCount"`
 	HostLogsBytes      int64 `json:"hostLogsBytes"`
+	BootCacheCount     int   `json:"bootCacheCount"`
+	BootCacheBytes     int64 `json:"bootCacheBytes"`
 }
 
 // CleanRequest describes a selective cleanup action from the UI.
@@ -260,6 +262,62 @@ func workspaceExcludePath(cacheDir string) string {
 	return filepath.Join(trimmed, "workspace.img")
 }
 
+func fileAllocatedBytes(info os.FileInfo) int64 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
+		return st.Blocks * 512
+	}
+	return 0
+}
+
+func isBootCacheKeyHex(s string) bool {
+	if len(s) != bootCacheKeyHexLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isBootCacheFile(name string) bool {
+	if strings.HasSuffix(name, ".img") {
+		return isBootCacheKeyHex(strings.TrimSuffix(name, ".img")) || strings.HasPrefix(name, bootCacheTempPrefix)
+	}
+	if strings.HasSuffix(name, bootCacheMetaSuffix) {
+		return isBootCacheKeyHex(strings.TrimSuffix(name, bootCacheMetaSuffix))
+	}
+	return strings.HasPrefix(name, jsonCacheTempPrefix) && strings.HasSuffix(name, jsonCacheTempSuffix)
+}
+
+func scanBootCacheUsage(dir string) (count int, allocBytes int64) {
+	clean, exists, err := validateSafeHostDir(dir)
+	if err != nil || !exists {
+		return 0, 0
+	}
+	entries, err := os.ReadDir(clean)
+	if err != nil {
+		return 0, 0
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !isBootCacheFile(name) {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(clean, name))
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if strings.HasSuffix(name, ".img") && isBootCacheKeyHex(strings.TrimSuffix(name, ".img")) {
+			count++
+		}
+		allocBytes += fileAllocatedBytes(info)
+	}
+	return count, allocBytes
+}
+
 // InspectCleanupUsage computes current reclaimable usage for the Cleanup UI.
 func InspectCleanupUsage(cacheDir, outputDir string) CleanupUsage {
 	var u CleanupUsage
@@ -268,9 +326,7 @@ func InspectCleanupUsage(cacheDir, outputDir string) CleanupUsage {
 		if info, err := os.Lstat(wsPath); err == nil && info.Mode().IsRegular() {
 			u.WorkspaceExists = true
 			u.WorkspaceVirtual = info.Size()
-			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
-				u.WorkspaceAllocated = st.Blocks * 512
-			}
+			u.WorkspaceAllocated = fileAllocatedBytes(info)
 			if space, ok := LoadWorkspaceSpaceCache(cleanCache); ok && space.TotalBytes <= u.WorkspaceVirtual {
 				u.WorkspaceTotal = space.TotalBytes
 				u.WorkspaceFree = space.FreeBytes
@@ -281,6 +337,7 @@ func InspectCleanupUsage(cacheDir, outputDir string) CleanupUsage {
 			}
 		}
 		u.HostLogsCount, u.HostLogsBytes = scanMatchingFiles(filepath.Join(cleanCache, "logs"), "", isHostLogFile)
+		u.BootCacheCount, u.BootCacheBytes = scanBootCacheUsage(filepath.Join(cleanCache, bootCacheDirName))
 	}
 	u.HostImagesCount, u.HostImagesBytes = scanMatchingFiles(outputDir, workspaceExcludePath(cacheDir), isExportedImageArtifact)
 	return u
@@ -292,7 +349,7 @@ func emitCleanLine(onLine func(string), msg string) {
 	}
 }
 
-func removeMatchingFiles(dir, label, excludePath string, match func(string) bool, onLine func(string)) (int, int64, error) {
+func removeMatchingFiles(dir, label, excludePath string, match func(string) bool, useAllocated bool, onLine func(string)) (int, int64, error) {
 	clean, exists, err := validateSafeHostDir(dir)
 	if err != nil {
 		return 0, 0, err
@@ -332,9 +389,13 @@ func removeMatchingFiles(dir, label, excludePath string, match func(string) bool
 		if err := os.Remove(full); err != nil {
 			return removed, freed, fmt.Errorf("failed to remove %s: %w", full, err)
 		}
+		sz := info.Size()
+		if useAllocated {
+			sz = fileAllocatedBytes(info)
+		}
 		removed++
-		freed += info.Size()
-		emitCleanLine(onLine, fmt.Sprintf("[host] Removed %s (%d bytes)", full, info.Size()))
+		freed += sz
+		emitCleanLine(onLine, fmt.Sprintf("[host] Removed %s (%d bytes)", full, sz))
 	}
 	if removed == 0 {
 		emitCleanLine(onLine, fmt.Sprintf("[host] No matching %s files in %s.", label, clean))
@@ -342,6 +403,22 @@ func removeMatchingFiles(dir, label, excludePath string, match func(string) bool
 		emitCleanLine(onLine, fmt.Sprintf("[host] Cleaned %d %s file(s) from %s.", removed, label, clean))
 	}
 	return removed, freed, nil
+}
+
+func cleanCacheSubdir(cacheDir, sub, label, excludePath string, match func(string) bool, useAllocated bool, onLine func(string)) (int, int64, error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return 0, 0, errors.New("cacheDir cannot be empty")
+	}
+	cleanCache, exists, verr := validateSafeHostDir(cacheDir)
+	if verr != nil {
+		return 0, 0, verr
+	}
+	targetDir := filepath.Join(cleanCache, sub)
+	if !exists {
+		emitCleanLine(onLine, fmt.Sprintf("[host] No %s directory at %s; nothing to clean.", label, targetDir))
+		return 0, 0, nil
+	}
+	return removeMatchingFiles(targetDir, label, excludePath, match, useAllocated, onLine)
 }
 
 // CleanHostTargets safely removes selected host-side artifacts without touching
@@ -369,21 +446,11 @@ func CleanHostTargets(cacheDir, outputDir string, hostTargets []string, excludeL
 			if strings.TrimSpace(outputDir) == "" {
 				return totalRemoved, totalFreed, errors.New("outputDir cannot be empty")
 			}
-			n, b, err = removeMatchingFiles(outputDir, "exported image", workspaceExcludePath(cacheDir), isExportedImageArtifact, onLine)
+			n, b, err = removeMatchingFiles(outputDir, "exported image", workspaceExcludePath(cacheDir), isExportedImageArtifact, false, onLine)
+		case "boot-cache":
+			n, b, err = cleanCacheSubdir(cacheDir, bootCacheDirName, "boot cache", "", isBootCacheFile, true, onLine)
 		case "host-logs":
-			if strings.TrimSpace(cacheDir) == "" {
-				return totalRemoved, totalFreed, errors.New("cacheDir cannot be empty")
-			}
-			cleanCache, exists, verr := validateSafeHostDir(cacheDir)
-			if verr != nil {
-				return totalRemoved, totalFreed, verr
-			}
-			if !exists {
-				emitCleanLine(onLine, fmt.Sprintf("[host] No host log directory at %s; nothing to clean.", filepath.Join(cleanCache, "logs")))
-				continue
-			}
-			logsDir := filepath.Join(cleanCache, "logs")
-			n, b, err = removeMatchingFiles(logsDir, "host log", excludeLogPath, isHostLogFile, onLine)
+			n, b, err = cleanCacheSubdir(cacheDir, "logs", "host log", excludeLogPath, isHostLogFile, false, onLine)
 		}
 		totalRemoved += n
 		totalFreed += b

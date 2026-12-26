@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +26,18 @@ import (
 const (
 	efiPartitionTypeGUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 	maxSerialLineBytes   = 64 * 1024
+	bootCacheDirName     = "boot-cache"
+	bootCacheMetaSuffix  = ".meta.json"
+	bootCacheTempPrefix  = ".unpack-"
+	bootCacheKeyHexLen   = 16
 )
+
+type bootCacheMeta struct {
+	SrcPath          string `json:"srcPath"`
+	SrcSize          int64  `json:"srcSize"`
+	SrcMtimeUnixNano int64  `json:"srcMtimeUnixNano"`
+	ImgSize          int64  `json:"imgSize"`
+}
 
 // BootableDisk describes a non-OS USB or EFI whole disk eligible for read-only snapshot boot.
 type BootableDisk struct {
@@ -308,20 +322,9 @@ func BuildTestVMQemuArgs(opts TestVMOptions, format, ovmfCode, ovmfVarsCopy stri
 
 var sparseZeroBuf [64 * 1024]byte
 
-// writeSparseStream writes r to dstPath, punching holes for all-zero 64 KiB
-// chunks and preserving trailing zeros via Truncate so backup GPT stays valid.
-func writeSparseStream(ctx context.Context, r io.Reader, dstPath string, onProgress func(total, onDisk int64)) (totalBytes, onDiskBytes int64, err error) {
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return 0, 0, err
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-	}()
-
+// writeSparseToFile writes r to an already-open file f, punching holes for
+// all-zero 64 KiB chunks and preserving trailing zeros via Truncate.
+func writeSparseToFile(ctx context.Context, r io.Reader, f *os.File, onProgress func(total, onDisk int64)) (totalBytes, onDiskBytes int64, err error) {
 	buf := make([]byte, len(sparseZeroBuf))
 	var pendingHole int64
 	lastReport := time.Now()
@@ -364,14 +367,10 @@ func writeSparseStream(ctx context.Context, r io.Reader, dstPath string, onProgr
 			return totalBytes, onDiskBytes, err
 		}
 	}
-	closed = true
-	if err := f.Close(); err != nil {
-		return totalBytes, onDiskBytes, err
-	}
 	return totalBytes, onDiskBytes, nil
 }
 
-func decompressImageToSparseFile(ctx context.Context, srcPath, dstPath string, emit func(string)) error {
+func decompressImageToFile(ctx context.Context, srcPath string, dstFile *os.File, emit func(string)) (int64, error) {
 	start := time.Now()
 	base := filepath.Base(srcPath)
 	decCtx, decCancel := context.WithCancel(ctx)
@@ -379,44 +378,164 @@ func decompressImageToSparseFile(ctx context.Context, srcPath, dstPath string, e
 
 	stream, waitSrc, err := openImageStream(decCtx, srcPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	emit(fmt.Sprintf("[testvm] Decompressing %s -> %s (sparse) ...", base, dstPath))
-	total, onDisk, copyErr := writeSparseStream(decCtx, stream, dstPath, func(total, onDisk int64) {
+	emit(fmt.Sprintf("[testvm] Decompressing %s -> %s (sparse) ...", base, dstFile.Name()))
+	total, onDisk, copyErr := writeSparseToFile(decCtx, stream, dstFile, func(total, onDisk int64) {
 		emit(fmt.Sprintf("[testvm] Decompressing %s: %s unpacked (%s on disk) ...", base, formatBytesHuman(total), formatBytesHuman(onDisk)))
 	})
 	if copyErr != nil {
 		decCancel()
 		_ = stream.Close()
 		_ = waitSrc()
-		return copyErr
+		return 0, copyErr
 	}
 	srcErr := waitSrc()
 	_ = stream.Close()
 	if srcErr != nil {
-		return fmt.Errorf("image decompression failed: %w", srcErr)
+		return 0, fmt.Errorf("image decompression failed: %w", srcErr)
 	}
 	if total == 0 {
-		return errors.New("decompressed image is empty")
+		return 0, errors.New("decompressed image is empty")
 	}
 	emit(fmt.Sprintf("[testvm] Decompressed %s: %s logical (%s on disk) in %s", base, formatBytesHuman(total), formatBytesHuman(onDisk), time.Since(start).Round(time.Second)))
+	return total, nil
+}
+
+func decompressImageToSparseFile(ctx context.Context, srcPath, dstPath string, emit func(string)) error {
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := decompressImageToFile(ctx, srcPath, f, emit); err != nil {
+		_ = f.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return err
+	}
 	return nil
 }
 
-func prepareBootImage(ctx context.Context, imagePath, tmpDir string, emit func(string)) (string, error) {
+func bootCacheKey(absSrc string) string {
+	sum := sha256.Sum256([]byte(absSrc))
+	return hex.EncodeToString(sum[:bootCacheKeyHexLen/2])
+}
+
+func tryLoadBootCache(bootCacheDir, key, absSrc string, srcStat os.FileInfo) (imgPath string, imgSize, onDisk int64, ok bool) {
+	data, found := readCacheFile(bootCacheDir, key+bootCacheMetaSuffix)
+	if !found {
+		return "", 0, 0, false
+	}
+	var meta bootCacheMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return "", 0, 0, false
+	}
+	if meta.SrcPath != absSrc || meta.SrcSize != srcStat.Size() || meta.SrcMtimeUnixNano != srcStat.ModTime().UnixNano() || meta.ImgSize <= 0 {
+		return "", 0, 0, false
+	}
+	imgPath = filepath.Join(bootCacheDir, key+".img")
+	st, err := os.Lstat(imgPath)
+	if err != nil || !st.Mode().IsRegular() || st.Size() != meta.ImgSize {
+		return "", 0, 0, false
+	}
+	return imgPath, st.Size(), fileAllocatedBytes(st), true
+}
+
+func prepareBootImage(ctx context.Context, imagePath, tmpDir, cacheDir string, emit func(string)) (string, error) {
 	if !isCompressedRawImage(imagePath) {
 		return imagePath, nil
 	}
-	dst := filepath.Join(tmpDir, "image.img")
-	if err := decompressImageToSparseFile(ctx, imagePath, dst, emit); err != nil {
+	if strings.TrimSpace(cacheDir) == "" {
+		dst := filepath.Join(tmpDir, "image.img")
+		if err := decompressImageToSparseFile(ctx, imagePath, dst, emit); err != nil {
+			return "", err
+		}
+		return dst, nil
+	}
+	cleanCache, exists, err := validateSafeHostDir(cacheDir)
+	if err != nil {
 		return "", err
 	}
-	return dst, nil
+	if !exists {
+		if err := os.MkdirAll(cleanCache, 0o755); err != nil {
+			return "", err
+		}
+	}
+	bootCacheDir, bcExists, err := validateSafeHostDir(filepath.Join(cleanCache, bootCacheDirName))
+	if err != nil {
+		return "", err
+	}
+	if !bcExists {
+		if err := os.MkdirAll(bootCacheDir, 0o755); err != nil {
+			return "", err
+		}
+	}
+
+	absSrc, err := filepath.Abs(imagePath)
+	if err != nil {
+		return "", err
+	}
+	srcStat, err := os.Stat(absSrc)
+	if err != nil {
+		return "", err
+	}
+	key := bootCacheKey(absSrc)
+	if imgPath, imgSize, onDisk, ok := tryLoadBootCache(bootCacheDir, key, absSrc, srcStat); ok {
+		emit(fmt.Sprintf("[testvm] Reusing cached decompressed image for %s (%s logical, %s on disk) — source unchanged.", filepath.Base(absSrc), formatBytesHuman(imgSize), formatBytesHuman(onDisk)))
+		return imgPath, nil
+	}
+
+	imgPath := filepath.Join(bootCacheDir, key+".img")
+	if info, err := os.Lstat(imgPath); err == nil && !info.Mode().IsRegular() {
+		return "", fmt.Errorf("refusing non-regular boot cache image path: %s", imgPath)
+	}
+	metaPath := filepath.Join(bootCacheDir, key+bootCacheMetaSuffix)
+	if info, err := os.Lstat(metaPath); err == nil && !info.Mode().IsRegular() {
+		return "", fmt.Errorf("refusing non-regular boot cache metadata path: %s", metaPath)
+	}
+	tmpF, err := os.CreateTemp(bootCacheDir, bootCacheTempPrefix+"*.img")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmpF.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	total, err := decompressImageToFile(ctx, absSrc, tmpF, emit)
+	if err != nil {
+		_ = tmpF.Close()
+		return "", err
+	}
+	if err := tmpF.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, imgPath); err != nil {
+		return "", err
+	}
+	cleanupTmp = false
+
+	meta := bootCacheMeta{
+		SrcPath:          absSrc,
+		SrcSize:          srcStat.Size(),
+		SrcMtimeUnixNano: srcStat.ModTime().UnixNano(),
+		ImgSize:          total,
+	}
+	if err := writeJSONCacheFile(bootCacheDir, key+bootCacheMetaSuffix, meta); err != nil {
+		removeCacheFile(bootCacheDir, key+bootCacheMetaSuffix)
+		emit(fmt.Sprintf("[testvm] WARNING: failed to save boot cache metadata: %v", err))
+	}
+	return imgPath, nil
 }
 
 func createTestVMTempDir(cacheDir string) (string, error) {
-	if cacheDir != "" {
-		tmpBase := filepath.Join(cacheDir, "testvm-tmp")
+	if trimmed := strings.TrimSpace(cacheDir); trimmed != "" {
+		tmpBase := filepath.Join(trimmed, "testvm-tmp")
 		if err := os.MkdirAll(tmpBase, 0o755); err != nil {
 			return "", fmt.Errorf("failed to create test VM temp dir: %w", err)
 		}
@@ -617,7 +736,7 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 		return res
 	}
 
-	bootPath, err := prepareBootImage(runCtx, opts.ImagePath, tmpDir, log)
+	bootPath, err := prepareBootImage(runCtx, opts.ImagePath, tmpDir, opts.CacheDir, log)
 	if err != nil {
 		res.Duration = time.Since(start).Round(time.Second).String()
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {

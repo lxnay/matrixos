@@ -23,6 +23,7 @@ type App struct {
 	ctx                context.Context
 	closed             bool
 	cleaningHostImages bool
+	cleaningBootCache  bool
 	assets             AssetPaths
 	runner             *Stage0Runner
 	flasher            *FlashRunner
@@ -368,6 +369,7 @@ func (a *App) StartClean(req CleanRequest) error {
 		}
 	}
 	cleansHostImages := slices.Contains(hostTargets, "host-images")
+	cleansBootCache := slices.Contains(hostTargets, "boot-cache")
 
 	a.mu.Lock()
 	if a.closed {
@@ -378,6 +380,10 @@ func (a *App) StartClean(req CleanRequest) error {
 		a.mu.Unlock()
 		return errors.New("cannot delete host images while Boot & Test or Flash USB is running")
 	}
+	if cleansBootCache && a.testVM.IsRunning() {
+		a.mu.Unlock()
+		return errors.New("cannot delete boot cache while Boot & Test is running")
+	}
 	runCtx, cancel, ok := a.runner.tryStart(a.ctx, "clean")
 	if !ok {
 		_, current := a.runner.IsRunning()
@@ -386,6 +392,9 @@ func (a *App) StartClean(req CleanRequest) error {
 	}
 	if cleansHostImages {
 		a.cleaningHostImages = true
+	}
+	if cleansBootCache {
+		a.cleaningBootCache = true
 	}
 	a.wg.Add(1)
 	a.mu.Unlock()
@@ -397,9 +406,14 @@ func (a *App) StartClean(req CleanRequest) error {
 		var once sync.Once
 		finish := func() {
 			once.Do(func() {
-				if cleansHostImages {
+				if cleansHostImages || cleansBootCache {
 					a.mu.Lock()
-					a.cleaningHostImages = false
+					if cleansHostImages {
+						a.cleaningHostImages = false
+					}
+					if cleansBootCache {
+						a.cleaningBootCache = false
+					}
 					a.mu.Unlock()
 				}
 				a.runner.finish(cancel)
@@ -628,7 +642,7 @@ func (a *App) StartTestVM(opts TestVMOptions) error {
 	if _, err := ValidateTestVMOptions(opts); err != nil {
 		return err
 	}
-	if opts.CacheDir == "" {
+	if strings.TrimSpace(opts.CacheDir) == "" {
 		opts.CacheDir = DefaultConfig().CacheDir
 	}
 	a.mu.Lock()
@@ -636,9 +650,9 @@ func (a *App) StartTestVM(opts TestVMOptions) error {
 		a.mu.Unlock()
 		return errors.New("application is shutting down")
 	}
-	if a.cleaningHostImages {
+	if a.cleaningHostImages || a.cleaningBootCache {
 		a.mu.Unlock()
-		return errors.New("cannot start Boot & Test while host images cleanup is running")
+		return errors.New("cannot start Boot & Test while host image or boot cache cleanup is running")
 	}
 	runCtx, cancel, ok := a.testVM.tryStart(a.ctx)
 	if !ok {

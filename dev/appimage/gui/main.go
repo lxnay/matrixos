@@ -59,7 +59,7 @@ func runHeadless(args []string) int {
 	fsFlags := flag.NewFlagSet("headless", flag.ContinueOnError)
 	fsFlags.SetOutput(io.Discard)
 	action := fsFlags.String("action", "check", "Stage 0 action: check, build, clean, clean-chroots, list-chroots, enter, shell")
-	cleanTargets := fsFlags.String("clean-targets", "", "Comma-separated cleanup targets for --action=clean: chroots,releases,ostree,images,logs,host-images,host-logs")
+	cleanTargets := fsFlags.String("clean-targets", "", "Comma-separated cleanup targets for --action=clean: chroots,releases,ostree,images,logs,host-images,host-logs,boot-cache")
 	cleanChroots := fsFlags.String("clean-chroots", "", "Optional comma-separated seed chroot directory names to remove when chroots is in --clean-targets")
 	cleanImages := fsFlags.String("clean-images", "", "Optional comma-separated staged image file names to remove when images is in --clean-targets")
 	chrootTarget := fsFlags.String("chroot", "", "Chroot or flavor name to enter for --action=enter")

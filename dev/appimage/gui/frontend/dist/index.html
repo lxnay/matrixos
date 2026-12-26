@@ -201,7 +201,7 @@
       <div id="tab-boot" class="tab-pane">
         <div class="card">
           <h2>Boot Image or USB/EFI Drive</h2>
-          <p class="hint">Boots via bundled OVMF UEFI firmware. With RAM snapshot checked (default), writes stay in memory and the original image or drive hash is never modified. Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack transparently to a temporary sparse file cleaned up on exit.</p>
+          <p class="hint">Boots via bundled OVMF UEFI firmware. With RAM snapshot checked (default), writes stay in memory and the original image or drive hash is never modified. Compressed images (<code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and are reused while unchanged.</p>
           <div class="output-dir-bar">
             <span>Output folder:</span>
             <code id="boot-output-dir"></code>
@@ -220,8 +220,8 @@
             <label class="field">
               <span>Display Mode</span>
               <select id="bootDisplayMode">
+                <option value="graphical" selected>Graphical Window (QEMU)</option>
                 <option value="serial">Serial Console (embedded)</option>
-                <option value="graphical">Graphical Window (QEMU)</option>
                 <option value="vnc">VNC (127.0.0.1:5900)</option>
               </select>
             </label>
@@ -407,6 +407,7 @@
               <span class="cleanup-group-title">Host Output &amp; Logs</span>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="host-images" data-scope="host"> <span>Exported images in Output Dir (<code>.img*</code>, <code>.qcow2</code>, checksums/sigs)</span></label>
               <label class="inline-check"><input type="checkbox" class="clean-target" value="host-logs" data-scope="host"> <span>Stage 0 run logs (<code>Cache Dir/logs/*.log</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="boot-cache" data-scope="host"> <span id="clean-boot-cache-label">Decompressed boot image cache (<code>Cache Dir/boot-cache</code>)</span></label>
             </div>
           </div>
         </div>

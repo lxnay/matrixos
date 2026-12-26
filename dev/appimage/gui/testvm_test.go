@@ -197,20 +197,125 @@ func TestPrepareBootImage(t *testing.T) {
 	_ = os.WriteFile(qcow, []byte("qcow"), 0o644)
 	_ = os.WriteFile(raw, []byte("raw-content"), 0o644)
 
-	if p, err := prepareBootImage(context.Background(), qcow, t.TempDir(), func(string) {}); err != nil || p != qcow {
+	if p, err := prepareBootImage(context.Background(), qcow, t.TempDir(), "", func(string) {}); err != nil || p != qcow {
 		t.Fatalf("expected passthrough for qcow2, got (%q, %v)", p, err)
 	}
-	if p, err := prepareBootImage(context.Background(), raw, t.TempDir(), func(string) {}); err != nil || p != raw {
+	if p, err := prepareBootImage(context.Background(), raw, t.TempDir(), "", func(string) {}); err != nil || p != raw {
 		t.Fatalf("expected passthrough for raw, got (%q, %v)", p, err)
 	}
 
 	gzSrc := raw + ".gz"
 	writeGzipFile(t, gzSrc, []byte("raw-content"))
 	tmpGZ := t.TempDir()
-	if p, err := prepareBootImage(context.Background(), gzSrc, tmpGZ, func(string) {}); err != nil || p != filepath.Join(tmpGZ, "image.img") {
+	if p, err := prepareBootImage(context.Background(), gzSrc, tmpGZ, "", func(string) {}); err != nil || p != filepath.Join(tmpGZ, "image.img") {
 		t.Fatalf("prepareBootImage(.img.gz) got (%q, %v)", p, err)
 	} else if data, err := os.ReadFile(p); err != nil || string(data) != "raw-content" {
 		t.Fatalf("unexpected unpacked .gz content: %q (err=%v)", string(data), err)
+	}
+
+	// Persistent boot-cache: first call unpacks, second reuses, mtime/size/corruption invalidates.
+	cacheDir := t.TempDir()
+	var logs1 []string
+	cachedPath, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), cacheDir, func(s string) { logs1 = append(logs1, s) })
+	if err != nil {
+		t.Fatalf("prepareBootImage(cache miss) failed: %v", err)
+	}
+	if !strings.HasPrefix(cachedPath, filepath.Join(cacheDir, bootCacheDirName)+string(os.PathSeparator)) {
+		t.Fatalf("expected cached path under boot-cache, got %s", cachedPath)
+	}
+	if data, err := os.ReadFile(cachedPath); err != nil || string(data) != "raw-content" {
+		t.Fatalf("unexpected cached content: %q (err=%v)", string(data), err)
+	}
+	info1, err := os.Stat(cachedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath := strings.TrimSuffix(cachedPath, ".img") + ".meta.json"
+	if mi, err := os.Stat(metaPath); err != nil || mi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 meta file, got err=%v info=%v", err, mi)
+	}
+
+	var logs2 []string
+	cachedPath2, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), cacheDir, func(s string) { logs2 = append(logs2, s) })
+	if err != nil || cachedPath2 != cachedPath {
+		t.Fatalf("prepareBootImage(cache hit) got (%q, %v), want %q", cachedPath2, err, cachedPath)
+	}
+	if !strings.Contains(strings.Join(logs2, "\n"), "Reusing cached decompressed image") {
+		t.Fatalf("expected reuse log on cache hit, got: %v", logs2)
+	}
+	info2, err := os.Stat(cachedPath2)
+	if err != nil || !os.SameFile(info1, info2) {
+		t.Fatalf("expected same cached file reused, err=%v", err)
+	}
+
+	// Touching mtime invalidates cache.
+	future := time.Now().Add(2 * time.Minute)
+	if err := os.Chtimes(gzSrc, future, future); err != nil {
+		t.Fatal(err)
+	}
+	var logs3 []string
+	cachedPath3, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), cacheDir, func(s string) { logs3 = append(logs3, s) })
+	if err != nil || cachedPath3 != cachedPath {
+		t.Fatalf("prepareBootImage(mtime change) got (%q, %v)", cachedPath3, err)
+	}
+	if !strings.Contains(strings.Join(logs3, "\n"), "Decompressed ") {
+		t.Fatalf("expected re-decompression on mtime change, got: %v", logs3)
+	}
+
+	// Size/content change invalidates cache.
+	writeGzipFile(t, gzSrc, []byte("updated-raw-content"))
+	var logs4 []string
+	if _, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), cacheDir, func(s string) { logs4 = append(logs4, s) }); err != nil {
+		t.Fatalf("prepareBootImage(size change) failed: %v", err)
+	}
+	if data, err := os.ReadFile(cachedPath); err != nil || string(data) != "updated-raw-content" {
+		t.Fatalf("expected updated cached content, got %q (err=%v)", string(data), err)
+	}
+
+	// Truncated cached .img invalidates cache.
+	if err := os.Truncate(cachedPath, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), cacheDir, func(string) {}); err != nil {
+		t.Fatalf("prepareBootImage(corrupt cache) failed: %v", err)
+	}
+	if data, err := os.ReadFile(cachedPath); err != nil || string(data) != "updated-raw-content" {
+		t.Fatalf("expected repaired cached content, got %q (err=%v)", string(data), err)
+	}
+
+	// Symlinked boot-cache dir must be rejected.
+	badCache := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(badCache, bootCacheDirName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), badCache, func(string) {}); err == nil {
+		t.Fatal("expected error for symlinked boot-cache dir")
+	}
+
+	// Symlinked cached .img must be rejected.
+	symImgCache := t.TempDir()
+	symBCDir := filepath.Join(symImgCache, bootCacheDirName)
+	if err := os.MkdirAll(symBCDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	absGZ, _ := filepath.Abs(gzSrc)
+	symImgPath := filepath.Join(symBCDir, bootCacheKey(absGZ)+".img")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "victim.img"), symImgPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBootImage(context.Background(), gzSrc, t.TempDir(), symImgCache, func(string) {}); err == nil {
+		t.Fatal("expected error for symlinked cached .img")
+	}
+
+	// Cancelled unpack leaves no partial files behind.
+	cancelCache := t.TempDir()
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := prepareBootImage(cancelCtx, gzSrc, t.TempDir(), cancelCache, func(string) {}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(cancelCache, bootCacheDirName)); err != nil || len(entries) != 0 {
+		t.Fatalf("expected clean boot-cache after cancel, got entries=%v err=%v", entries, err)
 	}
 
 	if _, err := exec.LookPath("xz"); err == nil {
@@ -218,7 +323,7 @@ func TestPrepareBootImage(t *testing.T) {
 			t.Fatal(err)
 		}
 		tmpXZ := t.TempDir()
-		if p, err := prepareBootImage(context.Background(), raw+".xz", tmpXZ, func(string) {}); err != nil || p != filepath.Join(tmpXZ, "image.img") {
+		if p, err := prepareBootImage(context.Background(), raw+".xz", tmpXZ, "", func(string) {}); err != nil || p != filepath.Join(tmpXZ, "image.img") {
 			t.Fatalf("prepareBootImage(.img.xz) got (%q, %v)", p, err)
 		} else if data, err := os.ReadFile(p); err != nil || string(data) != "raw-content" {
 			t.Fatalf("unexpected unpacked .xz content: %q (err=%v)", string(data), err)
@@ -230,7 +335,7 @@ func TestPrepareBootImage(t *testing.T) {
 			t.Fatal(err)
 		}
 		tmpBZ2 := t.TempDir()
-		if p, err := prepareBootImage(context.Background(), raw+".bz2", tmpBZ2, func(string) {}); err != nil || p != filepath.Join(tmpBZ2, "image.img") {
+		if p, err := prepareBootImage(context.Background(), raw+".bz2", tmpBZ2, "", func(string) {}); err != nil || p != filepath.Join(tmpBZ2, "image.img") {
 			t.Fatalf("prepareBootImage(.img.bz2) got (%q, %v)", p, err)
 		} else if data, err := os.ReadFile(p); err != nil || string(data) != "raw-content" {
 			t.Fatalf("unexpected unpacked .bz2 content: %q (err=%v)", string(data), err)

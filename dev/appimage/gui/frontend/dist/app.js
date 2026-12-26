@@ -948,6 +948,17 @@
       $("usage-images-sub").textContent = `${u.hostImagesCount || 0} file(s) in Output Dir`;
       $("usage-logs").textContent = formatBytes(u.hostLogsBytes || 0);
       $("usage-logs-sub").textContent = `${u.hostLogsCount || 0} log file(s)`;
+      const bcLabel = $("clean-boot-cache-label");
+      if (bcLabel) {
+        bcLabel.textContent = "";
+        bcLabel.appendChild(document.createTextNode("Decompressed boot image cache ("));
+        const code = document.createElement("code");
+        code.textContent = u.bootCacheCount > 0
+          ? `${formatBytes(u.bootCacheBytes || 0)} · ${u.bootCacheCount} cached`
+          : (u.bootCacheBytes > 0 ? `${formatBytes(u.bootCacheBytes)} · temp files` : "Cache Dir/boot-cache");
+        bcLabel.appendChild(code);
+        bcLabel.appendChild(document.createTextNode(")"));
+      }
     } catch (err) {
       if (reqId !== usageReqId) return;
       appendLineTo($("clean-terminal"), `[error] Failed to inspect storage usage: ${err}`);
@@ -1034,6 +1045,7 @@
         $("boot-summary-meta").textContent = res.duration || "";
         const modeText = res.persistWrites ? "persistent read-write mode" : "non-destructive RAM snapshot mode";
         $("boot-summary-body").textContent = res.error || `Booted ${res.imagePath} in ${modeText}.`;
+        refreshCleanupUsage();
       });
 
       rt().EventsOn("flash:line", (l) => appendLineTo($("flash-terminal"), l));

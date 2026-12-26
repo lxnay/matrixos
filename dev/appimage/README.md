@@ -38,12 +38,13 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   (Type `exit` to detach from a live attached session so the console listener
   returns to idle.)
 - **Boot & Test**: non-destructively boots generated `.qcow2`, `.img`,
-  `.img.xz`, `.img.gz`, or `.img.bz2` images (transparently unpacking compressed
-  images to a temporary sparse file cleaned up on exit) or non-OS USB/EFI
-  physical drives using bundled OVMF UEFI firmware and RAM-backed QEMU
-  `-snapshot` (`serial`, `graphical`, or `vnc`, optional SSH port forwarding,
-  preserving the original image/drive SHA-256 hash; optional persistent writes
-  toggle for `.qcow2`/`.img`).
+  `.img.xz`, `.img.gz`, or `.img.bz2` images (caching unpacked sparse images
+  under `<CacheDir>/boot-cache/` so unchanged compressed images skip
+  re-decompression) or non-OS USB/EFI physical drives using bundled OVMF UEFI
+  firmware and RAM-backed QEMU `-snapshot` (`graphical` by default, plus
+  `serial` and `vnc`, optional SSH port forwarding, preserving the original
+  image/drive SHA-256 hash; optional persistent writes toggle for
+  `.qcow2`/`.img`).
 - **Flash USB**: filters strictly to removable USB whole disks (excluding OS
   mounts via `/proc/self/mountinfo` and holder/protected disks), unmounts
   partitions via `udisksctl` (falling back to `umount` / `pkexec umount`), opens
@@ -54,7 +55,7 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   with per-chroot checkboxes from `chroots.json` / `Refresh`, `releases`,
   `ostree`, `images` with per-file checkboxes from `stage0-images.json` /
   `Refresh`, and `logs`, with `fstrim` to reclaim sparse blocks)
-  and host targets (`host-images`, `host-logs`), plus **Wipe Workspace Disk**.
+  and host targets (`host-images`, `host-logs`, `boot-cache`), plus **Wipe Workspace Disk**.
   Host Portage caches (`binpkgs`, `distfiles`, `downloads`) and unrelated files
   in Output Dir are always preserved.
 - **System Theme**: automatically adapts between dark and light mode via

@@ -302,10 +302,17 @@ verify images immediately without manually decompressing them:
   `PARTNAME` fallback), excludes OS/protected/LUKS/LVM holder disks, and locks
   physical drives to read-only RAM `-snapshot` mode (showing an actionable
   `setfacl` hint if the user lacks read permission on `/dev/<disk>`).
-- **Display modes & networking**: supports `serial` (embedded console),
-  `graphical` (native window via host `qemu-system-x86_64` when available), and
-  `vnc` (`127.0.0.1:5900` via bundled QEMU), plus optional localhost SSH port
-  forwarding (`hostfwd=tcp:127.0.0.1:<port>-:22`).
+- **Display modes & networking**: defaults to `graphical` (native window via
+  host `qemu-system-x86_64` when available) and also supports `serial`
+  (embedded console) and `vnc` (`127.0.0.1:5900` via bundled QEMU), plus
+  optional localhost SSH port forwarding (`hostfwd=tcp:127.0.0.1:<port>-:22`).
+- **Cached decompression (`<CacheDir>/boot-cache/`)**: compressed `.img.xz`,
+  `.img.gz`, and `.img.bz2` images unpack once into a sparse file keyed by
+  canonical source path (`<16hex>.img` + `0600` `<16hex>.meta.json` recording
+  source size and mtime). Unchanged images skip re-decompression on subsequent
+  boots; any change to source mtime, size, or cached file size invalidates and
+  re-unpacks atomically. Removable via the **Cleanup** tab's `boot-cache`
+  target (mutually exclusive with active **Boot & Test** sessions).
 
 ## Security Model
 

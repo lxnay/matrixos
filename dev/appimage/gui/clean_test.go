@@ -312,3 +312,48 @@ func TestValidateCleanChroots(t *testing.T) {
 		t.Fatal("expected error for traversal in cleanImages")
 	}
 }
+
+func TestInspectAndCleanBootCache(t *testing.T) {
+	cacheDir := t.TempDir()
+	outDir := t.TempDir()
+	bcDir := filepath.Join(cacheDir, bootCacheDirName)
+	if err := os.MkdirAll(bcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(bcDir, "0123456789abcdef.img")
+	meta := filepath.Join(bcDir, "0123456789abcdef.meta.json")
+	keep := filepath.Join(bcDir, "keep.txt")
+	ext := filepath.Join(t.TempDir(), "fedcba9876543210.img")
+	sym := filepath.Join(bcDir, "fedcba9876543210.img")
+	for p, body := range map[string]string{img: strings.Repeat("s", 8192), meta: strings.Repeat("m", 4096), keep: "keep", ext: "ext"} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(ext, sym); err != nil {
+		t.Fatal(err)
+	}
+
+	u := InspectCleanupUsage(cacheDir, outDir)
+	if u.BootCacheCount != 1 || u.BootCacheBytes <= 0 {
+		t.Fatalf("unexpected boot cache usage: count=%d bytes=%d", u.BootCacheCount, u.BootCacheBytes)
+	}
+
+	removed, freed, err := CleanHostTargets(cacheDir, outDir, []string{"boot-cache"}, "", nil)
+	if err != nil {
+		t.Fatalf("CleanHostTargets(boot-cache) failed: %v", err)
+	}
+	if removed != 2 || freed <= 0 {
+		t.Fatalf("removed=%d freed=%d, want removed=2 freed>0", removed, freed)
+	}
+	for _, gone := range []string{img, meta} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("expected %s deleted", gone)
+		}
+	}
+	for _, kept := range []string{keep, sym, ext} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("expected %s preserved: %v", kept, err)
+		}
+	}
+}
