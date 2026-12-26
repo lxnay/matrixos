@@ -36,6 +36,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 | Go config quirks, parallelism/locking, LUKS2, SignalGuard, cgroups, DI & safety | [go-architecture.md](.agents/references/go-architecture.md) |
 | Bash `set -eu`, systemd ordering, `build/init/init.sh` contract & BATS | [shell-systemd-bats.md](.agents/references/shell-systemd-bats.md) |
 | Adversarial review cycle, pre-completion checklist, reproduce-first & test caveats | [review-and-verification.md](.agents/references/review-and-verification.md) |
+| Checklist for merging `userspace` → `main` (delete after merge) | [merge-userspace-to-main.md](.agents/references/merge-userspace-to-main.md) |
 
 ## Required Verification Commands
 
