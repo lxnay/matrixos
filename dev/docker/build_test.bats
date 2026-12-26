@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Unit tests for dev/docker/build.sh
+# Unit tests for dev/docker/build.sh, compose.yml, and seccomp.json
 
 setup() {
     TEST_TMPDIR="$(mktemp -d)"
@@ -44,21 +44,72 @@ EOF
     [ "$output" = "compose -f ${EXPECTED_COMPOSE} run --rm matrixos-builder ./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose" ]
 }
 
-@test "docker/seccomp.json is valid OCI denylist referenced by compose.yml" {
+@test "docker/seccomp.json is valid default-deny allowlist referenced by compose.yml" {
     grep -qE '^[[:space:]]*-[[:space:]]*seccomp=\./seccomp\.json[[:space:]]*$' "${BATS_TEST_DIRNAME}/compose.yml"
+    ! grep -qE 'seccomp[:=]unconfined' "${BATS_TEST_DIRNAME}/compose.yml"
     python3 - "${BATS_TEST_DIRNAME}/seccomp.json" <<'EOF'
 import json, sys
 data = json.load(open(sys.argv[1]))
-assert data["defaultAction"] == "SCMP_ACT_ALLOW"
+assert data["defaultAction"] == "SCMP_ACT_ERRNO"
+assert data["defaultErrnoRet"] == 38
 arch_map = {a["architecture"]: set(a.get("subArchitectures", [])) for a in data["archMap"]}
-assert {"SCMP_ARCH_X86", "SCMP_ARCH_X32"} <= arch_map["SCMP_ARCH_X86_64"]
-assert "SCMP_ARCH_ARM" in arch_map["SCMP_ARCH_AARCH64"]
-assert len(data["syscalls"]) == 1
-rule = data["syscalls"][0]
-assert rule["action"] == "SCMP_ACT_ERRNO"
-names = rule["names"]
-assert len(names) == len(set(names))
-assert {"io_uring_setup", "bpf", "init_module", "kexec_load", "userfaultfd"} <= set(names)
+assert arch_map == {
+    "SCMP_ARCH_X86_64": {"SCMP_ARCH_X86", "SCMP_ARCH_X32"},
+    "SCMP_ARCH_AARCH64": {"SCMP_ARCH_ARM"},
+}
+
+rules = data["syscalls"]
+assert len(rules) >= 2
+assert all(r["action"] == "SCMP_ACT_ALLOW" for r in rules)
+
+main = rules[0]
+assert set(main.keys()) == {"names", "action"}
+names = main["names"]
+assert names == sorted(set(names)), "allowlist names must be sorted and unique"
+assert "personality" not in names
+
+required = {
+    "arch_prctl", "clone", "clone3", "unshare",
+    "mount", "umount2", "fsopen", "fsconfig", "fsmount", "fspick",
+    "move_mount", "open_tree", "mount_setattr", "statmount", "listmount",
+    "chroot", "prctl", "ioctl", "capget", "capset",
+    "rseq", "sync", "sysinfo", "mknodat",
+}
+assert required <= set(names), f"missing required syscalls: {required - set(names)}"
+
+pers_vals = set()
+for r in rules[1:]:
+    assert set(r.keys()) == {"names", "action", "args"}
+    assert r["names"] == ["personality"], f"unexpected filtered rule: {r}"
+    assert len(r["args"]) == 1
+    arg = r["args"][0]
+    assert set(arg.keys()) == {"index", "value", "op"}
+    assert arg["index"] == 0 and arg["op"] == "SCMP_CMP_EQ"
+    pers_vals.add(arg["value"])
+assert len(pers_vals) == len(rules[1:])
+assert pers_vals == {0, 8, 131072, 131080, 4294967295}, f"unexpected personality values: {pers_vals}"
+
+all_unfiltered = set(names)
+forbidden = {
+    "io_uring_setup", "io_uring_enter", "io_uring_register",
+    "io_setup", "io_submit", "io_cancel", "io_destroy",
+    "io_getevents", "io_pgetevents", "io_pgetevents_time64",
+    "setns", "bpf", "userfaultfd", "perf_event_open",
+    "kexec_load", "kexec_file_load",
+    "init_module", "finit_module", "delete_module",
+    "reboot", "swapon", "swapoff",
+    "open_by_handle_at", "name_to_handle_at",
+    "keyctl", "add_key", "request_key",
+    "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd",
+    "vmsplice", "modify_ldt", "syslog",
+    "clock_settime", "clock_settime64", "settimeofday", "stime",
+    "adjtimex", "clock_adjtime", "clock_adjtime64",
+    "pivot_root", "quotactl", "quotactl_fd", "iopl", "ioperm", "acct",
+    "fanotify_init", "fanotify_mark", "memfd_secret",
+    "sethostname", "setdomainname", "get_mempolicy", "set_mempolicy", "mbind",
+    "remap_file_pages", "process_mrelease",
+}
+assert not (forbidden & all_unfiltered), f"forbidden syscalls allowed: {sorted(forbidden & all_unfiltered)}"
 EOF
 }
 

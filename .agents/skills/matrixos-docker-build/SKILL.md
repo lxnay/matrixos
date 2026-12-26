@@ -36,7 +36,7 @@ docker compose run --rm matrixos-builder ./dev/install.sh --check
 docker compose run --rm matrixos-builder ./vector/vector dev check
 ```
 
-The container runs under the lean `dev/docker/seccomp.json` denylist with zero setuid/setgid regular files (file-capability `newuidmap`/`newgidmap`) and no `DAC_OVERRIDE`; `entrypoint.sh` matches `builder` UID/GID to `/matrixos`, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` with zero effective/permitted/inheritable caps and `CapBnd` permanently locked to `SETUID`/`SETGID` via `setpriv --inh-caps=-all --bounding-set=-all,+setuid,+setgid`. Remove `SYS_ADMIN` in `compose.yml` if soft worker limits are acceptable.
+The container runs under the default-deny `dev/docker/seccomp.json` allowlist (`SCMP_ACT_ERRNO` / `ENOSYS`) with zero setuid/setgid regular files (file-capability `newuidmap`/`newgidmap`) and no `DAC_OVERRIDE`; `entrypoint.sh` matches `builder` UID/GID to `/matrixos`, delegates private cgroup v2 `builder.slice/session.scope`, aligns `/dev/kvm` group access, and drops to `builder` with zero effective/permitted/inheritable caps and `CapBnd` permanently locked to `SETUID`/`SETGID` via `setpriv --inh-caps=-all --bounding-set=-all,+setuid,+setgid`. Remove `SYS_ADMIN` in `compose.yml` if soft worker limits are acceptable.
 
 ## Step 4: Run Builds
 
