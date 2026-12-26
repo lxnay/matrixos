@@ -472,8 +472,11 @@ func TestShowImageTestInfo(t *testing.T) {
 	if !strings.Contains(got, "vector dev vm -image /tmp/test.img.qcow2") {
 		t.Errorf("expected qcow2 VM hint, got:\n%s", got)
 	}
-	if !strings.Contains(got, "xz -dc /tmp/test.img.xz | dd") {
-		t.Errorf("expected xz flash hint, got:\n%s", got)
+	if !strings.Contains(got, "xz -dc /tmp/test.img.xz | dd of=/dev/sdX bs=4M conv=fsync status=progress") {
+		t.Errorf("expected xz flash hint with conv=fsync, got:\n%s", got)
+	}
+	if strings.Contains(got, "sparse") {
+		t.Errorf("compressed flash hint must not recommend sparse writes, got:\n%s", got)
 	}
 
 	out.Reset()
@@ -484,8 +487,11 @@ func TestShowImageTestInfo(t *testing.T) {
 	if !strings.Contains(got, "vector dev vm -image /tmp/test.img") {
 		t.Errorf("expected raw VM hint, got:\n%s", got)
 	}
-	if !strings.Contains(got, "dd if=/tmp/test.img of=/dev/sdX") {
-		t.Errorf("expected uncompressed dd flash hint, got:\n%s", got)
+	if !strings.Contains(got, "dd if=/tmp/test.img of=/dev/sdX bs=4M conv=fsync status=progress") {
+		t.Errorf("expected uncompressed dd flash hint with conv=fsync, got:\n%s", got)
+	}
+	if strings.Contains(got, "sparse") {
+		t.Errorf("uncompressed flash hint must not recommend sparse writes, got:\n%s", got)
 	}
 }
 

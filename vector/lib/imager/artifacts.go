@@ -301,9 +301,9 @@ func (im *Imager) ShowImageTestInfo(artifacts []string) error {
 	im.Print("    # vector dev vm -image %s -memory 8G -interactive\n", vmImage)
 	im.Print("To move to a USB stick:\n")
 	if compressed {
-		im.Print("    xz -dc %s | dd of=/dev/sdX bs=4M conv=sparse,fsync status=progress\n", flashImage)
+		im.Print("    xz -dc %s | dd of=/dev/sdX bs=4M conv=fsync status=progress\n", flashImage)
 	} else {
-		im.Print("    dd if=%s of=/dev/sdX bs=4M conv=sparse,fsync status=progress\n", flashImage)
+		im.Print("    dd if=%s of=/dev/sdX bs=4M conv=fsync status=progress\n", flashImage)
 	}
 	return nil
 }
