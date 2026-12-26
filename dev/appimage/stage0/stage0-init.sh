@@ -126,6 +126,11 @@ _mount_base_fs() {
         fi
     done
     chmod 1777 /tmp || true
+    # Stage 0 has no udevd/systemd-tmpfiles; ensure /dev/fd and stdio symlinks exist.
+    if [[ ! -e /dev/fd ]] && [[ ! -L /dev/fd ]]; then ln -s /proc/self/fd /dev/fd; fi
+    if [[ ! -e /dev/stdin ]] && [[ ! -L /dev/stdin ]]; then ln -s /proc/self/fd/0 /dev/stdin; fi
+    if [[ ! -e /dev/stdout ]] && [[ ! -L /dev/stdout ]]; then ln -s /proc/self/fd/1 /dev/stdout; fi
+    if [[ ! -e /dev/stderr ]] && [[ ! -L /dev/stderr ]]; then ln -s /proc/self/fd/2 /dev/stderr; fi
     # Load nested KVM kernel module matching exposed CPU virt flags (no udevd in Stage 0).
     _load_kvm_module
     # Load virtio_console so /dev/hvc0 is available for live --attach shells.
@@ -590,6 +595,8 @@ _emit_chroots_list() {
     local name=""
     local status=""
     local target_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
+    local found=""
+    found="$(find "${chroots_dir}" -mindepth 1 -maxdepth 1 -type d | sort)"
     while IFS= read -r d; do
         if [[ -z "${d}" ]]; then
             continue
@@ -606,7 +613,7 @@ _emit_chroots_list() {
             csv+=","
         fi
         csv+="${name}:${status}"
-    done < <(find "${chroots_dir}" -mindepth 1 -maxdepth 1 -type d | sort)
+    done <<< "${found}"
     echo "__MATRIXOS_CHROOTS=${csv}"
 }
 
