@@ -285,3 +285,75 @@ func TestCfgGetPreservesOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestCfgGetSeederResourceLimits(t *testing.T) {
+	runGet := func(t *testing.T, items map[string][]string, keys ...string) (string, error) {
+		t.Helper()
+		cmd, err := newTestCfgCommand(&config.MockConfig{Items: items}, append([]string{"get"}, keys...))
+		if err != nil {
+			t.Fatalf("newTestCfgCommand: %v", err)
+		}
+		oldStdout := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+		runErr := cmd.Run()
+		w.Close()
+		os.Stdout = oldStdout
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r)
+		return buf.String(), runErr
+	}
+
+	t.Run("unset empty zero and negative normalize to 0", func(t *testing.T) {
+		for _, val := range []string{"", "   ", "0", "-4"} {
+			items := map[string][]string{}
+			if val != "" {
+				items["Seeder.MaxMemoryGiB"] = []string{val}
+				items["Seeder.MaxCores"] = []string{val}
+			}
+			out, err := runGet(t, items, "Seeder.MaxMemoryGiB", "Seeder.MaxCores")
+			if err != nil {
+				t.Fatalf("val=%q: unexpected error: %v", val, err)
+			}
+			want := "Seeder.MaxMemoryGiB=0\nSeeder.MaxCores=0\n"
+			if out != want {
+				t.Fatalf("val=%q: got %q, want %q", val, out, want)
+			}
+		}
+	})
+
+	t.Run("valid positive values emit canonical integers", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"16", "16"},
+			{"+8", "8"},
+			{"08", "8"},
+			{" 12 ", "12"},
+		} {
+			out, err := runGet(t, map[string][]string{
+				"Seeder.MaxMemoryGiB": {tc.raw},
+				"Seeder.MaxCores":     {tc.raw},
+			}, "Seeder.MaxMemoryGiB", "Seeder.MaxCores")
+			if err != nil {
+				t.Fatalf("raw=%q: unexpected error: %v", tc.raw, err)
+			}
+			want := "Seeder.MaxMemoryGiB=" + tc.want + "\nSeeder.MaxCores=" + tc.want + "\n"
+			if out != want {
+				t.Fatalf("raw=%q: got %q, want %q", tc.raw, out, want)
+			}
+		}
+	})
+
+	t.Run("invalid and overflowing values return errors", func(t *testing.T) {
+		for _, key := range []string{"Seeder.MaxMemoryGiB", "Seeder.MaxCores"} {
+			for _, bad := range []string{"16G", "abc", "99999999999999999999"} {
+				_, err := runGet(t, map[string][]string{key: {bad}}, key)
+				if err == nil || !strings.Contains(err.Error(), "invalid "+key) {
+					t.Fatalf("%s=%q: expected invalid error, got %v", key, bad, err)
+				}
+			}
+		}
+	})
+}

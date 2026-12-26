@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"matrixos/vector/lib/seeder"
 )
 
 // CfgCommand provides shell-script-friendly access to configuration values.
@@ -51,12 +53,32 @@ func (c *CfgCommand) Run() error {
 }
 
 // runGet retrieves config values for the given keys and prints them as key=value lines.
+// Seeder.MaxMemoryGiB and Seeder.MaxCores are validated and normalized via SeederConfig
+// (returning an error on invalid values and emitting 0 when unset/empty/non-positive).
 func (c *CfgCommand) runGet() error {
 	if len(c.args) == 0 {
 		return fmt.Errorf("get requires at least one config key")
 	}
 
+	scfg := seeder.NewSeederConfig(c.cfg)
 	for _, key := range c.args {
+		switch key {
+		case "Seeder.MaxMemoryGiB":
+			n, err := scfg.MaxMemoryGiB()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stdout, "%s=%d\n", key, n)
+			continue
+		case "Seeder.MaxCores":
+			n, err := scfg.MaxCores()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stdout, "%s=%d\n", key, n)
+			continue
+		}
+
 		// Try bool first; if that fails, fall back to string.
 		boolVal, boolErr := c.cfg.GetBool(key)
 		strVal, strErr := c.cfg.GetItem(key)
