@@ -103,18 +103,64 @@ func (s *Seeder) SeederNoSyncDirtyFlagFile(name, chrootDir string) (string, erro
 	return filepath.Join(base, seederNoSyncDirtyPrefix+"_"+name), nil
 }
 
-// CheckNoSyncDirty fails closed if a prior FsSync=false seed exited uncleanly
-// (power outage or SIGKILL), leaving its write-ahead dirty marker on disk.
-func (s *Seeder) CheckNoSyncDirty(name, chrootDir string) error {
-	dirtyFile, err := s.SeederNoSyncDirtyFlagFile(name, chrootDir)
+// CheckChrootNoSyncDirty fails closed if any FsSync=false seed left a
+// write-ahead dirty marker (seeder.nosync_dirty_*) inside chrootDir.
+func (c *SeederConfig) CheckChrootNoSyncDirty(chrootDir string) error {
+	stateDir, err := c.PhasesStateDir()
 	if err != nil {
 		return err
 	}
-	if filesystems.FileExists(dirtyFile) {
-		return fmt.Errorf(
-			"[%s] chroot %s was previously seeded with Seeder.FsSync=false and did not shut down cleanly (power outage or SIGKILL; dirty marker: %s); refusing to reuse/resume potentially corrupted chroot — delete %s and rebuild fresh",
-			name, chrootDir, dirtyFile, chrootDir,
-		)
+	trimmed := strings.TrimSpace(stateDir)
+	cleanState := filepath.Clean("/" + trimmed)
+	if trimmed == "" || cleanState == "/" {
+		return fmt.Errorf("invalid Seeder.ChrootSeedersPhasesStateDir %q", stateDir)
+	}
+	flagDir, fi, err := filesystems.ResolvePathInRoot(chrootDir, cleanState)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			cur := filepath.Clean(chrootDir)
+			for _, seg := range strings.Split(strings.TrimPrefix(cleanState, "/"), "/") {
+				next := filepath.Join(cur, seg)
+				lfi, lerr := os.Lstat(next)
+				if errors.Is(lerr, os.ErrNotExist) {
+					return nil
+				}
+				if lerr != nil {
+					return fmt.Errorf("failed to inspect phases state path %s: %w", next, lerr)
+				}
+				if lfi.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("phases state path %s traverses a symlink with missing target; refusing to treat chroot %s as clean", next, chrootDir)
+				}
+				cur = next
+			}
+		}
+		return fmt.Errorf("failed to resolve phases state dir %s inside %s: %w", stateDir, chrootDir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("phases state path %s is not a directory", flagDir)
+	}
+	entries, err := os.ReadDir(flagDir)
+	if err != nil {
+		return fmt.Errorf("failed to inspect phases state dir %s for nosync dirty markers: %w", flagDir, err)
+	}
+	prefix := seederNoSyncDirtyPrefix + "_"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			dirtyFile := filepath.Join(flagDir, entry.Name())
+			return fmt.Errorf(
+				"chroot %s was previously seeded with Seeder.FsSync=false and did not shut down cleanly (power outage or SIGKILL; dirty marker: %s); refusing to use/resume potentially corrupted chroot — delete %s and rebuild fresh",
+				chrootDir, dirtyFile, chrootDir,
+			)
+		}
+	}
+	return nil
+}
+
+// CheckNoSyncDirty fails closed if a prior FsSync=false seed exited uncleanly
+// (power outage or SIGKILL), leaving any write-ahead dirty marker on disk.
+func (s *Seeder) CheckNoSyncDirty(name, chrootDir string) error {
+	if err := s.CheckChrootNoSyncDirty(chrootDir); err != nil {
+		return fmt.Errorf("[%s] %w", name, err)
 	}
 	return nil
 }

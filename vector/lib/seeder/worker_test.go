@@ -2582,3 +2582,193 @@ func TestSeedFsSyncEnvIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckChrootNoSyncDirty(t *testing.T) {
+	makeCfg := func(stateDir string) *config.MockConfig {
+		return &config.MockConfig{
+			Items: map[string][]string{
+				"Seeder.ChrootSeedersPhasesStateDir": {stateDir},
+			},
+		}
+	}
+
+	t.Run("missing phases dir is clean", func(t *testing.T) {
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(t.TempDir()); err != nil {
+			t.Fatalf("expected nil for missing phases dir, got %v", err)
+		}
+	})
+
+	t.Run("phases dir with only done flag is clean", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(flagDir, "seeder.complete_00-bedrock"), nil, 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(chrootDir); err != nil {
+			t.Fatalf("expected nil for clean chroot with done flag, got %v", err)
+		}
+	})
+
+	t.Run("dirty marker fails even when done flag exists", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(flagDir, "seeder.complete_00-bedrock"), nil, 0644); err != nil {
+			t.Fatalf("WriteFile done: %v", err)
+		}
+		dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+		if err := os.WriteFile(dirtyPath, []byte("pid=1\n"), 0644); err != nil {
+			t.Fatalf("WriteFile dirty: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil {
+			t.Fatal("expected error for dirty chroot, got nil")
+		}
+		if !strings.Contains(err.Error(), "did not shut down cleanly") || !strings.Contains(err.Error(), dirtyPath) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("CheckNoSyncDirty catches cross-seeder dirty marker", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+		if err := os.WriteFile(dirtyPath, []byte("pid=1\n"), 0644); err != nil {
+			t.Fatalf("WriteFile dirty: %v", err)
+		}
+		sd := &Seeder{SeederConfig: NewSeederConfig(makeCfg("/build/.seeders_phases"))}
+		err := sd.CheckNoSyncDirty("20-gnome", chrootDir)
+		if err == nil {
+			t.Fatal("expected error for inherited dirty marker, got nil")
+		}
+		if !strings.Contains(err.Error(), "[20-gnome]") || !strings.Contains(err.Error(), dirtyPath) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("missing config fails closed", func(t *testing.T) {
+		sc := NewSeederConfig(makeCfg(""))
+		if err := sc.CheckChrootNoSyncDirty(t.TempDir()); err == nil {
+			t.Fatal("expected error for missing Seeder.ChrootSeedersPhasesStateDir, got nil")
+		}
+	})
+
+	t.Run("non-directory phases state path fails closed", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		buildDir := filepath.Join(chrootDir, "build")
+		if err := os.MkdirAll(buildDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, ".seeders_phases"), []byte("not a dir"), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(chrootDir); err == nil {
+			t.Fatal("expected error when phases state dir is a regular file, got nil")
+		}
+	})
+
+	t.Run("dirty marker as directory or broken symlink fails closed", func(t *testing.T) {
+		for _, kind := range []string{"dir", "symlink"} {
+			chrootDir := t.TempDir()
+			flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+			if err := os.MkdirAll(flagDir, 0755); err != nil {
+				t.Fatalf("MkdirAll: %v", err)
+			}
+			dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+			if kind == "dir" {
+				if err := os.Mkdir(dirtyPath, 0755); err != nil {
+					t.Fatalf("Mkdir: %v", err)
+				}
+			} else {
+				if err := os.Symlink("/nonexistent-target", dirtyPath); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			}
+			sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+			err := sc.CheckChrootNoSyncDirty(chrootDir)
+			if err == nil || !strings.Contains(err.Error(), dirtyPath) {
+				t.Fatalf("kind=%s: expected error naming %s, got %v", kind, dirtyPath, err)
+			}
+		}
+	})
+
+	t.Run("near-miss filename without underscore is clean", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(flagDir, "seeder.nosync_dirty"), nil, 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(chrootDir); err != nil {
+			t.Fatalf("expected nil for near-miss filename, got %v", err)
+		}
+	})
+
+	t.Run("broken symlinked phases state dir fails closed", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		buildDir := filepath.Join(chrootDir, "build")
+		if err := os.MkdirAll(buildDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink("/nonexistent-phases", filepath.Join(buildDir, ".seeders_phases")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil || !strings.Contains(err.Error(), "traverses a symlink") {
+			t.Fatalf("expected symlink traversal error, got %v", err)
+		}
+	})
+
+	t.Run("broken intermediate symlink fails closed", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		if err := os.Symlink("/nonexistent-build", filepath.Join(chrootDir, "build")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil || !strings.Contains(err.Error(), "traverses a symlink") {
+			t.Fatalf("expected symlink traversal error for intermediate dir, got %v", err)
+		}
+	})
+
+	t.Run("absolute intermediate symlink does not escape chrootDir", func(t *testing.T) {
+		hostDir := t.TempDir()
+		if err := os.Symlink("/nonexistent-host-phases", filepath.Join(hostDir, ".seeders_phases")); err != nil {
+			t.Fatalf("Symlink host: %v", err)
+		}
+		chrootDir := t.TempDir()
+		if err := os.Symlink(hostDir, filepath.Join(chrootDir, "build")); err != nil {
+			t.Fatalf("Symlink chroot build: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(chrootDir, "build")) {
+			t.Fatalf("expected error referencing chrootDir symlink %s (not host dir %s), got %v", filepath.Join(chrootDir, "build"), hostDir, err)
+		}
+	})
+
+	t.Run("degenerate stateDir fails closed", func(t *testing.T) {
+		for _, bad := range []string{"   ", ".", "/", "/../"} {
+			sc := NewSeederConfig(makeCfg(bad))
+			if err := sc.CheckChrootNoSyncDirty(t.TempDir()); err == nil {
+				t.Fatalf("stateDir=%q: expected error, got nil", bad)
+			}
+		}
+	})
+}

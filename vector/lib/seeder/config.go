@@ -103,21 +103,32 @@ func (c *SeederConfig) CoresMultiplier() (float64, error) {
 	return f, nil
 }
 
-// FsSync reports whether sync syscalls should execute normally inside
-// ephemeral seeder chroots. Defaults to true if unset or empty.
-func (c *SeederConfig) FsSync() (bool, error) {
-	v, err := c.cfg.GetItem("Seeder.FsSync")
-	if err != nil || strings.TrimSpace(v) == "" {
-		return true, nil
-	}
-	switch strings.TrimSpace(v) {
-	case "true":
+// ParseFsSync parses a Seeder.FsSync configuration string. Empty or
+// whitespace-only values default to true.
+func ParseFsSync(v string) (bool, error) {
+	trimmed := strings.TrimSpace(v)
+	switch trimmed {
+	case "", "true":
 		return true, nil
 	case "false":
 		return false, nil
 	default:
 		return true, fmt.Errorf("invalid Seeder.FsSync %q (expected \"true\" or \"false\")", v)
 	}
+}
+
+// FsSync reports whether sync syscalls should execute normally inside
+// ephemeral seeder chroots. Defaults to true if unset or empty.
+func (c *SeederConfig) FsSync() (bool, error) {
+	v, err := c.cfg.GetItem("Seeder.FsSync")
+	if err != nil {
+		return true, nil
+	}
+	return ParseFsSync(v)
+}
+
+func (c *SeederConfig) PhasesStateDir() (string, error) {
+	return c.configItem("Seeder.ChrootSeedersPhasesStateDir")
 }
 
 // --- Internal config getters (only used by Seeder methods) ---
@@ -152,10 +163,6 @@ func (s *Seeder) BuildMetadataFile() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, fileName), nil
-}
-
-func (s *Seeder) PhasesStateDir() (string, error) {
-	return s.configItem("Seeder.ChrootSeedersPhasesStateDir")
 }
 
 func (s *Seeder) PreppersPhasesStateDir() (string, error) {
