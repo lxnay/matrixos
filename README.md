@@ -337,26 +337,11 @@ No `sudo` for builds, no Docker, no host prep. Download one self-contained AppIm
 - **Shells & cleanup** — Drop into a chroot or Stage 0 shell anytime, grow the workspace disk on demand, and selectively prune build artifacts or Portage caches.
 - **Light & dark mode** — Follows your desktop theme automatically.
 
-#### Download & Run
+#### Download
 
-Needs GTK 3 + WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) for the GUI — or pass `--headless` without a display. `/dev/kvm` is strongly recommended; USB flashing prompts via Polkit when needed.
+- **[matrixOS-Builder-x86_64.AppImage](https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage)** ([SHA256](https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256))
 
-```shell
-curl -fLO https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage
-curl -fLO https://github.com/lxnay/matrixos/releases/download/appimage-latest/matrixOS-Builder-x86_64.AppImage.sha256
-sha256sum -c matrixOS-Builder-x86_64.AppImage.sha256
-chmod +x matrixOS-Builder-x86_64.AppImage
-./matrixOS-Builder-x86_64.AppImage
-```
-
-#### Build Locally
-
-```shell
-./dev/appimage/build.sh
-./out/appimage/matrixOS-Builder-x86_64.AppImage
-```
-
-For headless flags, cache sharing, and architecture details, see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md).
+Mark it executable (`chmod +x`) and run it. For building from source, headless CLI usage, and architecture details, see [dev/appimage/README.md](dev/appimage/README.md) and [docs/designs/appimage-builder.md](docs/designs/appimage-builder.md).
 
 ---
 
@@ -374,25 +359,21 @@ See [dev/docker/README.md](dev/docker/README.md) for stage-by-stage examples (`s
 
 ### 3. Native Host Builds (Rootless or Root)
 
-Run builds directly on a Linux host for the fastest local iteration, `vector dev enter`, and graphical `vector dev vm -interactive` debugging. For rootless native builds, run the idempotent one-time setup script as root:
+Fastest option for local distro development on a reflink-capable Linux host (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`).
+
+One-time rootless host setup:
 
 ```shell
 sudo ./dev/install.sh
 ```
 
-Verify prerequisites anytime with `./dev/install.sh --check` or `./vector/vector dev check`. A reflink filesystem (`btrfs`, `XFS` with `reflink=1`, or `bcachefs`) is required, and `/dev/kvm` is checked with nested-virt hints if missing.
+Run the full rootless pipeline (or prepend `sudo` for legacy root mode):
 
-- **Rootless seeding**: `./dev/build.sh seeds` (or `./dev/build.sh seeds --only-seeders=00-bedrock,10-server --verbose`)
-- **Rootless releases**: `./dev/build.sh releases` (or `./dev/build.sh releases --only-seeders=00-bedrock,10-server --verbose`)
-- **Single rootless release**: `./dev/build.sh release --ref <branch> --chroot-dir <src> --image-dir <dst>`
-- **Rootless images**: `./dev/build.sh images --local-ostree`
-- **Single rootless image**: `./dev/build.sh image --ref <branch> --local-ostree`
-- **Full rootless pipeline**: `./dev/build.sh` (or `./dev/build.sh all`)
-- **Resume**: `./dev/build.sh --resume` (or `./dev/build.sh seeds --resume`)
-- **Force specific steps**: `--force-release`, `--force-images`, `--only-images`
-- **Legacy root mode**: `sudo ./dev/build.sh ...` still works on the same code path.
+```shell
+./dev/build.sh
+```
 
-See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs/designs/rootless-build.md) for architecture details.
+See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs/designs/rootless-build.md) for individual stages (`seeds`, `releases`, `images`), `--resume`, and architecture details.
 
 ---
 
