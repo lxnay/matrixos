@@ -53,6 +53,15 @@ _load_chroot_script() {
     export PATH="${saved_path}"
 }
 
+_phase_line_in_main() {
+    local script="${1}"
+    local phase="${2}"
+    local escaped_phase="${phase//./\\.}"
+    awk '/local phases=\(/,/\)/' "${script}" \
+        | grep -n "^[[:space:]]*${escaped_phase}$" \
+        | cut -d: -f1
+}
+
 # ===========================================================================
 # 00-bedrock/chroot.sh
 # ===========================================================================
@@ -151,12 +160,9 @@ _load_chroot_script() {
 }
 
 @test "gnome chroot: main schedules gnome.update_dconf after gnome.build_everything" {
-    local phases_block
-    phases_block="$(awk '/local phases=\(/,/\)/' "${BATS_TEST_DIRNAME}/20-gnome/chroot.sh")"
-
     local build_line update_line
-    build_line="$(printf '%s\n' "${phases_block}" | grep -n '^[[:space:]]*gnome\.build_everything$' | cut -d: -f1)"
-    update_line="$(printf '%s\n' "${phases_block}" | grep -n '^[[:space:]]*gnome\.update_dconf$' | cut -d: -f1)"
+    build_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/20-gnome/chroot.sh" "gnome.build_everything")"
+    update_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/20-gnome/chroot.sh" "gnome.update_dconf")"
 
     [ -n "${build_line}" ]
     [ -n "${update_line}" ]
@@ -210,12 +216,54 @@ EOF
         cosmic.build_everything
         cosmic.tweak_nsswitch
         cosmic.tweak_resolved
+        cosmic.update_dconf
         cosmic.clean_temporary_artifacts
     )
 
     for phase in "${expected_phases[@]}"; do
         declare -F "${phase}" >/dev/null 2>&1
     done
+}
+
+@test "cosmic chroot: main schedules cosmic.update_dconf after cosmic.build_everything" {
+    local build_line update_line clean_line
+    build_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/21-cosmic/chroot.sh" "cosmic.build_everything")"
+    update_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/21-cosmic/chroot.sh" "cosmic.update_dconf")"
+    clean_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/21-cosmic/chroot.sh" "cosmic.clean_temporary_artifacts")"
+
+    [ -n "${build_line}" ]
+    [ -n "${update_line}" ]
+    [ -n "${clean_line}" ]
+    [ "${update_line}" -gt "${build_line}" ]
+    [ "${update_line}" -lt "${clean_line}" ]
+}
+
+@test "cosmic chroot: cosmic.update_dconf runs dconf update" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+printf '%s' "\$*" > "${TEST_TMPDIR}/dconf.args"
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/21-cosmic/chroot.sh"
+
+    cosmic.update_dconf
+    [ "$(cat "${TEST_TMPDIR}/dconf.args")" = "update" ]
+}
+
+@test "cosmic chroot: cosmic.update_dconf fails when dconf fails" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+touch "${TEST_TMPDIR}/dconf.called"
+exit 1
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/21-cosmic/chroot.sh"
+
+    run cosmic.update_dconf
+    [ -f "${TEST_TMPDIR}/dconf.called" ]
+    [ "$status" -ne 0 ]
 }
 
 @test "cosmic chroot: UPSTREAM_PORTAGE_REPOS includes steam-overlay and guru" {

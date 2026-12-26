@@ -547,6 +547,39 @@ STUB
 # Note: Error propagation when find/emaint fails is handled by set -eu (script
 # convention) and cannot be tested through bats' `run` which disables set -e.
 
+# --- update_dconf ---
+
+@test "update_dconf runs dconf update with umask 0022 without mutating caller umask" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+printf '%s %s' "\$*" "\$(umask)" > "${TEST_TMPDIR}/dconf.out"
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    local old_umask after_umask
+    old_umask="$(umask)"
+    umask 0077
+    chroots_lib.update_dconf
+    after_umask="$(umask)"
+    umask "${old_umask}"
+
+    [ "$(cat "${TEST_TMPDIR}/dconf.out")" = "update 0022" ]
+    [ "${after_umask}" = "0077" ]
+}
+
+@test "update_dconf fails when dconf fails" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+touch "${TEST_TMPDIR}/dconf.called"
+exit 1
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    run chroots_lib.update_dconf
+    [ -f "${TEST_TMPDIR}/dconf.called" ]
+    [ "$status" -ne 0 ]
+}
+
 # --- clean_old_distfiles ---
 
 _stub_find_only() {

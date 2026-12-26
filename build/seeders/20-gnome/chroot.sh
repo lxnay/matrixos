@@ -91,9 +91,7 @@ gnome.tweak_resolved() {
 }
 
 gnome.update_dconf() {
-    # Compile system dconf databases (/etc/dconf/db/*.d -> /etc/dconf/db/*,
-    # e.g. matrixos and ibus) so OSTree commits ship pre-compiled DBs.
-    dconf update
+    chroots_lib.update_dconf
 }
 
 main() {
