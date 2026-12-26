@@ -252,9 +252,9 @@ func (im *Imager) FormatBootfs() error {
 	if im.bootDevice == "" {
 		return errors.New("missing bootDevice, not set in NewImagerOptions")
 	}
-	fsType, err := im.BootFilesystemType()
+	fsType, err := im.validatedBootFilesystemType()
 	if err != nil {
-		return fmt.Errorf("failed to get boot filesystem type: %w", err)
+		return err
 	}
 	label := "MB" + im.DatedFsLabel()
 	switch fsType {
@@ -280,9 +280,9 @@ func (im *Imager) MountBootfs(mountBootfs string) error {
 	if mountBootfs == "" {
 		return errors.New("missing mountBootfs parameter")
 	}
-	fsType, err := im.BootFilesystemType()
+	fsType, err := im.validatedBootFilesystemType()
 	if err != nil {
-		return fmt.Errorf("failed to get boot filesystem type: %w", err)
+		return err
 	}
 	mountArgs := []string{im.bootDevice, mountBootfs}
 	if fsType == "vfat" {

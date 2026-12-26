@@ -247,6 +247,7 @@ func TestInstallImageFiles_SystemdBootAndGrub(t *testing.T) {
 
 		cfg := baseImageConfig()
 		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
 		im := newTestImager(cfg, &ostree.MockOstree{})
 		im.imageLayout = &imagePartitionLayout{}
 		im.SetRootfs(rootfs)

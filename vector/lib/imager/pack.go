@@ -240,9 +240,9 @@ func (im *Imager) partitionImageFile(efiSize, bootSize, imageSize string) (*imag
 	if err != nil {
 		return nil, err
 	}
-	bootFsType, err := im.BootFilesystemType()
+	bootFsType, err := im.validatedBootFilesystemType()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get boot filesystem type: %w", err)
+		return nil, err
 	}
 
 	layout, err := im.generatePartitionLayout(bootFsType)
@@ -783,9 +783,9 @@ func (im *Imager) packImagePartitionsLocked() error {
 
 	// p2: BOOT (vfat or btrfs)
 	bootImg := filepath.Join(packDir, "part2.img")
-	bootFsType, err := im.BootFilesystemType()
+	bootFsType, err := im.validatedBootFilesystemType()
 	if err != nil {
-		return fmt.Errorf("failed to get boot filesystem type: %w", err)
+		return err
 	}
 	im.Print("Packing BOOT partition (p2, %s, %d bytes) ...\n", bootFsType, l.boot.sizeBytes)
 	switch bootFsType {

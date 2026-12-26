@@ -1,7 +1,10 @@
 package imager
 
 import (
+	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"matrixos/vector/lib/config"
 )
@@ -167,6 +170,45 @@ func SupportedBootloaders() []string {
 // accepted by FormatBootfs.
 func SupportedBootFilesystems() []string {
 	return []string{"vfat", "btrfs"}
+}
+
+// SupportedBootFilesystemsForBootloader returns the boot partition filesystem
+// types supported by the given bootloader. An empty bootloader returns all
+// supported boot filesystems; an unknown bootloader returns nil.
+func SupportedBootFilesystemsForBootloader(bootloader string) []string {
+	switch bootloader {
+	case "":
+		return SupportedBootFilesystems()
+	case "systemd-boot":
+		return []string{"vfat"}
+	case "grub":
+		return SupportedBootFilesystems()
+	default:
+		return nil
+	}
+}
+
+// ValidateBootloaderAndFilesystem checks that bootloader and bootFs are valid
+// and compatible with each other. Empty values are treated as unset/default.
+func ValidateBootloaderAndFilesystem(bootloader, bootFs string) error {
+	bootloaders := SupportedBootloaders()
+	if bootloader != "" && !slices.Contains(bootloaders, bootloader) {
+		return fmt.Errorf("unknown bootloader %q: must be one of %s", bootloader, strings.Join(bootloaders, ", "))
+	}
+	if bootFs == "" {
+		return nil
+	}
+	bootFses := SupportedBootFilesystems()
+	if !slices.Contains(bootFses, bootFs) {
+		return fmt.Errorf("unsupported boot filesystem type %q: must be one of %s", bootFs, strings.Join(bootFses, ", "))
+	}
+	if bootloader != "" {
+		allowed := SupportedBootFilesystemsForBootloader(bootloader)
+		if !slices.Contains(allowed, bootFs) {
+			return fmt.Errorf("boot filesystem type %q is not supported by bootloader %q (supported: %s)", bootFs, bootloader, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
 }
 
 // BootFilesystemType returns the filesystem type for the boot partition.

@@ -80,6 +80,7 @@ type Imager struct {
 	runner         runner.Func
 	outputRunner   runner.OutputFunc
 	bootloader     Bootloader
+	bootloaderName string
 	imageLayout    *imagePartitionLayout
 	efiDevice      string
 	bootDevice     string
@@ -318,7 +319,15 @@ func NewImager(cfg config.IConfig, ot ostree.IOstree, fsenc filesystems.IFsenc, 
 	case "systemd-boot":
 		im.bootloader = NewSystemdBootBootloader(im)
 	default:
-		return nil, fmt.Errorf("unknown bootloader %q: must be \"grub\" or \"systemd-boot\"", bootloaderName)
+		return nil, ValidateBootloaderAndFilesystem(bootloaderName, "")
+	}
+	im.bootloaderName = bootloaderName
+	// Defer missing/empty Imager.BootFilesystemType to FormatBootfs/MountBootfs/pack
+	// because some callers construct Imager without setting that key.
+	if bootFs, fsErr := im.BootFilesystemType(); fsErr == nil && bootFs != "" {
+		if err := ValidateBootloaderAndFilesystem(bootloaderName, bootFs); err != nil {
+			return nil, err
+		}
 	}
 	if opts != nil {
 		im.efiDevice = opts.EfiDevice
@@ -328,6 +337,17 @@ func NewImager(cfg config.IConfig, ot ostree.IOstree, fsenc filesystems.IFsenc, 
 		im.mode = opts.Mode
 	}
 	return im, nil
+}
+
+func (im *Imager) validatedBootFilesystemType() (string, error) {
+	fsType, err := im.BootFilesystemType()
+	if err != nil {
+		return "", fmt.Errorf("failed to get boot filesystem type: %w", err)
+	}
+	if err := ValidateBootloaderAndFilesystem(im.bootloaderName, fsType); err != nil {
+		return "", err
+	}
+	return fsType, nil
 }
 
 func (im *Imager) SetEfiDevice(device string) { im.efiDevice = device }

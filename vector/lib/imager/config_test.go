@@ -32,11 +32,71 @@ func TestSupportedImagerOptions(t *testing.T) {
 	if SupportedBootFilesystems()[0] != "vfat" {
 		t.Fatal("SupportedBootFilesystems() must return a fresh slice")
 	}
+
+	sdFs := SupportedBootFilesystemsForBootloader("systemd-boot")
+	if !reflect.DeepEqual(sdFs, []string{"vfat"}) {
+		t.Fatalf("SupportedBootFilesystemsForBootloader(systemd-boot) = %v", sdFs)
+	}
+	sdFs[0] = "mutated"
+	if SupportedBootFilesystemsForBootloader("systemd-boot")[0] != "vfat" {
+		t.Fatal("SupportedBootFilesystemsForBootloader must return a fresh slice")
+	}
+	grubFs := SupportedBootFilesystemsForBootloader("grub")
+	if !reflect.DeepEqual(grubFs, []string{"vfat", "btrfs"}) {
+		t.Fatalf("SupportedBootFilesystemsForBootloader(grub) = %v", grubFs)
+	}
+	grubFs[0] = "mutated"
+	if SupportedBootFilesystemsForBootloader("grub")[0] != "vfat" {
+		t.Fatal("SupportedBootFilesystemsForBootloader(grub) must return a fresh slice")
+	}
+	anyFs := SupportedBootFilesystemsForBootloader("")
+	if !reflect.DeepEqual(anyFs, []string{"vfat", "btrfs"}) {
+		t.Fatalf("SupportedBootFilesystemsForBootloader(\"\") = %v", anyFs)
+	}
+	anyFs[0] = "mutated"
+	if SupportedBootFilesystemsForBootloader("")[0] != "vfat" {
+		t.Fatal("SupportedBootFilesystemsForBootloader(\"\") must return a fresh slice")
+	}
+	if got := SupportedBootFilesystemsForBootloader("lilo"); got != nil {
+		t.Fatalf("SupportedBootFilesystemsForBootloader(lilo) = %v, want nil", got)
+	}
+}
+
+func TestValidateBootloaderAndFilesystem(t *testing.T) {
+	valid := [][2]string{
+		{"", ""},
+		{"", "vfat"},
+		{"", "btrfs"},
+		{"systemd-boot", ""},
+		{"systemd-boot", "vfat"},
+		{"grub", ""},
+		{"grub", "vfat"},
+		{"grub", "btrfs"},
+	}
+	for _, pair := range valid {
+		if err := ValidateBootloaderAndFilesystem(pair[0], pair[1]); err != nil {
+			t.Errorf("ValidateBootloaderAndFilesystem(%q, %q) unexpected error: %v", pair[0], pair[1], err)
+		}
+	}
+	invalid := [][2]string{
+		{"lilo", ""},
+		{"lilo", "vfat"},
+		{"", "ext4"},
+		{"grub", "ext4"},
+		{"systemd-boot", "btrfs"},
+		{"systemd-boot", "ext4"},
+	}
+	for _, pair := range invalid {
+		if err := ValidateBootloaderAndFilesystem(pair[0], pair[1]); err == nil {
+			t.Errorf("ValidateBootloaderAndFilesystem(%q, %q) expected error, got nil", pair[0], pair[1])
+		}
+	}
 }
 
 func TestBootloaderFallbackDefault(t *testing.T) {
 	cfg := baseImageConfig()
 	delete(cfg.Items, "Imager.Bootloader")
+	cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
 	im := newTestImager(cfg, &ostree.MockOstree{})
 	got, err := im.Bootloader()
 	if err != nil {

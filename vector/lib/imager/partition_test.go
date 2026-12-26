@@ -333,11 +333,26 @@ func TestFormatBootfs(t *testing.T) {
 	t.Run("InvalidFsType", func(t *testing.T) {
 		r := runner.NewMockRunner()
 		cfg := baseImageConfig()
-		cfg.Items["Imager.BootFilesystemType"] = []string{"ext4"}
 		im := newTestImagerWithRunner(cfg, &ostree.MockOstree{}, r)
+		cfg.Items["Imager.BootFilesystemType"] = []string{"ext4"}
 		im.bootDevice = "/dev/loop0p2"
 		if err := im.FormatBootfs(); err == nil {
 			t.Error("expected error for unsupported fs type")
+		}
+	})
+
+	t.Run("IncompatiblePostConstructionMutation", func(t *testing.T) {
+		r := runner.NewMockRunner()
+		cfg := baseImageConfig()
+		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
+		im := newTestImagerWithRunner(cfg, &ostree.MockOstree{}, r)
+		im.bootDevice = "/dev/loop0p2"
+		// Even if cfg changes both keys after NewImager, FormatBootfs validates against im.bootloaderName.
+		cfg.Items["Imager.Bootloader"] = []string{"grub"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"btrfs"}
+		if err := im.FormatBootfs(); err == nil || !strings.Contains(err.Error(), "not supported by bootloader") {
+			t.Fatalf("expected incompatibility error against instantiated systemd-boot, got %v", err)
 		}
 	})
 
