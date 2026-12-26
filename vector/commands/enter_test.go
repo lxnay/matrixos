@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1696,6 +1697,77 @@ func TestNormalizeChrootPath(t *testing.T) {
 			t.Errorf("normalizeChrootPath(relative) = %q, want %q", got, c1)
 		}
 	})
+}
+
+func TestEnterParseArgs_List(t *testing.T) {
+	cmd := NewEnterCommand()
+	if err := cmd.parseArgs([]string{"--list"}); err != nil {
+		t.Fatalf("parseArgs(--list) failed: %v", err)
+	}
+	if !cmd.list {
+		t.Fatal("expected list=true")
+	}
+	if err := cmd.parseArgs([]string{"--list", "00-bedrock"}); err == nil {
+		t.Fatal("expected error when combining --list with targets")
+	}
+}
+
+func TestEnterListChroots(t *testing.T) {
+	tmp := t.TempDir()
+	doneDir := filepath.Join(tmp, "bedrock-20261221")
+	partialDir := filepath.Join(tmp, "server-20261221")
+	symDir := filepath.Join(tmp, "link-chroot")
+	if err := os.MkdirAll(doneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(partialDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(doneDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+
+	sd := seeder.DefaultMockSeeder()
+	sd.ParseSeederParams_ = &seeder.SeederParams{
+		CompleteChrootDirs: []string{doneDir, symDir},
+		PartialChrootDirs:  []string{doneDir, partialDir}, // done must win over partial
+	}
+
+	origNewSeeder := newSeeder
+	newSeeder = func(_ config.IConfig, _ *seeder.NewSeederOptions) (seeder.ISeeder, error) {
+		return sd, nil
+	}
+	t.Cleanup(func() { newSeeder = origNewSeeder })
+
+	det := &seeder.MockSeederDetector{
+		Detect_: []seeder.SeederInfo{
+			{Name: "00-bedrock", Dir: "/seeders/00-bedrock"},
+			{Name: "10-server", Dir: "/seeders/10-server"},
+		},
+	}
+	cmd, err := newTestEnterCommand(det, []string{"--list"})
+	if err != nil {
+		t.Fatalf("newTestEnterCommand: %v", err)
+	}
+	origNeeds := needsUserNS
+	needsUserNS = func() bool { return true }
+	t.Cleanup(func() { needsUserNS = origNeeds })
+
+	qa := &mockImagerEnvVerifier{rootlessErr: fmt.Errorf("should not verify userns for --list")}
+	cmd.qa = qa
+	var out bytes.Buffer
+	cmd.listOut = &out
+
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("Run(--list) failed: %v", err)
+	}
+	if qa.rootlessHit {
+		t.Fatal("VerifyRootlessSetup must not be called when --list is set")
+	}
+	want := "bedrock-20261221:done\nserver-20261221:partial\n"
+	if out.String() != want {
+		t.Fatalf("list output = %q, want %q", out.String(), want)
+	}
 }
 
 func TestEnterRunChecksRootlessSetup(t *testing.T) {

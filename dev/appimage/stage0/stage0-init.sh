@@ -474,16 +474,31 @@ _run_check() {
     _log "Stage 0 environment check PASSED."
 }
 
-_assert_safe_workspace_dir() {
+_normalize_slashes() {
+    local p="${1}"
+    while [[ "${p}" == *"//"* ]]; do
+        p="${p//\/\///}"
+    done
+    while [[ "${p}" == */ ]] && [[ "${p}" != "/" ]]; do
+        p="${p%/}"
+    done
+    echo "${p}"
+}
+
+_is_safe_workspace_path() {
     local dir="${1}"
-    if [[ -z "${dir}" ]] || [[ "${dir}" == "/" ]]; then
-        _die "refusing unsafe cleanup path: '${dir}'"
+    if [[ -z "${WORKSPACE}" ]] || [[ "${WORKSPACE}" == "/" ]] || [[ -L "${WORKSPACE}" ]]; then
+        return 1
     fi
+    if [[ -z "${dir}" ]] || [[ "${dir}" == "/" ]] || [[ "${dir}" == *$'\n'* ]]; then
+        return 1
+    fi
+    dir="$(_normalize_slashes "${dir}")"
     if [[ "${dir}" != "${WORKSPACE}/"* ]]; then
-        _die "refusing cleanup path outside workspace: '${dir}'"
+        return 1
     fi
     if [[ "/${dir}/" == *"/../"* ]] || [[ "/${dir}/" == *"/./"* ]]; then
-        _die "refusing non-canonical cleanup path: '${dir}'"
+        return 1
     fi
     local rel="${dir#"${WORKSPACE}"/}"
     local cur="${WORKSPACE}"
@@ -493,10 +508,38 @@ _assert_safe_workspace_dir() {
     for part in "${parts[@]}"; do
         cur="${cur}/${part}"
         if [[ -L "${cur}" ]]; then
-            _die "refusing cleanup through symlink: '${cur}'"
+            return 1
         fi
     done
-    if mountpoint -q "${dir}" 2>/dev/null; then
+    return 0
+}
+
+_assert_safe_workspace_dir() {
+    local dir="${1}"
+    if ! _is_safe_workspace_path "${dir}"; then
+        _die "refusing unsafe or symlinked cleanup path outside workspace: '${dir}'"
+    fi
+    local clean_dir=""
+    clean_dir="$(_normalize_slashes "${dir}")"
+    local protected=""
+    for protected in \
+        "${MATRIXOS_DIR}" \
+        "${MATRIXOS_DIR}/out" \
+        "${MATRIXOS_DIR}/out/seeder"; do
+        if [[ "${protected}" == "${clean_dir}" ]] || [[ "${protected}" == "${clean_dir}/"* ]]; then
+            _die "refusing cleanup on protected workspace path: '${dir}'"
+        fi
+    done
+    for protected in \
+        "${MATRIXOS_DIR}/out/seeder/binpkgs" \
+        "${MATRIXOS_DIR}/out/seeder/distfiles" \
+        "${MATRIXOS_DIR}/out/seeder/downloads" \
+        "${MATRIXOS_DIR}/private"; do
+        if [[ "${protected}" == "${clean_dir}" ]] || [[ "${protected}" == "${clean_dir}/"* ]] || [[ "${clean_dir}" == "${protected}/"* ]]; then
+            _die "refusing cleanup on protected cache/key path: '${dir}'"
+        fi
+    done
+    if mountpoint -q "${clean_dir}" 2>/dev/null; then
         _die "refusing cleanup on active mountpoint: '${dir}'"
     fi
 }
@@ -539,14 +582,22 @@ _run_clean() {
                 _clean_release_staging
                 ;;
             ostree)
-                _clean_dir_contents "${MATRIXOS_DIR}/ostree/repo" "OSTree repo"
-                _clean_dir_contents "${MATRIXOS_DIR}/out/ostree-gpg-private" "OSTree GPG home"
+                local repo_dir=""
+                local gpg_dir=""
+                repo_dir="$(_resolve_workspace_cfg_dir "Ostree.RepoDir" "${MATRIXOS_DIR}/ostree/repo")"
+                gpg_dir="$(_resolve_workspace_cfg_dir "Ostree.DevGpgHomeDir" "${MATRIXOS_DIR}/out/ostree-gpg-private")"
+                _clean_dir_contents "${repo_dir}" "OSTree repo"
+                _clean_dir_contents "${gpg_dir}" "OSTree GPG home"
                 ;;
             images)
-                _clean_dir_contents "${MATRIXOS_DIR}/out/images" "Stage 0 images"
+                local img_dir=""
+                img_dir="$(_resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images")"
+                _clean_dir_contents "${img_dir}" "Stage 0 images"
                 ;;
             logs)
-                _clean_dir_contents "${MATRIXOS_DIR}/logs" "Stage 0 build logs"
+                local logs_dir=""
+                logs_dir="$(_resolve_workspace_cfg_dir "matrixOS.LogsDir" "${MATRIXOS_DIR}/logs")"
+                _clean_dir_contents "${logs_dir}" "Stage 0 build logs"
                 ;;
             *)
                 _die "unsupported cleanup target: '${target}'"
@@ -585,35 +636,25 @@ _validate_enter_params() {
 }
 
 _emit_chroots_list() {
-    local chroots_dir="${MATRIXOS_DIR}/out/seeder/chroots"
-    if [[ ! -d "${chroots_dir}" ]] || [[ -L "${chroots_dir}" ]]; then
+    if [[ ! -x "${MATRIXOS_DIR}/vector/vector" ]]; then
         echo "__MATRIXOS_CHROOTS="
         return 0
     fi
+    local raw=""
+    local line=""
     local csv=""
-    local d=""
-    local name=""
-    local status=""
-    local target_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
-    local found=""
-    found="$(find "${chroots_dir}" -mindepth 1 -maxdepth 1 -type d | sort)"
-    while IFS= read -r d; do
-        if [[ -z "${d}" ]]; then
+    local entry_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*:(done|partial)$'
+    raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector dev enter --list 2>/dev/null || true)"
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        if [[ -z "${line}" ]] || [[ "${line}" == *..* ]] || ! [[ "${line}" =~ ${entry_re} ]]; then
             continue
-        fi
-        name="$(basename -- "${d}")"
-        if [[ "${name}" == *.ostree_rootfs ]] || [[ "${name}" == *..* ]] || ! [[ "${name}" =~ ${target_re} ]]; then
-            continue
-        fi
-        status="partial"
-        if [[ -d "${d}/build/.seeders_phases" ]] && [[ -n "$(find "${d}/build/.seeders_phases" -maxdepth 1 -name 'seeder.done*' -print -quit 2>/dev/null || true)" ]]; then
-            status="done"
         fi
         if [[ -n "${csv}" ]]; then
             csv+=","
         fi
-        csv+="${name}:${status}"
-    done <<< "${found}"
+        csv+="${line}"
+    done <<< "${raw}"
     echo "__MATRIXOS_CHROOTS=${csv}"
 }
 
@@ -685,8 +726,9 @@ _live_shell_loop() {
     done
 }
 
-_resolve_images_dir() {
-    local fallback="${MATRIXOS_DIR}/out/images"
+_resolve_workspace_cfg_dir() {
+    local key="${1}"
+    local fallback="${2}"
     if [[ ! -x "${MATRIXOS_DIR}/vector/vector" ]]; then
         echo "${fallback}"
         return 0
@@ -694,19 +736,17 @@ _resolve_images_dir() {
     local raw=""
     local line=""
     local val=""
-    raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector cfg get Imager.ImagesDir 2>/dev/null || true)"
+    raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector cfg get "${key}" 2>/dev/null || true)"
     while IFS= read -r line || [[ -n "${line}" ]]; do
         line="${line%$'\r'}"
         case "${line}" in
-            Imager.ImagesDir=*)
-                val="${line#Imager.ImagesDir=}"
+            "${key}="*)
+                val="${line#"${key}"=}"
                 break
                 ;;
         esac
     done <<< "${raw}"
-    while [[ "${val}" == */ ]] && [[ "${val}" != "/" ]]; do
-        val="${val%/}"
-    done
+    val="$(_normalize_slashes "${val}")"
     if [[ -z "${val}" ]]; then
         echo "${fallback}"
         return 0
@@ -715,30 +755,21 @@ _resolve_images_dir() {
     if [[ "${resolved}" != /* ]]; then
         resolved="${MATRIXOS_DIR}/${resolved}"
     fi
-    if [[ "${resolved}" != "${WORKSPACE}/"* ]] || [[ "/${resolved}/" == *"/../"* ]] || [[ "/${resolved}/" == *"/./"* ]]; then
-        _log "WARNING: ignoring Imager.ImagesDir outside workspace ('${resolved}'); falling back to ${fallback}." >&2
+    if ! _is_safe_workspace_path "${resolved}"; then
+        _log "WARNING: ignoring unsafe or symlinked ${key} ('${resolved}'); falling back to ${fallback}." >&2
         echo "${fallback}"
         return 0
     fi
-    local rel="${resolved#"${WORKSPACE}"/}"
-    local cur="${WORKSPACE}"
-    local part=""
-    local parts=()
-    IFS='/' read -r -a parts <<< "${rel}"
-    for part in "${parts[@]}"; do
-        cur="${cur}/${part}"
-        if [[ -L "${cur}" ]]; then
-            _log "WARNING: ignoring symlinked Imager.ImagesDir ('${cur}'); falling back to ${fallback}." >&2
-            echo "${fallback}"
-            return 0
-        fi
-    done
     echo "${resolved}"
 }
 
 _export_artifacts() {
     local img_dir=""
-    img_dir="$(_resolve_images_dir)"
+    img_dir="$(_resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images")"
+    if ! _is_safe_workspace_path "${img_dir}"; then
+        _log "WARNING: refusing unsafe images directory '${img_dir}'; skipping artifact export."
+        return 0
+    fi
     if [[ ! -d "${img_dir}" ]]; then
         _log "No images directory at ${img_dir}; skipping artifact export."
         return 0
@@ -746,7 +777,7 @@ _export_artifacts() {
     local count=0
     local f=""
     for f in "${img_dir}"/*.img "${img_dir}"/*.img.xz "${img_dir}"/*.img.gz "${img_dir}"/*.img.bz2 "${img_dir}"/*.img.zst "${img_dir}"/*.img.zstd "${img_dir}"/*.qcow2 "${img_dir}"/*.sha256 "${img_dir}"/*.asc "${img_dir}"/*.packages.txt; do
-        if [[ -f "${f}" ]]; then
+        if [[ ! -L "${f}" ]] && [[ -f "${f}" ]]; then
             cp -f -- "${f}" "${OUT_DIR}/$(basename -- "${f}")"
             count=$((count + 1))
         fi

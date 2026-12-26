@@ -234,25 +234,49 @@ EOF
     run _assert_safe_workspace_dir "${MATRIXOS_DIR}/logs"
     [ "${status}" -ne 0 ]
     [[ "${output}" == *"symlink"* ]]
+
+    # Workspace root, trailing/double slashes, newlines, and protected ancestor/cache/leaf dirs must be refused.
+    local bad=""
+    for bad in \
+        "${WORKSPACE}/" \
+        "${WORKSPACE}//" \
+        "${WORKSPACE}//matrixos" \
+        "${MATRIXOS_DIR}" \
+        "${MATRIXOS_DIR}/out" \
+        "${MATRIXOS_DIR}//out" \
+        "${MATRIXOS_DIR}/out/seeder" \
+        "${MATRIXOS_DIR}/out//seeder" \
+        "${MATRIXOS_DIR}/out/seeder/binpkgs" \
+        "${MATRIXOS_DIR}/out/seeder//binpkgs" \
+        "${MATRIXOS_DIR}/out/seeder/binpkgs/sub" \
+        "${MATRIXOS_DIR}/out/seeder/distfiles" \
+        "${MATRIXOS_DIR}/out/seeder/downloads" \
+        "${MATRIXOS_DIR}/private" \
+        "${MATRIXOS_DIR}//private" \
+        "${MATRIXOS_DIR}/private/sub" \
+        "${MATRIXOS_DIR}/logs"$'\n'"extra"; do
+        run _assert_safe_workspace_dir "${bad}"
+        [ "${status}" -ne 0 ]
+    done
 }
 
-@test "_resolve_images_dir uses vector cfg within workspace and safely falls back" {
+@test "_resolve_workspace_cfg_dir uses vector cfg within workspace and safely falls back" {
     WORKSPACE="${TMPDIR_TEST}/ws"
     MATRIXOS_DIR="${WORKSPACE}/matrixos"
     mkdir -p "${MATRIXOS_DIR}/vector" "${MATRIXOS_DIR}/custom/imgs"
 
     # Missing vector binary -> default fallback.
-    run _resolve_images_dir
+    run _resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images"
     [ "${status}" -eq 0 ]
     [ "${output}" = "${MATRIXOS_DIR}/out/images" ]
 
-    # Custom path inside workspace (relative and absolute).
+    # Custom path inside workspace (relative and trailing slash).
     cat > "${MATRIXOS_DIR}/vector/vector" <<'EOF'
 #!/bin/bash
 echo "Imager.ImagesDir=custom/imgs/"
 EOF
     chmod +x "${MATRIXOS_DIR}/vector/vector"
-    run _resolve_images_dir
+    run _resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images"
     [ "${status}" -eq 0 ]
     [ "${output}" = "${MATRIXOS_DIR}/custom/imgs" ]
 
@@ -261,7 +285,7 @@ EOF
 #!/bin/bash
 echo "Imager.ImagesDir=/etc"
 EOF
-    run _resolve_images_dir
+    run _resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images"
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"${MATRIXOS_DIR}/out/images" ]]
 
@@ -270,7 +294,7 @@ EOF
 #!/bin/bash
 echo "Imager.ImagesDir=../escape"
 EOF
-    run _resolve_images_dir
+    run _resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images"
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"${MATRIXOS_DIR}/out/images" ]]
 
@@ -280,7 +304,7 @@ EOF
 #!/bin/bash
 echo "Imager.ImagesDir=sym-imgs"
 EOF
-    run _resolve_images_dir
+    run _resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images"
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"${MATRIXOS_DIR}/out/images" ]]
 }
@@ -470,16 +494,30 @@ finally:
 EOF
 }
 
-@test "_emit_chroots_list skips ostree_rootfs and symlinks and reports status" {
+@test "_emit_chroots_list delegates to vector dev enter --list and filters output" {
     WORKSPACE="${TMPDIR_TEST}/ws"
     MATRIXOS_DIR="${WORKSPACE}/matrixos"
-    mkdir -p \
-        "${MATRIXOS_DIR}/out/seeder/chroots/bedrock-20261221/build/.seeders_phases" \
-        "${MATRIXOS_DIR}/out/seeder/chroots/server-20261221" \
-        "${MATRIXOS_DIR}/out/seeder/chroots/bedrock-20261221.ostree_rootfs" \
-        "${TMPDIR_TEST}/outside"
-    touch "${MATRIXOS_DIR}/out/seeder/chroots/bedrock-20261221/build/.seeders_phases/seeder.done"
-    ln -s "${TMPDIR_TEST}/outside" "${MATRIXOS_DIR}/out/seeder/chroots/link-chroot"
+    mkdir -p "${MATRIXOS_DIR}/vector"
+
+    # Missing vector binary -> empty list.
+    run _emit_chroots_list
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "__MATRIXOS_CHROOTS=" ]
+
+    # Stub vector dev enter --list with valid and invalid entries.
+    cat > "${MATRIXOS_DIR}/vector/vector" <<'EOF'
+#!/bin/bash
+if [[ "$*" == "dev enter --list" ]]; then
+    printf 'bedrock-20261221:done\n'
+    printf 'server-20261221:partial\n'
+    printf '../escape:done\n'
+    printf 'bad status:unknown\n'
+    printf 'noise line\n'
+    exit 0
+fi
+exit 1
+EOF
+    chmod +x "${MATRIXOS_DIR}/vector/vector"
 
     run _emit_chroots_list
     [ "${status}" -eq 0 ]
