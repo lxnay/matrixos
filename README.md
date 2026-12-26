@@ -185,7 +185,7 @@ matrixOS supports SecureBoot. You can set it up in two ways:
 
 ## ⚙️ System Management
 
-matrixOS uses OSTree for atomic updates. All system commands require `sudo`.
+matrixOS uses OSTree for atomic updates. Most system commands require `sudo` (except `vector setupOS`, which must be run logged in as `root`).
 
 ### Vector Command Reference
 

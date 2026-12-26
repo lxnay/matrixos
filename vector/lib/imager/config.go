@@ -180,7 +180,7 @@ func (c *ImagerConfig) BootFilesystemType() (string, error) {
 func (c *ImagerConfig) Bootloader() (string, error) {
 	v, err := c.cfg.GetItem("Imager.Bootloader")
 	if err != nil || v == "" {
-		return "grub", nil
+		return SupportedBootloaders()[0], nil
 	}
 	return v, nil
 }

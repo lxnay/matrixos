@@ -34,6 +34,19 @@ func TestSupportedImagerOptions(t *testing.T) {
 	}
 }
 
+func TestBootloaderFallbackDefault(t *testing.T) {
+	cfg := baseImageConfig()
+	delete(cfg.Items, "Imager.Bootloader")
+	im := newTestImager(cfg, &ostree.MockOstree{})
+	got, err := im.Bootloader()
+	if err != nil {
+		t.Fatalf("Bootloader() error: %v", err)
+	}
+	if want := SupportedBootloaders()[0]; got != want {
+		t.Fatalf("Bootloader() = %q, want %q", got, want)
+	}
+}
+
 func TestConfigAccessors(t *testing.T) {
 	cfg := baseImageConfig()
 	im := newTestImager(cfg, &ostree.MockOstree{})
