@@ -233,16 +233,17 @@ func (s *Seeder) ParseSeederParams(info SeederInfo) (*SeederParams, error) {
 // --- GPG key management ---
 
 const (
-	gentooRelengGpgUID     = "releng@gentoo.org"
-	gentooKeyserver        = "hkps://keys.gentoo.org"
-	gpgImportRetryAttempts = 7
+	gentooRelengGpgUID      = "releng@gentoo.org"
+	gentooRelengFingerprint = "13EBBDBEDE7A12775DFDB1BABB572E0E2D182910"
+	gentooKeyserver         = "hkps://keys.gentoo.org"
+	gpgImportRetryAttempts  = 7
 )
 
-// ImportGentooGpgKeys patches the GPG homedir permissions and imports
-// the Gentoo release engineering GPG keys. It tries WKD first, falls back to
-// Gentoo's TLS keyserver, retries transient failures (resetting GPG daemons
-// between attempts to clear stale dirmngr state), and finally reuses an
-// already-cached key in homedir if remote lookup remains unreachable.
+// ImportGentooGpgKeys patches the GPG homedir permissions and imports Gentoo's
+// pinned Automated Weekly Release Key directly from keys.gentoo.org (retrying
+// transient failures and resetting GPG daemons between attempts). On failure
+// it falls back to WKD lookup, and finally reuses an already-cached key in
+// homedir if remote lookup remains unreachable.
 func (s *Seeder) ImportGentooGpgKeys() error {
 	homedir, err := s.GpgKeysDir()
 	if err != nil {
@@ -254,16 +255,15 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 	}
 
 	s.Print("Importing Gentoo GPG keys (--homedir=%s) ...\n", homedir)
-	fetch := func() error {
+	fetchRecv := func() error {
 		return s.runner(&runner.Cmd{
 			Name: "gpg",
 			Args: []string{
 				"--homedir=" + homedir,
 				"--batch", "--yes",
 				"--keyserver=" + gentooKeyserver,
-				"--auto-key-locate=clear,nodefault,wkd,keyserver",
-				"--locate-key",
-				gentooRelengGpgUID,
+				"--recv-keys",
+				gentooRelengFingerprint,
 			},
 			Stdout: s.Stdout(),
 			Stderr: s.Stderr(),
@@ -273,17 +273,39 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 		ostree.KillGpgDaemons(s.runner, homedir, s.Stdout(), s.Stderr())
 	}
 
-	if err := s.retry(gpgImportRetryAttempts, fetch, resetDaemons); err != nil {
-		if s.hasGpgKey(homedir, gentooRelengGpgUID) {
-			s.PrintWarning(
-				"WARNING: failed to refresh Gentoo GPG keys via WKD (%v); using existing cached keys in %s\n",
-				err, homedir,
-			)
-			return nil
-		}
-		return err
+	recvErr := s.retry(gpgImportRetryAttempts, fetchRecv, resetDaemons)
+	if recvErr == nil {
+		return nil
 	}
-	return nil
+
+	s.PrintWarning(
+		"WARNING: keyserver fetch for %s failed (%v); trying WKD fallback for %s\n",
+		gentooRelengFingerprint, recvErr, gentooRelengGpgUID,
+	)
+	wkdErr := s.runner(&runner.Cmd{
+		Name: "gpg",
+		Args: []string{
+			"--homedir=" + homedir,
+			"--batch", "--yes",
+			"--auto-key-locate=clear,nodefault,wkd",
+			"--locate-key",
+			gentooRelengGpgUID,
+		},
+		Stdout: s.Stdout(),
+		Stderr: s.Stderr(),
+	})
+	if wkdErr == nil {
+		return nil
+	}
+
+	if s.hasGpgKey(homedir, gentooRelengGpgUID) {
+		s.PrintWarning(
+			"WARNING: failed to refresh Gentoo GPG keys (keyserver: %v; WKD: %v); using existing cached keys in %s\n",
+			recvErr, wkdErr, homedir,
+		)
+		return nil
+	}
+	return fmt.Errorf("keyserver fetch failed (%w); WKD fallback failed (%v)", recvErr, wkdErr)
 }
 
 func (s *Seeder) hasGpgKey(homedir, email string) bool {
