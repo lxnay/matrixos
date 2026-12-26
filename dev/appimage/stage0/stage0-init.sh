@@ -517,7 +517,15 @@ _run_check() {
     local host_caches=""
     local cache_name=""
     for cache_name in binpkgs distfiles downloads; do
-        if mountpoint -q "${MATRIXOS_DIR}/out/seeder/${cache_name}" 2>/dev/null; then
+        local cache_present="false"
+        if [[ -d "${MATRIXOS_DIR}" ]]; then
+            if mountpoint -q "${MATRIXOS_DIR}/out/seeder/${cache_name}" 2>/dev/null; then
+                cache_present="true"
+            fi
+        elif _has_9p_tag "host${cache_name}"; then
+            cache_present="true"
+        fi
+        if [[ "${cache_present}" == "true" ]]; then
             if [[ -n "${host_caches}" ]]; then
                 host_caches+=","
             fi
@@ -1104,6 +1112,17 @@ _export_artifacts() {
     _log "Exported ${count} artifact file(s) to host output directory."
 }
 
+_exec_stage1_build() {
+    local args_str="${CLI_ARGS[*]:-}"
+    if [[ "${SUBCMD}" == "all" ]]; then
+        _log "Starting Stage 1: ./dev/build.sh${args_str:+ ${args_str}}"
+        ./dev/build.sh "${CLI_ARGS[@]}"
+    else
+        _log "Starting Stage 1: ./vector/vector build ${SUBCMD}${args_str:+ ${args_str}}"
+        ./vector/vector build "${SUBCMD}" "${CLI_ARGS[@]}"
+    fi
+}
+
 _run_build() {
     _sync_repo
     _apply_config_and_keys
@@ -1114,8 +1133,7 @@ _run_build() {
         _log "Live chroot shell listener ready on /dev/hvc0."
     fi
     cd "${MATRIXOS_DIR}"
-    _log "Starting Stage 1: ./dev/build.sh ${SUBCMD} ${CLI_ARGS[*]}"
-    ./dev/build.sh "${SUBCMD}" "${CLI_ARGS[@]}"
+    _exec_stage1_build
     if [[ "${SUBCMD}" == "images" ]] || { [[ "${SUBCMD}" == "all" ]] && [[ "${SKIP_IMAGES}" != "true" ]]; }; then
         _export_artifacts
     fi

@@ -960,3 +960,44 @@ EOF
 @test "_mount_workspace refuses to format /dev/vda during grow-workspace" {
     grep -q 'refusing to format during grow-workspace' "${BATS_TEST_DIRNAME}/stage0-init.sh"
 }
+
+@test "_exec_stage1_build omits positional all and calls vector directly for stage subcommands" {
+    MATRIXOS_DIR="${TMPDIR_TEST}/matrixos"
+    mkdir -p "${MATRIXOS_DIR}/dev" "${MATRIXOS_DIR}/vector"
+    local log="${TMPDIR_TEST}/exec.log"
+
+    cat > "${MATRIXOS_DIR}/dev/build.sh" <<EOF
+#!/bin/bash
+printf 'build.sh:%s\n' "\$*" >> "${log}"
+EOF
+    cat > "${MATRIXOS_DIR}/vector/vector" <<EOF
+#!/bin/bash
+printf 'vector:%s\n' "\$*" >> "${log}"
+EOF
+    chmod +x "${MATRIXOS_DIR}/dev/build.sh" "${MATRIXOS_DIR}/vector/vector"
+
+    (
+        cd "${MATRIXOS_DIR}"
+        SUBCMD="all"
+        CLI_ARGS=("--only-seeders=00-bedrock" "--verbose")
+        _exec_stage1_build
+        SUBCMD="all"
+        CLI_ARGS=()
+        _exec_stage1_build
+        SUBCMD="seeds"
+        CLI_ARGS=("--only-seeders=00-bedrock")
+        _exec_stage1_build
+        SUBCMD="releases"
+        CLI_ARGS=("--only-seeders=00-bedrock")
+        _exec_stage1_build
+        SUBCMD="images"
+        CLI_ARGS=("--local-ostree")
+        _exec_stage1_build
+    ) > "${TMPDIR_TEST}/exec.stdout"
+    [ "$(sed -n '1p' "${log}")" = "build.sh:--only-seeders=00-bedrock --verbose" ]
+    [ "$(sed -n '2p' "${log}")" = "build.sh:" ]
+    [ "$(sed -n '2p' "${TMPDIR_TEST}/exec.stdout")" = "[stage0] Starting Stage 1: ./dev/build.sh" ]
+    [ "$(sed -n '3p' "${log}")" = "vector:build seeds --only-seeders=00-bedrock" ]
+    [ "$(sed -n '4p' "${log}")" = "vector:build releases --only-seeders=00-bedrock" ]
+    [ "$(sed -n '5p' "${log}")" = "vector:build images --local-ostree" ]
+}

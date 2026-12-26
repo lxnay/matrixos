@@ -97,8 +97,11 @@ When launched inside (or stored under) a matrixOS repository containing a
   exists inside the checkout (inheriting `Ostree.Gpg` and mounted read-only
   into Stage 0).
 - **Local Repo Path**: *not* auto-populated — set **Local Repo Path** (or pass
-  `--local-repo=<path>`) to build from your local checkout and share its
-  `out/seeder/{binpkgs,distfiles,downloads}` caches with Stage 0.
+  `--local-repo=<path>`) to build from your local checkout. Even when left
+  empty, running with **Cache Dir** (after symlink resolution) inside a
+  user-owned `.matrixos` checkout's `ArtifactsRoot` (default `out/`)
+  automatically shares that checkout's `out/seeder/{binpkgs,distfiles,downloads}`
+  caches with Stage 0 (`binpkgs` still requires **Private Keys Dir**).
 
 When launched standalone outside any repository, defaults fall back to
 `~/matrixos/out/appimage/cache` and `~/matrixos/out/images`.
@@ -129,15 +132,24 @@ When launched standalone outside any repository, defaults fall back to
   `--action=clean-chroots`, or **Wipe Workspace Disk**.
 
 ### 2. Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)
-- **Shared caches (requires `Local Repo Path` / `--local-repo`)**: when
-  **Local Repo Path** (or `--local-repo`) is explicitly set, Stage 0 mounts
-  that checkout's `out/seeder/{distfiles,downloads}` (or `Seeder.*Dir` from its
-  `conf/matrixos.conf`, confined to `LocalRepoPath`) directly over 9p, and
-  mounts its `out/seeder/binpkgs` whenever **Private Keys Dir** is set (local
-  `private/` is auto-detected by default). When **Local Repo Path** is left
-  empty, Stage 0 instead uses `<CacheDir>/seeder/{distfiles,downloads}` (and
+- **Shared caches (automatic inside a checkout, or via `Local Repo Path`)**:
+  when **Local Repo Path** (or `--local-repo`) is set — or when **Cache Dir**
+  (after symlink resolution) resides inside a user-owned `.matrixos` checkout's
+  `ArtifactsRoot` (default `out/`) — Stage 0 mounts that checkout's
+  `out/seeder/{distfiles,downloads}` (or `Seeder.*Dir` from its
+  `conf/matrixos.conf`, confined to the checkout) directly over 9p, and mounts
+  its `out/seeder/binpkgs` whenever **Private Keys Dir** is set (local
+  `private/` is auto-detected by default). There is no opt-out flag when
+  **Cache Dir** is inside a checkout's `ArtifactsRoot` (set **Local Repo Path**
+  to override it, or move **Cache Dir** outside `ArtifactsRoot`). Only when **Cache Dir** is outside
+  any checkout's `ArtifactsRoot` with no **Local Repo Path** does Stage 0 fall
+  back to `<CacheDir>/seeder/{distfiles,downloads}` (and
   `<CacheDir>/seeder/binpkgs` when **Private Keys Dir** is set). For
-  `--action=check`, only already-existing cache directories are attached.
+  `--action=check`, only already-existing cache directories are attached. The
+  host log prints `[host] Host seeder caches: ...` at startup for `build` and
+  `check`. Stage 0 invokes `./dev/build.sh` (without a positional `all`) for
+  `Subcommand=all` and `./vector/vector build <subcmd>` directly for
+  `seeds`, `releases`, and `images`.
 - **Throwaway-key `binpkgs` isolation**: when running without
   **Private Keys Dir** (unsigned/throwaway keys, e.g. `--private-keys=""`),
   host `out/seeder/binpkgs` is *not* attached to QEMU so throwaway-signed

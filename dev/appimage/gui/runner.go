@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 )
 
@@ -342,6 +343,50 @@ func isSensitiveRepoRel(rel string) (string, bool) {
 	return "", false
 }
 
+// resolveExistingAncestor walks up from abs until filepath.EvalSymlinks succeeds,
+// returning the existing ancestor path, its resolved path, and any non-existent
+// trailing path segments (in leaf-to-parent order).
+func resolveExistingAncestor(abs string) (probe, realPath string, tail []string, err error) {
+	probe = filepath.Clean(abs)
+	for {
+		realPath, err = filepath.EvalSymlinks(probe)
+		if err == nil {
+			return probe, realPath, tail, nil
+		}
+		if fi, lerr := os.Lstat(probe); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return probe, "", nil, fmt.Errorf("traverses dangling symlink %q", probe)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return probe, "", nil, err
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", "", nil, fmt.Errorf("no existing ancestor for %q", abs)
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
+}
+
+func resolvePathSymlinks(abs string) (string, error) {
+	_, realPath, tail, err := resolveExistingAncestor(abs)
+	if err != nil {
+		return "", err
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		realPath = filepath.Join(realPath, tail[i])
+	}
+	return filepath.Clean(realPath), nil
+}
+
+func isWithinDir(target, base string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 // validateInRepoPath ensures raw stays strictly inside absRepo (rejecting /,
 // control chars, .., .git, symlink escapes, and private when blockSensitive is true).
 func validateInRepoPath(key, raw, absRepo string, blockSensitive bool) (string, error) {
@@ -353,11 +398,11 @@ func validateInRepoPath(key, raw, absRepo string, blockSensitive bool) (string, 
 		return "", fmt.Errorf("invalid %s path %q: %w", key, raw, err)
 	}
 	abs = filepath.Clean(abs)
-	if abs == "/" || abs == absRepo {
-		return "", fmt.Errorf("unsafe %s path %q", key, raw)
+	if abs == "/" || abs == absRepo || !isWithinDir(abs, absRepo) {
+		return "", fmt.Errorf("%s path %q escapes or matches local repo %q", key, raw, absRepo)
 	}
 	rel, err := filepath.Rel(absRepo, abs)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil {
 		return "", fmt.Errorf("%s path %q escapes local repo %q", key, raw, absRepo)
 	}
 	if top, bad := isSensitiveRepoRel(rel); bad && (blockSensitive || top == ".git") {
@@ -370,30 +415,19 @@ func validateInRepoPath(key, raw, absRepo string, blockSensitive bool) (string, 
 		}
 		return abs, nil
 	}
-	probe := abs
-	for {
-		realPath, err := filepath.EvalSymlinks(probe)
-		if err == nil {
-			realRel, rerr := filepath.Rel(realRepo, realPath)
-			if rerr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) || (realRel == "." && probe != absRepo) {
-				return "", fmt.Errorf("%s path %q resolves outside or to local repo %q", key, raw, absRepo)
-			}
-			if top, bad := isSensitiveRepoRel(realRel); bad && (blockSensitive || top == ".git") {
-				return "", fmt.Errorf("%s path %q resolves to %s inside local repo", key, raw, top)
-			}
-			break
-		}
-		if fi, lerr := os.Lstat(probe); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%s path %q traverses dangling symlink %q", key, raw, probe)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("cannot resolve %s path %q: %w", key, raw, err)
-		}
-		parent := filepath.Dir(probe)
-		if parent == probe {
-			break
-		}
-		probe = parent
+	probe, realPath, _, err := resolveExistingAncestor(abs)
+	if err != nil {
+		return "", fmt.Errorf("%s path %q %w", key, raw, err)
+	}
+	if !isWithinDir(realPath, realRepo) || (realPath == realRepo && probe != absRepo) {
+		return "", fmt.Errorf("%s path %q resolves outside or to local repo %q", key, raw, absRepo)
+	}
+	realRel, err := filepath.Rel(realRepo, realPath)
+	if err != nil {
+		return "", fmt.Errorf("%s path %q resolves outside local repo %q", key, raw, absRepo)
+	}
+	if top, bad := isSensitiveRepoRel(realRel); bad && (blockSensitive || top == ".git") {
+		return "", fmt.Errorf("%s path %q resolves to %s inside local repo", key, raw, top)
 	}
 	return abs, nil
 }
@@ -404,14 +438,80 @@ func validateCachePath(key, raw, absRepo string) (string, error) {
 	return validateInRepoPath(key, raw, absRepo, true)
 }
 
+// findCacheRepoRoot returns the loaded config and repo root when cacheDir
+// (after symlink resolution) resides inside a user-owned .matrixos checkout's
+// ArtifactsRoot (default <root>/out). Ownership and marker checks run before
+// parsing any INI files under root.
+func findCacheRepoRoot(cacheDir string) (*config.IniConfig, string) {
+	trimmed := strings.TrimSpace(cacheDir)
+	if trimmed == "" {
+		return nil, ""
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return nil, ""
+	}
+	realCache, err := resolvePathSymlinks(abs)
+	if err != nil {
+		return nil, ""
+	}
+	root, err := config.FindMarkerDir(realCache)
+	if err != nil || root == "" {
+		return nil, ""
+	}
+	root = filepath.Clean(root)
+	if root == "/" {
+		return nil, ""
+	}
+	markerInfo, err := os.Lstat(filepath.Join(root, config.MarkerFileName))
+	if err != nil || !markerInfo.Mode().IsRegular() {
+		return nil, ""
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return nil, ""
+	}
+	if stat, ok := rootInfo.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Geteuid()) {
+		return nil, ""
+	}
+	ini, err := config.NewIniConfigFromDir(config.BaseConfigFileName, root)
+	if err != nil {
+		return nil, ""
+	}
+	if err := ini.Load(); err != nil {
+		return nil, ""
+	}
+	artifactsRoot := filepath.Join(root, "out")
+	if v, gerr := ini.GetItem("matrixOS.ArtifactsRoot"); gerr == nil && v != "" {
+		artifactsRoot = v
+	}
+	cleanArtifacts, verr := validateInRepoPath("matrixOS.ArtifactsRoot", artifactsRoot, root, true)
+	if verr != nil {
+		return nil, ""
+	}
+	realArtifacts, err := resolvePathSymlinks(cleanArtifacts)
+	if err != nil || !isWithinDir(realCache, realArtifacts) {
+		return nil, ""
+	}
+	return ini, root
+}
+
 // resolveHostSeederCaches resolves host binpkgs, distfiles, and downloads
-// directories from the local repo's conf/matrixos.conf (confined strictly to
-// LocalRepoPath), or under CacheDir for standalone AppImage runs.
+// directories from LocalRepoPath (or the user-owned .matrixos checkout whose
+// ArtifactsRoot contains CacheDir when LocalRepoPath is empty), falling back
+// to CacheDir/seeder/* for standalone runs.
 // Host binpkgs is only shared when PrivateKeysDir is set so throwaway-key runs
 // never mix into a real-key binpkgs cache; distfiles and downloads remain shared.
 func resolveHostSeederCaches(cfg BuilderConfig) (binpkgs, distfiles, downloads string, err error) {
 	shareBinpkgs := strings.TrimSpace(cfg.PrivateKeysDir) != ""
-	if repo := strings.TrimSpace(cfg.LocalRepoPath); repo != "" {
+	var repo string
+	var repoIni *config.IniConfig
+	if trimmed := strings.TrimSpace(cfg.LocalRepoPath); trimmed != "" {
+		repo = trimmed
+	} else {
+		repoIni, repo = findCacheRepoRoot(cfg.CacheDir)
+	}
+	if repo != "" {
 		absRepo, err := filepath.Abs(repo)
 		if err != nil {
 			return "", "", "", fmt.Errorf("invalid localRepoPath %q: %w", repo, err)
@@ -432,19 +532,20 @@ func resolveHostSeederCaches(cfg BuilderConfig) (binpkgs, distfiles, downloads s
 		)
 		// Require .matrixos directly inside absRepo so FindMarkerDir cannot walk up
 		// to an unrelated parent checkout's conf/matrixos.conf.
-		if filesystems.FileExists(filepath.Join(absRepo, ".matrixos")) {
-			if ini, _ := loadMatrixConfigFromDir(absRepo); ini != nil {
-				for _, spec := range specs {
-					v, gerr := ini.GetItem(spec.key)
-					if gerr != nil || v == "" {
-						continue
-					}
-					clean, verr := validateCachePath(spec.key, v, absRepo)
-					if verr != nil {
-						return "", "", "", verr
-					}
-					*spec.dst = clean
+		if repoIni == nil && filesystems.FileExists(filepath.Join(absRepo, config.MarkerFileName)) {
+			repoIni, _ = loadMatrixConfigFromDir(absRepo)
+		}
+		if repoIni != nil {
+			for _, spec := range specs {
+				v, gerr := repoIni.GetItem(spec.key)
+				if gerr != nil || v == "" {
+					continue
 				}
+				clean, verr := validateCachePath(spec.key, v, absRepo)
+				if verr != nil {
+					return "", "", "", verr
+				}
+				*spec.dst = clean
 			}
 		}
 		for _, spec := range specs {
@@ -730,13 +831,16 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 }
 
 type preparedRun struct {
-	logPath   string
-	logF      *os.File
-	cfgShare  string
-	wsLock    *os.File
-	shellSock string
-	qemuArgs  []string
-	useKVM    bool
+	logPath      string
+	logF         *os.File
+	cfgShare     string
+	wsLock       *os.File
+	shellSock    string
+	qemuArgs     []string
+	useKVM       bool
+	binpkgsDir   string
+	distfilesDir string
+	downloadsDir string
 }
 
 func (p *preparedRun) close() {
@@ -869,6 +973,12 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 			p.close()
 			return nil, fmt.Errorf("failed to write 99-appimage.conf: %w", err)
 		}
+	}
+
+	if action == "build" || action == "check" {
+		p.binpkgsDir = binpkgsDir
+		p.distfilesDir = distfilesDir
+		p.downloadsDir = downloadsDir
 	}
 
 	var localRepoDir, privateDir, shellSock string
@@ -1004,6 +1114,23 @@ func finalizeRunResult(result *RunResult, start time.Time, outDir string, cancel
 	}
 }
 
+func formatHostSeederCachesLog(binpkgs, distfiles, downloads string) string {
+	var parts []string
+	if binpkgs != "" {
+		parts = append(parts, "binpkgs="+binpkgs)
+	}
+	if distfiles != "" {
+		parts = append(parts, "distfiles="+distfiles)
+	}
+	if downloads != "" {
+		parts = append(parts, "downloads="+downloads)
+	}
+	if len(parts) == 0 {
+		return "[host] Host seeder caches: none"
+	}
+	return "[host] Host seeder caches: " + strings.Join(parts, ", ")
+}
+
 func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg BuilderConfig, onLine func(string)) RunResult {
 	start := time.Now()
 	result := RunResult{Action: action, OutputDir: cfg.OutputDir, ExitCode: 1}
@@ -1028,6 +1155,9 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 
 	writeLine(fmt.Sprintf("[host] Starting Stage 0 MicroVM (action=%s, kvm=%t, mem=%dG, cpus=%d)", action, prep.useKVM, cfg.VMMemoryGiB, cfg.VMCPUs))
 	writeLine(fmt.Sprintf("[host] Log file: %s", prep.logPath))
+	if action == "build" || action == "check" {
+		writeLine(formatHostSeederCachesLog(prep.binpkgsDir, prep.distfilesDir, prep.downloadsDir))
+	}
 
 	gotSentinel, code, waitErr := execStage0Qemu(
 		runCtx,

@@ -582,6 +582,172 @@ func TestResolveHostSeederCaches(t *testing.T) {
 	}
 }
 
+func TestResolveHostSeederCachesFromCacheDirRepo(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".matrixos"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	confDir := filepath.Join(repo, "conf")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	conf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// CacheDir does not exist yet on disk, nested under a real checkout.
+	cacheDir := filepath.Join(repo, "out", "appimage", "cache")
+	b, d, dl, err := resolveHostSeederCaches(BuilderConfig{
+		CacheDir:       cacheDir,
+		PrivateKeysDir: "/keys",
+	})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(cacheDir inside repo) failed: %v", err)
+	}
+	wantBase := filepath.Join(repo, "out", "seeder")
+	if b != filepath.Join(wantBase, "binpkgs") || d != filepath.Join(wantBase, "distfiles") || dl != filepath.Join(wantBase, "downloads") {
+		t.Fatalf("got (%q, %q, %q), want checkout caches under %q", b, d, dl, wantBase)
+	}
+	// Without PrivateKeysDir, binpkgs stays empty while distfiles/downloads share checkout cache.
+	ub, ud, udl, err := resolveHostSeederCaches(BuilderConfig{CacheDir: cacheDir})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(unsigned cacheDir inside repo) failed: %v", err)
+	}
+	if ub != "" || ud != filepath.Join(wantBase, "distfiles") || udl != filepath.Join(wantBase, "downloads") {
+		t.Fatalf("unsigned got (%q, %q, %q), want (\"\", distfiles, downloads) under %q", ub, ud, udl, wantBase)
+	}
+	// Custom conf/matrixos.conf Seeder.*Dir (expanded relative to ArtifactsRoot) is honored too.
+	customConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=out/\n[Seeder]\nBinpkgsDir=custom-binpkgs\n"
+	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(customConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cb, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: cacheDir, PrivateKeysDir: "/keys"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(custom cacheDir inside repo) failed: %v", err)
+	}
+	if cb != filepath.Join(repo, "out", "custom-binpkgs") {
+		t.Fatalf("custom binpkgs = %q, want %q", cb, filepath.Join(repo, "out", "custom-binpkgs"))
+	}
+	// CacheDir inside repo but outside ArtifactsRoot must NOT share checkout caches.
+	outsideArt := filepath.Join(repo, "tmp", "cache")
+	ob, od, odl, err := resolveHostSeederCaches(BuilderConfig{CacheDir: outsideArt, PrivateKeysDir: "/keys"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(outside ArtifactsRoot) failed: %v", err)
+	}
+	if ob != filepath.Join(outsideArt, "seeder", "binpkgs") || od != filepath.Join(outsideArt, "seeder", "distfiles") || odl != filepath.Join(outsideArt, "seeder", "downloads") {
+		t.Fatalf("outside ArtifactsRoot got (%q, %q, %q), want fallback under %q", ob, od, odl, outsideArt)
+	}
+	// Symlink inside repo/out pointing outside must NOT share repo's caches.
+	outsideDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extLink := filepath.Join(repo, "out", "ext-link")
+	if err := os.Symlink(outsideDir, extLink); err != nil {
+		t.Fatal(err)
+	}
+	eb, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: filepath.Join(extLink, "cache"), PrivateKeysDir: "/keys"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(ext-link) failed: %v", err)
+	}
+	if eb != filepath.Join(extLink, "cache", "seeder", "binpkgs") {
+		t.Fatalf("ext-link binpkgs = %q, want standalone fallback", eb)
+	}
+	// Symlink outside pointing into repo/out/appimage/cache DOES share repo's caches.
+	inLink := filepath.Join(outsideDir, "in-link")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cacheDir, inLink); err != nil {
+		t.Fatal(err)
+	}
+	ib, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: inLink, PrivateKeysDir: "/keys"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(in-link) failed: %v", err)
+	}
+	if ib != filepath.Join(repo, "out", "custom-binpkgs") {
+		t.Fatalf("in-link binpkgs = %q, want %q", ib, filepath.Join(repo, "out", "custom-binpkgs"))
+	}
+	// Dangling symlink inside repo/out must NOT share repo's caches.
+	dangling := filepath.Join(repo, "out", "dangling-link")
+	if err := os.Symlink(filepath.Join(outsideDir, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	db, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: dangling, PrivateKeysDir: "/keys"})
+	if err != nil {
+		t.Fatalf("resolveHostSeederCaches(dangling) failed: %v", err)
+	}
+	if db != filepath.Join(dangling, "seeder", "binpkgs") {
+		t.Fatalf("dangling binpkgs = %q, want standalone fallback", db)
+	}
+	// Dangling intermediate symlink inside repo/out must NOT share repo's caches.
+	danglingSub := filepath.Join(dangling, "sub", "cache")
+	if dsb, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: danglingSub, PrivateKeysDir: "/keys"}); err != nil || dsb != filepath.Join(danglingSub, "seeder", "binpkgs") {
+		t.Fatalf("dangling intermediate = (%q, %v), want standalone fallback", dsb, err)
+	}
+	// Symlink loop must NOT share repo's caches.
+	loopA := filepath.Join(repo, "out", "loop-a")
+	loopB := filepath.Join(repo, "out", "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	if lb, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: loopA, PrivateKeysDir: "/keys"}); err != nil || lb != filepath.Join(loopA, "seeder", "binpkgs") {
+		t.Fatalf("loop = (%q, %v), want standalone fallback", lb, err)
+	}
+	// CacheDir == ArtifactsRoot itself DOES share repo's caches.
+	if ab, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: filepath.Join(repo, "out"), PrivateKeysDir: "/keys"}); err != nil || ab != filepath.Join(repo, "out", "custom-binpkgs") {
+		t.Fatalf("CacheDir==ArtifactsRoot = (%q, %v), want custom-binpkgs", ab, err)
+	}
+	// Explicit LocalRepoPath overrides CacheDir located inside a different checkout.
+	otherRepo := t.TempDir()
+	if ob, _, _, err := resolveHostSeederCaches(BuilderConfig{LocalRepoPath: otherRepo, CacheDir: cacheDir, PrivateKeysDir: "/keys"}); err != nil || ob != filepath.Join(otherRepo, "out", "seeder", "binpkgs") {
+		t.Fatalf("LocalRepoPath override = (%q, %v), want otherRepo binpkgs", ob, err)
+	}
+	// Escaping ArtifactsRoot (../other, /outside) must NOT share repo's caches.
+	for _, badArt := range []string{"../other", outsideDir} {
+		escConf := "[matrixOS]\nRoot=./\nConfRoot=./\nArtifactsRoot=" + badArt + "\n"
+		if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(escConf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if eb, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: cacheDir, PrivateKeysDir: "/keys"}); err != nil || eb != filepath.Join(cacheDir, "seeder", "binpkgs") {
+			t.Fatalf("escaping ArtifactsRoot=%q = (%q, %v), want standalone fallback", badArt, eb, err)
+		}
+	}
+	// Non-regular .matrixos (symlink) must NOT be trusted for auto-sharing.
+	symRepo := t.TempDir()
+	realMarker := filepath.Join(outsideDir, ".matrixos-real")
+	if err := os.WriteFile(realMarker, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realMarker, filepath.Join(symRepo, ".matrixos")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(symRepo, "conf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symRepo, "conf", "matrixos.conf"), []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symCache := filepath.Join(symRepo, "out", "appimage", "cache")
+	if sb, _, _, err := resolveHostSeederCaches(BuilderConfig{CacheDir: symCache, PrivateKeysDir: "/keys"}); err != nil || sb != filepath.Join(symCache, "seeder", "binpkgs") {
+		t.Fatalf("symlink .matrixos = (%q, %v), want standalone fallback", sb, err)
+	}
+}
+
+func TestFormatHostSeederCachesLog(t *testing.T) {
+	if got := formatHostSeederCachesLog("", "", ""); got != "[host] Host seeder caches: none" {
+		t.Fatalf("empty log = %q", got)
+	}
+	got := formatHostSeederCachesLog("/b", "/d", "")
+	want := "[host] Host seeder caches: binpkgs=/b, distfiles=/d"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestBuildQemuArgsMappedXattrOnRealDir(t *testing.T) {
 	dir := t.TempDir()
 	wantXattr := supportsUserXattr(dir)

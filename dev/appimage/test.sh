@@ -128,7 +128,34 @@ _setup_fake_seeder_repo() {
         | tar -C "${fake_repo}" -xf -
 
     local seeder_dir="${fake_repo}/build/seeders/99-stage0test"
-    mkdir -p "${seeder_dir}"
+    local skip_dir="${fake_repo}/build/seeders/98-shouldskip"
+    mkdir -p "${seeder_dir}" "${skip_dir}" \
+        "${fake_repo}/out/seeder/binpkgs" \
+        "${fake_repo}/out/seeder/distfiles" \
+        "${fake_repo}/out/seeder/downloads"
+    printf 'binpkg-sentinel-ok\n' > "${fake_repo}/out/seeder/binpkgs/.stage0-binpkg-sentinel"
+    printf 'distfiles-sentinel-ok\n' > "${fake_repo}/out/seeder/distfiles/.stage0-distfiles-sentinel"
+
+    cat > "${skip_dir}/params.sh" <<'EOF'
+#!/bin/bash
+set -eu
+source "${MATRIXOS_DEV_DIR}"/build/seeders/common/params_lib.sh
+SEEDER_DEPENDS=""
+SEEDER_CHROOT_NAME="shouldskip-$(params_lib.get_chroot_date)"
+SEEDER_CHROOTS_DIR="${MATRIXOS_DEV_DIR%/}/out/seeder/chroots"
+PREFERRED_SEEDER_CHROOT_DIR="${SEEDER_CHROOTS_DIR%/}/${SEEDER_CHROOT_NAME}"
+shouldskip_params.find_latest_chroot_dir() { echo ""; }
+shouldskip_params.find_all_chroot_dirs() { echo ""; }
+shouldskip_params.find_partial_chroot_dirs() { echo ""; }
+EOF
+    for phase in prepper.sh chroot.sh poster.sh; do
+        cat > "${skip_dir}/${phase}" <<EOF
+#!/bin/sh
+echo "ERROR: 98-shouldskip/${phase} must never execute when --only-seeders=99-stage0test is set" >&2
+exit 1
+EOF
+    done
+    chmod 0755 "${skip_dir}/params.sh" "${skip_dir}/prepper.sh" "${skip_dir}/chroot.sh" "${skip_dir}/poster.sh"
 
     cat > "${seeder_dir}/params.sh" <<'EOF'
 #!/bin/bash
@@ -207,6 +234,8 @@ test -d /dev/fd
 test -c /dev/null
 test -d /var/cache/binpkgs
 test -d /var/cache/distfiles
+grep -qx 'binpkg-sentinel-ok' /var/cache/binpkgs/.stage0-binpkg-sentinel
+grep -qx 'distfiles-sentinel-ok' /var/cache/distfiles/.stage0-distfiles-sentinel
 test -d "${DEFAULT_PRIVATE_GIT_REPO_PATH:-/etc/matrixos-private}"
 echo "stage0-fake-chroot-ok" > /etc/stage0-fake-chroot-ok
 EOF
@@ -497,6 +526,100 @@ EOF
         --disk-gib=20
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"name":"stage0test-'
     _assert_chroots_json_contains "${CHROOTS_JSON}" '"status":"done"'
+
+    echo "==> Live headless Stage 0 check auto-shares checkout seeder caches without --local-repo"
+    # Snapshot FAKE_REPO before AUTO_CACHE creates a 20 GiB sparse workspace.img inside it.
+    FAKE_REPO_MAIN="${TMP_TEST}/fake-repo-main"
+    cp -a -- "${FAKE_REPO}" "${FAKE_REPO_MAIN}"
+    rm -f -- "${CHECK_FILE}"
+    AUTO_CACHE="${FAKE_REPO}/out/appimage/cache"
+    mkdir -p "${AUTO_CACHE}"
+    rm -f -- "${AUTO_CACHE}/logs"/check-*.log
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=check \
+        --local-repo="" \
+        --private-keys="${FAKE_PRIV}" \
+        --cache="${AUTO_CACHE}" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20
+    if [[ ! -f "${CHECK_FILE}" ]]; then
+        echo "ERROR: expected ${CHECK_FILE} after auto-shared checkout cache check." >&2
+        exit 1
+    fi
+    if ! grep -qx 'host_caches=binpkgs,distfiles,downloads' "${CHECK_FILE}"; then
+        echo "ERROR: expected auto-shared host_caches=binpkgs,distfiles,downloads:" >&2
+        cat "${CHECK_FILE}" >&2
+        exit 1
+    fi
+    AUTO_LOG="$(find "${AUTO_CACHE}/logs" -maxdepth 1 -type f -name 'check-*.log' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
+    if [[ -z "${AUTO_LOG}" ]] || ! grep -qxF "[host] Host seeder caches: binpkgs=${FAKE_REPO}/out/seeder/binpkgs, distfiles=${FAKE_REPO}/out/seeder/distfiles, downloads=${FAKE_REPO}/out/seeder/downloads" "${AUTO_LOG}"; then
+        echo "ERROR: expected host log to report checkout seeder caches under ${FAKE_REPO}/out/seeder" >&2
+        [[ -n "${AUTO_LOG}" ]] && cat "${AUTO_LOG}" >&2
+        exit 1
+    fi
+
+    echo "==> Live headless Stage 0 Subcommand=all against main-style dev/build.sh (no shift) skips 98-shouldskip"
+    cat > "${FAKE_REPO_MAIN}/dev/build.sh" <<'EOF'
+#!/bin/bash
+set -eu
+exec "$(dirname "${0}")/../vector/vector" build all --on-build-server --disable-send-mail "${@}"
+EOF
+    chmod 0755 "${FAKE_REPO_MAIN}/dev/build.sh"
+    git -C "${FAKE_REPO_MAIN}" add dev/build.sh
+    git -C "${FAKE_REPO_MAIN}" -c user.name=stage0test -c user.email=stage0test@local commit -q -m "main-style dev/build.sh"
+    cat > "${FAKE_CFG}" <<'EOF'
+[AppImage]
+Subcommand=all
+Flavors=99-stage0test
+SkipImages=true
+EOF
+    rm -f -- "${TMP_TEST}/cache/logs"/build-*.log
+    ALL_OUT="${TMP_TEST}/all-subcmd.out"
+    # vector build all is expected to exit non-zero in releases (no release config for fake 99-stage0test);
+    # assertions below verify Stage 1 args, detector filtering, and 99-stage0test selection.
+    "${APPIMAGE}" --appimage-extract-and-run --headless \
+        --action=build \
+        --config="${FAKE_CFG}" \
+        --local-repo="${FAKE_REPO_MAIN}" \
+        --private-keys="${FAKE_PRIV}" \
+        --cache="${TMP_TEST}/cache" \
+        --out="${TMP_TEST}/out" \
+        --mem=2 \
+        --cpus=2 \
+        --disk-gib=20 >"${ALL_OUT}" 2>&1 || true
+    ALL_LOG="$(find "${TMP_TEST}/cache/logs" -maxdepth 1 -type f -name 'build-*.log' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
+    if [[ -z "${ALL_LOG}" ]]; then
+        echo "ERROR: expected fresh build log for Subcommand=all check; stdout/stderr:" >&2
+        cat "${ALL_OUT}" >&2
+        exit 1
+    fi
+    if ! grep -qF 'Starting Stage 1: ./dev/build.sh --only-seeders=99-stage0test --skip-images' "${ALL_LOG}"; then
+        echo "ERROR: expected Stage 1 to omit positional 'all':" >&2
+        cat "${ALL_LOG}" >&2
+        exit 1
+    fi
+    if grep -qF 'unexpected positional arguments' "${ALL_LOG}"; then
+        echo "ERROR: Stage 1 passed unexpected positional arguments:" >&2
+        cat "${ALL_LOG}" >&2
+        exit 1
+    fi
+    if ! grep -qF 'Skipping seeder: 98-shouldskip not in list of seeders to execute.' "${ALL_LOG}"; then
+        echo "ERROR: expected detector to report skipping 98-shouldskip:" >&2
+        cat "${ALL_LOG}" >&2
+        exit 1
+    fi
+    if grep -qE '\[seeds:98-shouldskip\]|98-shouldskip/.*must never execute' "${ALL_LOG}"; then
+        echo "ERROR: 98-shouldskip executed despite --only-seeders=99-stage0test:" >&2
+        cat "${ALL_LOG}" >&2
+        exit 1
+    fi
+    if ! grep -qE 'Found seeder at: .*/99-stage0test/|\[seeds:99-stage0test\]' "${ALL_LOG}"; then
+        echo "ERROR: expected 99-stage0test to be detected/executed in Subcommand=all build log:" >&2
+        cat "${ALL_LOG}" >&2
+        exit 1
+    fi
 
     SPACE_JSON="${TMP_TEST}/cache/workspace-space.json"
     python3 - "${SPACE_JSON}" <<'EOF'

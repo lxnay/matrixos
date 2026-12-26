@@ -73,9 +73,9 @@ Host AppImage (Wails v2 GUI + embedded ANSI terminal + bundled QEMU)
 | `/mnt/host-out` | 9p tag `hostout` | rw | Exported final images, checksums, signatures, and check markers |
 | `/mnt/host-repo` | 9p tag `hostrepo` (optional) | ro | Local matrixOS git repository (cloned/fetched into `/workspace/matrixos`) |
 | `/mnt/host-priv` | 9p tag `hostpriv` (optional) | ro | Local `private/` signing keys (bind-mounted ro at `/workspace/matrixos/private`) |
-| `/workspace/matrixos/out/seeder/binpkgs` | 9p tag `hostbinpkgs` (optional, only when `PrivateKeysDir` is set) | rw | `<LocalRepoPath>/out/seeder/binpkgs` (or `Seeder.BinpkgsDir`) when `LocalRepoPath` is set, else `<CacheDir>/seeder/binpkgs`; omitted on unsigned/throwaway-key runs |
-| `/workspace/matrixos/out/seeder/distfiles` | 9p tag `hostdistfiles` (optional) | rw | `<LocalRepoPath>/out/seeder/distfiles` (or `Seeder.DistfilesDir`) when `LocalRepoPath` is set, else `<CacheDir>/seeder/distfiles` |
-| `/workspace/matrixos/out/seeder/downloads` | 9p tag `hostdownloads` (optional) | rw | `<LocalRepoPath>/out/seeder/downloads` (or `Seeder.DownloadsDir`) when `LocalRepoPath` is set, else `<CacheDir>/seeder/downloads` |
+| `/workspace/matrixos/out/seeder/binpkgs` | 9p tag `hostbinpkgs` (optional, only when `PrivateKeysDir` is set) | rw | `<repo>/out/seeder/binpkgs` (or `Seeder.BinpkgsDir`) from `LocalRepoPath` or the `.matrixos` checkout containing `CacheDir`, else `<CacheDir>/seeder/binpkgs`; omitted on unsigned/throwaway-key runs |
+| `/workspace/matrixos/out/seeder/distfiles` | 9p tag `hostdistfiles` (optional) | rw | `<repo>/out/seeder/distfiles` (or `Seeder.DistfilesDir`) from `LocalRepoPath` or the `.matrixos` checkout containing `CacheDir`, else `<CacheDir>/seeder/distfiles` |
+| `/workspace/matrixos/out/seeder/downloads` | 9p tag `hostdownloads` (optional) | rw | `<repo>/out/seeder/downloads` (or `Seeder.DownloadsDir`) from `LocalRepoPath` or the `.matrixos` checkout containing `CacheDir`, else `<CacheDir>/seeder/downloads` |
 
 Read-only shares (`hostcfg`, `hostrepo`, `hostpriv`) and `hostout` use
 `security_model=none` so files created in `hostout` are owned directly by the
@@ -104,17 +104,24 @@ on `tmpfs`).
    - Re-running Stage 0 automatically finds and reuses matching completed
      chroots already inside `workspace.img`.
 2. **Across host (`dev/build.sh` / `dev/docker/build.sh`) vs AppImage (Stage 0)**:
-   - **Shared caches (when `LocalRepoPath` / `--local-repo` is set)**:
+   - **Shared caches (automatic inside a checkout, or via `LocalRepoPath`)**:
      `DefaultConfig()` does *not* auto-populate `LocalRepoPath`. When
-     `LocalRepoPath` (or `--local-repo`) is explicitly set, Stage 0 mounts
-     that checkout's `out/seeder/{distfiles,downloads}` (or `Seeder.*Dir` from
-     its `conf/matrixos.conf`, confined to `LocalRepoPath`) directly via 9p,
-     and mounts its `out/seeder/binpkgs` whenever `PrivateKeysDir` is set
-     (local `private/` is auto-detected and mounted read-only by default). When
-     `LocalRepoPath` is empty, Stage 0 falls back to
+     `LocalRepoPath` (or `--local-repo`) is set — or when `CacheDir` (after
+     symlink resolution) resides inside a user-owned `.matrixos` checkout's
+     `ArtifactsRoot` (default `out/`) — Stage 0 mounts that checkout's
+     `out/seeder/{distfiles,downloads}` (or `Seeder.*Dir` from its
+     `conf/matrixos.conf`, confined to the checkout) directly via 9p, and
+     mounts its `out/seeder/binpkgs` whenever `PrivateKeysDir` is set (local
+     `private/` is auto-detected and mounted read-only by default). Only when
+     `CacheDir` is outside any checkout's `ArtifactsRoot` with no
+     `LocalRepoPath` does Stage 0 fall back to
      `<CacheDir>/seeder/{distfiles,downloads}` (and
      `<CacheDir>/seeder/binpkgs` when `PrivateKeysDir` is set). For
      `--action=check`, only already-existing cache directories are attached.
+     The host log prints `[host] Host seeder caches: ...` at startup for
+     `build` and `check`. Stage 0 invokes `./dev/build.sh` (without a
+     positional `all`) for `Subcommand=all` and `./vector/vector build
+     <subcmd>` directly for `seeds`, `releases`, and `images`.
    - **Throwaway-key `binpkgs` isolation**: when `PrivateKeysDir` is empty (or
      whitespace-only, e.g. `--private-keys=""`), `hostbinpkgs` is not attached
      to QEMU at all, so throwaway-signed packages stay inside `workspace.img`
@@ -359,7 +366,8 @@ verify images immediately without manually decompressing them:
   `Imager.EncryptionKey` is non-empty (`0644` otherwise).
 - **Least-privilege host shares**: `hostcfg`, `hostrepo`, and `hostpriv` are
   mounted read-only in both QEMU and the guest. Host cache paths are confined
-  strictly inside `LocalRepoPath` (blocking `.git`, `private`, symlink escapes,
+  strictly inside the resolved repo (`LocalRepoPath` or the user-owned
+  `.matrixos` checkout whose `ArtifactsRoot` contains `CacheDir`, blocking `.git`, `private`, symlink escapes,
   and dangling symlinks), and `hostbinpkgs` is omitted whenever
   `PrivateKeysDir` is empty. `clean` and `clean-chroots` mount no host repo,
   keys, or seeder caches.
