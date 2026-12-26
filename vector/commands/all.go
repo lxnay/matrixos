@@ -29,7 +29,7 @@ var (
 	allMailCommand = "mutt"
 
 	// selfExecutable resolves the current vector binary path for subprocess
-	// dispatch of releases/images in rootless mode. Replaceable in tests.
+	// dispatch of releases/images. Replaceable in tests.
 	selfExecutable = os.Executable
 )
 
@@ -322,7 +322,7 @@ func (c *AllCommand) runSubprocess(exe string, args []string) error {
 
 // runGuardedSubprocess runs exe with args under a context cancelled by
 // SignalGuard (sending SIGTERM and waiting up to 15s before SIGKILL) so
-// SIGINT/SIGTERM never orphans rootless releases/images subprocesses or
+// SIGINT/SIGTERM never orphans releases/images subprocesses or
 // releases the parent build lock while a child is still mutating shared repos.
 func (c *AllCommand) runGuardedSubprocess(exe string, args []string) error {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -401,23 +401,11 @@ func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
 		args = append(args, onlyReleasesFlag)
 	}
 
-	if needsUserNS() {
-		exe, err := selfExecutable()
-		if err != nil {
-			return false, fmt.Errorf("failed to resolve vector executable: %w", err)
-		}
-		if err := c.runSubprocess(exe, append([]string{"build", "images"}, args...)); err != nil {
-			return false, err
-		}
-		return true, nil
+	exe, err := selfExecutable()
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve vector executable: %w", err)
 	}
-
-	cmd := NewImagesCommand()
-	if err := cmd.Init(args); err != nil {
-		return false, err
-	}
-
-	if err := cmd.Run(); err != nil {
+	if err := c.runSubprocess(exe, append([]string{"build", "images"}, args...)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -461,44 +449,33 @@ func (c *AllCommand) buildReleases(builtSeeders []string) ([]string, bool, error
 		args = append(args, onlySeedersFlag)
 	}
 
-	var releases []string
-	if needsUserNS() {
-		tmpF, err := os.CreateTemp("", "matrixos-built-releases-*.txt")
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to create built-releases temp file: %w", err)
-		}
-		tmpPath := tmpF.Name()
-		_ = tmpF.Close()
-		removeTmp := sync.OnceFunc(func() { _ = os.Remove(tmpPath) })
-		defer removeTmp()
-		c.PushCleanup(removeTmp)
+	exe, err := selfExecutable()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to resolve vector executable: %w", err)
+	}
+	tmpF, err := os.CreateTemp("", "matrixos-built-releases-*.txt")
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create built-releases temp file: %w", err)
+	}
+	tmpPath := tmpF.Name()
+	_ = tmpF.Close()
+	removeTmp := sync.OnceFunc(func() { _ = os.Remove(tmpPath) })
+	defer removeTmp()
+	c.PushCleanup(removeTmp)
 
-		exe, err := selfExecutable()
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to resolve vector executable: %w", err)
+	subArgs := append([]string{"build", "releases", "--built-releases-file=" + tmpPath}, args...)
+	if err := c.runSubprocess(exe, subArgs); err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read built-releases file %s: %w", tmpPath, err)
+	}
+	var releases []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			releases = append(releases, trimmed)
 		}
-		subArgs := append([]string{"build", "releases", "--built-releases-file=" + tmpPath}, args...)
-		if err := c.runSubprocess(exe, subArgs); err != nil {
-			return nil, false, err
-		}
-		data, err := os.ReadFile(tmpPath)
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to read built-releases file %s: %w", tmpPath, err)
-		}
-		for line := range strings.SplitSeq(string(data), "\n") {
-			if trimmed := strings.TrimSpace(line); trimmed != "" {
-				releases = append(releases, trimmed)
-			}
-		}
-	} else {
-		cmd := NewReleasesCommand()
-		if err := cmd.Init(args); err != nil {
-			return nil, false, err
-		}
-		if err := cmd.Run(); err != nil {
-			return nil, false, err
-		}
-		releases = cmd.BuiltReleases // copy.
 	}
 
 	if c.onBuildServer {

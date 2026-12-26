@@ -18,7 +18,7 @@ Unprivileged users on modern Linux hosts can run the entire matrixOS build pipel
 
 Rootless (`euid != 0`) and legacy `root` (`euid == 0`) invocations share a **single unified code path** across `seeds`, `release`, `releases`, `image`, `images`, and `all`:
 
-- `AllCommand` (`vector/commands/all.go`) runs `seeds` in-process and dispatches `releases` and `images` via guarded subprocesses (`runGuardedSubprocess`) when `needsUserNS()` is true, forwarding `--built-releases-file` and keeping `SignalGuard` cleanups ordered.
+- `AllCommand` (`vector/commands/all.go`) runs `seeds` in-process and unconditionally dispatches `releases` and `images` via guarded subprocesses (`runGuardedSubprocess`) for both root and rootless runs, forwarding `--built-releases-file` and keeping `SignalGuard` cleanups ordered.
 - `MATRIXOS_ROOTLESS` / `_is_rootless()` / `IsRootless()` have been removed. `build/init/init.sh` unconditionally uses pristine `tmpfs` `/sys`, synthetic `tmpfs` `/dev`, `newinstance` `devpts`, and tolerant `cgroup2` mounts for both root and non-root runs.
 - **Exception (`ModeFlashToDevice`):** Direct block-device flashing (`--install-device`, `--{efi,boot,root}-device-path`, and `vector flash`) still requires host root privileges to access and mount physical block devices.
 

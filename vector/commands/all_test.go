@@ -39,62 +39,78 @@ func TestAllParseArgsNonRootAllowed(t *testing.T) {
 	}
 }
 
-func TestAllRootlessSubprocessDispatch(t *testing.T) {
+func TestAllSubprocessDispatch(t *testing.T) {
 	origNeeds := needsUserNS
 	origSelf := selfExecutable
 	defer func() {
 		needsUserNS = origNeeds
 		selfExecutable = origSelf
 	}()
-	needsUserNS = func() bool { return true }
 	selfExecutable = func() (string, error) { return "/opt/vector", nil }
 
-	t.Run("BuildReleasesUsesSubprocessAndReadsFile", func(t *testing.T) {
-		var gotExe string
-		var gotArgs []string
-		cmd := NewAllCommand()
-		cmd.onBuildServer = true
-		cmd.subprocessFn = func(exe string, args []string) error {
-			gotExe = exe
-			gotArgs = args
-			for _, a := range args {
-				if p, ok := strings.CutPrefix(a, "--built-releases-file="); ok {
-					return os.WriteFile(p, []byte("origin:matrixos/amd64/dev/bedrock\n\n"), 0o644)
+	for _, tc := range []struct {
+		name     string
+		needUser bool
+	}{
+		{"Root", false},
+		{"Rootless", true},
+	} {
+		t.Run(tc.name+"/BuildReleasesUsesSubprocessAndReadsFile", func(t *testing.T) {
+			needsUserNS = func() bool { return tc.needUser }
+			var gotExe string
+			var gotArgs []string
+			var gotFile string
+			cmd := NewAllCommand()
+			cmd.onBuildServer = true
+			cmd.subprocessFn = func(exe string, args []string) error {
+				gotExe = exe
+				gotArgs = args
+				for _, a := range args {
+					if p, ok := strings.CutPrefix(a, "--built-releases-file="); ok {
+						gotFile = p
+						return os.WriteFile(p, []byte("origin:matrixos/amd64/dev/bedrock\n\n"), 0o644)
+					}
+				}
+				return nil
+			}
+
+			releases, done, err := cmd.buildReleases([]string{"00-bedrock"})
+			if err != nil || done {
+				t.Fatalf("buildReleases: releases=%v done=%v err=%v", releases, done, err)
+			}
+			if gotFile != "" {
+				if _, serr := os.Stat(gotFile); !errors.Is(serr, os.ErrNotExist) {
+					t.Errorf("expected temp built-releases file %s removed, stat err=%v", gotFile, serr)
 				}
 			}
-			return nil
-		}
+			if gotExe != "/opt/vector" || len(gotArgs) < 3 || gotArgs[0] != "build" || gotArgs[1] != "releases" {
+				t.Fatalf("unexpected subprocess command: exe=%q args=%v", gotExe, gotArgs)
+			}
+			if len(releases) != 1 || releases[0] != "matrixos/amd64/dev/bedrock" {
+				t.Errorf("releases = %v, want [matrixos/amd64/dev/bedrock]", releases)
+			}
+		})
 
-		releases, done, err := cmd.buildReleases([]string{"00-bedrock"})
-		if err != nil || done {
-			t.Fatalf("buildReleases: releases=%v done=%v err=%v", releases, done, err)
-		}
-		if gotExe != "/opt/vector" || len(gotArgs) < 3 || gotArgs[0] != "build" || gotArgs[1] != "releases" {
-			t.Fatalf("unexpected subprocess command: exe=%q args=%v", gotExe, gotArgs)
-		}
-		if len(releases) != 1 || releases[0] != "matrixos/amd64/dev/bedrock" {
-			t.Errorf("releases = %v, want [matrixos/amd64/dev/bedrock]", releases)
-		}
-	})
+		t.Run(tc.name+"/BuildImagesUsesSubprocess", func(t *testing.T) {
+			needsUserNS = func() bool { return tc.needUser }
+			var gotExe string
+			var gotArgs []string
+			cmd := NewAllCommand()
+			cmd.subprocessFn = func(exe string, args []string) error {
+				gotExe = exe
+				gotArgs = args
+				return nil
+			}
 
-	t.Run("BuildImagesUsesSubprocess", func(t *testing.T) {
-		var gotExe string
-		var gotArgs []string
-		cmd := NewAllCommand()
-		cmd.subprocessFn = func(exe string, args []string) error {
-			gotExe = exe
-			gotArgs = args
-			return nil
-		}
-
-		built, err := cmd.buildImages([]string{"matrixos/amd64/dev/bedrock"})
-		if err != nil || !built {
-			t.Fatalf("buildImages: built=%v err=%v", built, err)
-		}
-		if gotExe != "/opt/vector" || len(gotArgs) < 3 || gotArgs[0] != "build" || gotArgs[1] != "images" {
-			t.Fatalf("unexpected subprocess command: exe=%q args=%v", gotExe, gotArgs)
-		}
-	})
+			built, err := cmd.buildImages([]string{"matrixos/amd64/dev/bedrock"})
+			if err != nil || !built {
+				t.Fatalf("buildImages: built=%v err=%v", built, err)
+			}
+			if gotExe != "/opt/vector" || len(gotArgs) < 3 || gotArgs[0] != "build" || gotArgs[1] != "images" {
+				t.Fatalf("unexpected subprocess command: exe=%q args=%v", gotExe, gotArgs)
+			}
+		})
+	}
 
 	t.Run("RunGuardedSubprocessPropagatesExitCode", func(t *testing.T) {
 		cmd := NewAllCommand()
@@ -467,9 +483,6 @@ func TestAllCommandWritesFinalErrorTailToLogFile(t *testing.T) {
 		_, _ = tb.Write([]byte("build line 1\nbuild line 2\n"))
 		return tb.WrapError("images:test-ref", errors.New("boom"))
 	}
-	origEuid := getEuid
-	getEuid = func() int { return 1000 }
-	defer func() { getEuid = origEuid }()
 	cmd.StartUI()
 
 	err := cmd.run()

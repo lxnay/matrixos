@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2368,5 +2369,65 @@ func TestParseSeederParams_RealSeeders(t *testing.T) {
 			t.Logf("  PartialChrootDirs:  %v", params.PartialChrootDirs)
 			t.Logf("  Depends:            %v", params.Depends)
 		})
+	}
+}
+
+// TestRunInChroot_PreservesHostPath verifies host PATH is propagated into
+// runInChroot when absent (also catches the removed NeedsUserNS gate when run as euid==0).
+func TestRunInChroot_PreservesHostPath(t *testing.T) {
+	t.Setenv("PATH", "/custom/bin:/usr/bin")
+
+	mr := runner.NewMockRunner()
+	cfg := workerTestConfig()
+	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	cfg.Items["matrixOS.OverlayGitRepo"] = []string{"https://example.com/overlay.git"}
+	cfg.Items["matrixOS.DefaultPrivateGitRepoPath"] = []string{"/matrixos/private"}
+	cfg.Items["matrixOS.PrivateGitRepoPath"] = []string{"/srv/private"}
+	cfg.Items["matrixOS.Root"] = []string{"/srv/build/daily"}
+	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+	cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
+	cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"weekly"}
+	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
+	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
+	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner:       mr.Run,
+		chrootRunner: mr.ChrootRun,
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&bytes.Buffer{})
+
+	info := SeederInfo{
+		Name:             "00-bedrock",
+		ChrootExec:       "/matrixos/build/seeders/00-bedrock/chroot.sh",
+		ChrootChrootExec: "/matrixos/build/seeders/00-bedrock/chroot.sh",
+	}
+	if err := sd.Seed(&SeedOptions{ChrootDir: "/mnt/chroot", Info: info, Env: []string{"FOO=bar"}}); err != nil {
+		t.Fatalf("Seed: unexpected error: %v", err)
+	}
+	if len(mr.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mr.Calls))
+	}
+	want := "PATH=/custom/bin:/usr/bin"
+	if !slices.Contains(mr.Calls[0].Env, want) {
+		t.Errorf("expected %q in chroot env, got %v", want, mr.Calls[0].Env)
+	}
+	// Caller-supplied PATH must not be overwritten.
+	if err := sd.Seed(&SeedOptions{ChrootDir: "/mnt/chroot", Info: info, Env: []string{"PATH=/caller/bin"}}); err != nil {
+		t.Fatalf("Seed (explicit PATH): unexpected error: %v", err)
+	}
+	if len(mr.Calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(mr.Calls))
+	}
+	var paths []string
+	for _, e := range mr.Calls[1].Env {
+		if strings.HasPrefix(e, "PATH=") {
+			paths = append(paths, e)
+		}
+	}
+	if len(paths) != 1 || paths[0] != "PATH=/caller/bin" {
+		t.Errorf("expected single caller PATH, got %v", paths)
 	}
 }
