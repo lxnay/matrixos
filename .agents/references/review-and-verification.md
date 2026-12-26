@@ -62,9 +62,11 @@ For concurrency or race fixes, stress-test the affected packages with `-count=3`
 go test -race -count=3 ./vector/<pkg>
 ```
 
+`./dev/test.sh` runs Go tests for both `vector/` and `dev/appimage/gui/`, discovers all `*_test.bats` files, and automatically runs AppImage `--live` tests when `out/appimage/matrixOS-Builder-x86_64.AppImage` exists (pass `--no-live` to skip or `--live` to require them).
+
 **Area-specific integration triggers:**
 - Whenever `dev/appimage/gui/` or `dev/appimage/packaging/` changes: rebuild (`./dev/appimage/build.sh`) and run the UI loading integration test (`./dev/appimage/test.sh --ui` or full `./dev/test.sh`), confirming zero GTK markup/critical warnings and zero JavaScriptCore signal-override warnings.
-- Whenever `dev/appimage/stage0/` or Stage 0 integration changes: rebuild (`./dev/appimage/build.sh`) and run `./dev/appimage/test.sh --live` (or `./dev/test.sh --live`), covering base `/dev/fd` checks, unsigned/signed local-repo checks, fake chroot build (`99-stage0test`), populated `list-chroots`, and selective cleanup.
+- Whenever `dev/appimage/stage0/` or Stage 0 integration changes: rebuild (`./dev/appimage/build.sh`) and run `./dev/appimage/test.sh --live` (or `./dev/test.sh --live`). See [docs/designs/appimage-builder.md](../../docs/designs/appimage-builder.md) for the full `--live` suite checklist (note `--live` skips the UI loading check when Xvfb/Docker is absent, whereas `--ui` requires it).
 
 **Known host-environment test caveats:**
 - Root-only tests (such as loop/mount integration tests) skip automatically when `os.Getuid() != 0`.

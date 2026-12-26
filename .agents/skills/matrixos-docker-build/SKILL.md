@@ -59,5 +59,5 @@ Rebuild the container image with `docker compose -f dev/docker/compose.yml build
   ```bash
   bash -n dev/docker/entrypoint.sh
   docker compose -f dev/docker/compose.yml config >/dev/null
-  bats dev/docker/entrypoint_test.bats
+  bats dev/docker/entrypoint_test.bats dev/docker/build_test.bats
   ```

@@ -13,7 +13,7 @@
 
 ## `build/init/init.sh` Contract
 
-- `build/init/init.sh` runs as PID 1 inside `unshare` namespaces, mounts pristine `tmpfs` `/sys` and synthetic `tmpfs` `/dev` (with `newinstance` `devpts` and `/dev/shm`), and bind-mounts host caches (`SEEDER_DISTFILES_DIR`, `SEEDER_BINPKGS_DIR`, `SEEDER_PRIVATE_GIT_REPO_PATH`) with `--make-private` before `exec`ing into the target chroot script. Keep its env var contract in sync with `vector/lib/runner/` and `vector/lib/{seeder,releaser}/`.
+- `build/init/init.sh` runs as PID 1 inside `unshare` namespaces, selects mounts by `RUNNER_TYPE` (`seeder` or `releaser`), mounts pristine `tmpfs` `/sys`, `cgroup2` `/sys/fs/cgroup`, synthetic `tmpfs` `/dev` (with `newinstance` `devpts` and `/dev/shm`), and `/run/lock` `tmpfs`, and for `seeder` bind-mounts host caches (`SEEDER_DISTFILES_DIR`, `SEEDER_BINPKGS_DIR`, and `SEEDER_PRIVATE_GIT_REPO_PATH` at `DEFAULT_PRIVATE_GIT_REPO_PATH`) with `--make-private` before `exec`ing into the target chroot script. Keep its env var contract in sync with `vector/lib/runner/` and `vector/lib/{seeder,releaser}/`.
 
 ## BATS Tests
 

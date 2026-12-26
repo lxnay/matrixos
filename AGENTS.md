@@ -11,7 +11,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 - `conf/` — INI configs: `conf/matrixos.conf` (build/base config) and `conf/client.conf` (deployed-system overlay with `ParentConfig=matrixos.conf`), plus `*.conf.d/*.conf` overrides. Root discovery walks up from CWD for `.matrixos` (falling back to `/etc/matrixos/conf` when `config.SystemSearchPathEnabled` is true).
 - `dev/` — Wrapper scripts (`dev/{install,build,test}.sh`, `dev/cdn_pusher.example.sh`), BATS tests, Docker build (`dev/docker/`), and Wails + Stage 0 AppImage builder (`dev/appimage/`).
   - **Keep AppImage UI screenshots in sync**: Whenever `dev/appimage/gui/frontend/dist/` changes, recapture and visually verify affected PNGs under `dev/appimage/screenshots/` (and update `## Screenshots` in `dev/appimage/README.md` if tabs/views change).
-- `pubkeys/` — Public GPG and SecureBoot keys.
+- `pubkeys/` — Public OSTree GPG keys (`pubkeys/ostree-gpg/`).
 - **Gitignored / host-state (NEVER commit, expose, or modify)**:
   - `private/` — Local private signing keys repo. Never read, print, copy, or commit anything under `private/`.
   - `out/`, `ostree/`, `locks/`, `logs/`, `conf/*.conf.d/*.conf` — Local build artifacts, OSTree repos, locks, logs, and overrides.
@@ -20,7 +20,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 ## Non-Negotiable Hard Rules
 
 1. **Single Source of Truth & Zero Duplication (`P1` blocking)**: Before adding any helper, parser, scanner, validator, config reader, path/marker check, or domain rule (in Go, Bash, or JS — including `dev/appimage/gui/` and `dev/appimage/stage0/stage0-init.sh`), grep `vector/lib/`, `vector/commands/`, `build/seeders/lib/`, and `conf/` first. Extend the canonical owner instead of reimplementing in callers. See [ownership-map.md](.agents/references/ownership-map.md).
-2. **Never execute target chroot/rootfs binaries from host-side code**: Use host tools (`modinfo`, `systemctl --root=<dir>`, `glib-compile-schemas`, direct reads, `statInRoot`). Only Gentoo Portage (`build/seeders`, `releaser` `PostCleanShrink`) and interactive `vector dev enter` may execute inside a chroot.
+2. **Never execute target chroot/rootfs binaries from host-side code**: Use host tools (`modinfo`, `systemctl --root=<dir>`, `glib-compile-schemas`, direct reads, `statInRoot`). Only seeder chroot phases (Gentoo Portage and desktop `dconf update` in `build/seeders`), `releaser` `PostCleanShrink`, and interactive `vector dev enter` may execute inside a chroot.
 3. **Go `1.27.0` pin & minimal deps**: Do not use Go language/stdlib features newer than `go 1.27.0` (`go.mod`, `.github/workflows/release-vendor.yml`), and do not add third-party dependencies without explicit user approval.
 4. **Lean, small functions (~15–40 lines)**: No speculative knobs, redundant abstraction layers, duplicated checks, or unnecessary files.
 5. **Iterative adversarial review & reproduce-first**: Every completed change requires fresh independent antagonistic review passes (including a Duplication & SSOT audit in every pass and subagent prompt) until **zero `P0` and zero `P1`** issues remain. For bugs/races, write a failing reproducer test first and keep it as a regression test.
@@ -48,5 +48,6 @@ go test -race ./vector/...
 ./dev/test.sh
 ```
 
-- When `dev/appimage/gui/` or `dev/appimage/packaging/` changes: rebuild (`./dev/appimage/build.sh`) and run `./dev/appimage/test.sh --ui` (or `./dev/test.sh`) — zero GTK markup/critical warnings and zero JSC signal-override warnings.
+- `./dev/test.sh` runs Go tests for both `vector/` and the standalone `dev/appimage/gui/` Go module, BATS shell tests, and AppImage live tests automatically when `out/appimage/matrixOS-Builder-x86_64.AppImage` exists (pass `--no-live` to skip or `--live` to require them).
+- When `dev/appimage/gui/` or `dev/appimage/packaging/` changes: also run `go -C dev/appimage/gui vet -tags "desktop,production,webkit2_41" ./...` and `go -C dev/appimage/gui test -race ./...`, rebuild (`./dev/appimage/build.sh`), and run `./dev/appimage/test.sh --ui` (or `./dev/test.sh`) — zero GTK markup/critical warnings and zero JSC signal-override warnings.
 - When `dev/appimage/stage0/` or Stage 0 integration changes: rebuild (`./dev/appimage/build.sh`) and run `./dev/appimage/test.sh --live` (or `./dev/test.sh --live`).
