@@ -1,9 +1,11 @@
 package cgroups
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -96,8 +98,13 @@ func parseCPUMax(raw string) int {
 	return int(n)
 }
 
-func countCPUSet(raw string) int {
-	total := 0
+const maxCPUSetIDs = 65536
+
+// parseCPUSet parses Linux cpuset syntax (e.g. "4-7", "0,2,4-6") into sorted,
+// deduplicated CPU IDs. Rejects negative numbers, reversed ranges, malformed
+// tokens, empty lists, and oversized spans (> maxCPUSetIDs).
+func parseCPUSet(raw string) ([]int, bool) {
+	var ids []int
 	for part := range strings.SplitSeq(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -107,22 +114,127 @@ func countCPUSet(raw string) int {
 			start, err1 := strconv.Atoi(startStr)
 			end, err2 := strconv.Atoi(endStr)
 			if err1 != nil || err2 != nil || start < 0 || end < start {
-				return 0
+				return nil, false
 			}
 			span := end - start
-			if total > math.MaxInt-1-span {
-				return 0
+			if span >= maxCPUSetIDs || len(ids) > maxCPUSetIDs-1-span {
+				return nil, false
 			}
-			total += span + 1
+			for id := start; id <= end; id++ {
+				ids = append(ids, id)
+			}
 			continue
 		}
 		id, err := strconv.Atoi(part)
-		if err != nil || id < 0 || total == math.MaxInt {
-			return 0
+		if err != nil || id < 0 || len(ids) >= maxCPUSetIDs {
+			return nil, false
 		}
-		total++
+		ids = append(ids, id)
 	}
-	return total
+	if len(ids) == 0 {
+		return nil, false
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), true
+}
+
+func countCPUSet(raw string) int {
+	ids, ok := parseCPUSet(raw)
+	if !ok {
+		return 0
+	}
+	return len(ids)
+}
+
+// formatCPUSet formats a non-empty sorted slice of CPU IDs into Linux cpuset
+// syntax. Contiguous lists always use "lo-hi" (e.g. "0-0", "4-7"); disjoint
+// lists emit comma-separated singletons and ranges (e.g. "0,2,4-5").
+func formatCPUSet(cpus []int) string {
+	if len(cpus) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	start, end := cpus[0], cpus[0]
+	flush := func(forceRange bool) {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		if forceRange || end > start {
+			fmt.Fprintf(&b, "%d-%d", start, end)
+		} else {
+			fmt.Fprintf(&b, "%d", start)
+		}
+	}
+	for _, id := range cpus[1:] {
+		if id == end+1 {
+			end = id
+			continue
+		}
+		flush(false)
+		start, end = id, id
+	}
+	flush(b.Len() == 0)
+	return b.String()
+}
+
+func readFirstCPUSet(dirs []string) ([]int, bool) {
+	for _, dir := range dirs {
+		if raw, ok := readTrimmedFile(filepath.Join(dir, "cpuset.cpus.effective")); ok {
+			if ids, valid := parseCPUSet(raw); valid {
+				return ids, true
+			}
+		}
+		if raw, ok := readTrimmedFile(filepath.Join(dir, "cpuset.cpus")); ok {
+			if ids, valid := parseCPUSet(raw); valid {
+				return ids, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func syntheticCPUs(n int) []int {
+	if n <= 0 {
+		return nil
+	}
+	ids := make([]int, n)
+	for i := range n {
+		ids[i] = i
+	}
+	return ids
+}
+
+// resolveAvailableCPUs returns the actual CPU IDs available to parentDir by
+// walking from parentDir up to cgroupRoot (and falling back to the caller's
+// cgroup ancestry). When numCPUs > 0, the list is truncated to numCPUs. If no
+// valid cpuset file exists (e.g. synthetic test trees), it returns [0..numCPUs-1].
+func resolveAvailableCPUs(parentDir, cgroupRoot, procCgroup string, numCPUs int) []int {
+	cleanRoot := filepath.Clean(cgroupRoot)
+	var parentAncestors []string
+	cur := filepath.Clean(parentDir)
+	for {
+		parentAncestors = append(parentAncestors, cur)
+		if cur == cleanRoot {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || (!isStrictSubdir(cleanRoot, parent) && parent != cleanRoot) {
+			parentAncestors = append(parentAncestors, cleanRoot)
+			break
+		}
+		cur = parent
+	}
+	ids, ok := readFirstCPUSet(parentAncestors)
+	if !ok {
+		ids, ok = readFirstCPUSet(cgroupAncestorDirs(cleanRoot, procCgroup))
+	}
+	if !ok {
+		return syntheticCPUs(numCPUs)
+	}
+	if numCPUs > 0 && len(ids) > numCPUs {
+		return ids[:numCPUs]
+	}
+	return ids
 }
 
 // EffectiveCPUs returns the tightest cgroup v2 CPU limit across cpu.max and
@@ -150,25 +262,4 @@ func EffectiveCPUs(cgroupRoot, procCgroup string, hostCPUs int) int {
 		return max(minLimit, 1)
 	}
 	return hostCPUs
-}
-
-// CompressorThreads returns the per-worker thread cap for auto-threaded
-// compressors (zstd -T0 / xz -T0). It returns 0 when the run is single-worker
-// and CPU-unconstrained so callers leave -T0 untouched.
-func CompressorThreads(parallelism, itemCount, effCPUs, hostCPUs int) int {
-	active := max(parallelism, 1)
-	if itemCount > 0 && itemCount < active {
-		active = itemCount
-	}
-	if active <= 1 && (effCPUs <= 0 || (hostCPUs > 0 && effCPUs >= hostCPUs)) {
-		return 0
-	}
-	cpus := effCPUs
-	if cpus <= 0 {
-		cpus = hostCPUs
-	}
-	if cpus <= 0 {
-		return 0
-	}
-	return max(cpus/active, 1)
 }

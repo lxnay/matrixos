@@ -514,11 +514,7 @@ func (im *Imager) productionizeImage(releaseVersion string, pkgList []string) ([
 	// Activate compressor only if set.
 	compressedImageCreated := false
 	if compressor != "" {
-		cmdStr := compressor
-		if parts, pErr := im.compressorCmdParts(); pErr == nil {
-			cmdStr = strings.Join(parts, " ")
-		}
-		im.Print("Compressing image with %s ...\n", cmdStr)
+		im.Print("Compressing image with %s ...\n", compressor)
 		if err := im.CompressImage(); err != nil {
 			return artifacts, fmt.Errorf("failed to compress image: %w", err)
 		}

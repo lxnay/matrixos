@@ -151,7 +151,7 @@ func (c *FlashCommand) runFlash() error {
 	// Narrow the prefix now that we know the ref.
 	c.SetupPrinters(fmt.Sprintf("flash:%s", c.shortRef(ref)))
 
-	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, installRoot, false, c.im)
+	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, installRoot, false, c.im, nil)
 	if err != nil {
 		return err
 	}

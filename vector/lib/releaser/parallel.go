@@ -59,7 +59,7 @@ func ParallelRelease(ctx context.Context, opts *ParallelReleaseOptions) error {
 	return worker.RunPool(ctx, worker.PoolOptions[seeder.SeederInfo]{
 		Items:       opts.Seeders,
 		Parallelism: opts.Parallelism,
-		Run: func(poolCtx context.Context, info seeder.SeederInfo) error {
+		Run: func(poolCtx context.Context, _ int, info seeder.SeederInfo) error {
 			return releaseWorker(poolCtx, opts, info, &onReleaseDoneMu)
 		},
 	})

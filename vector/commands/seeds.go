@@ -2,13 +2,10 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"runtime"
 	"sync"
-	"syscall"
 	"time"
 
 	"matrixos/vector/lib/cgroups"
@@ -330,73 +327,17 @@ func (c *SeedsCommand) runSeeds() error {
 	return nil
 }
 
-type cgroupOpts struct {
-	maxMemGiB       int
-	maxCores        int
-	coresMultiplier float64
-}
-
-type softResourceLimits struct {
-	maxProcs  int
-	maxMemGiB int
-}
-
 // createWorkerCgroups sets up per-worker cgroup v2 resource limits.
-// Returns (nil, nil, nil) when parallelism <= 1 and no resource caps are configured.
-// When rootless cgroup v2 delegation is unavailable, it logs a warning and returns
-// soft per-worker resource limits for env-var fallback instead of aborting.
 func (c *SeedsCommand) createWorkerCgroups(opts *cgroupOpts, parallelism int) (*cgroups.WorkerPool, *softResourceLimits, error) {
-	if parallelism <= 1 && opts.maxMemGiB <= 0 && opts.maxCores <= 0 {
-		return nil, nil, nil
-	}
-	var si syscall.Sysinfo_t
-	if err := syscall.Sysinfo(&si); err != nil {
-		return nil, nil, fmt.Errorf("failed to query system memory: %w", err)
-	}
-	totalBytes := cgroups.EffectiveMemoryBytes(c.cgroupRoot, "", si.Totalram*uint64(si.Unit))
-	if opts.maxMemGiB > 0 {
-		configBytes := uint64(opts.maxMemGiB) * 1024 * 1024 * 1024
-		if configBytes < totalBytes {
-			totalBytes = configBytes
-		}
-	}
-	if parallelism < 1 {
-		parallelism = 1
-	}
-	memPerWorker := totalBytes / uint64(parallelism)
-	numCPUs := cgroups.EffectiveCPUs(c.cgroupRoot, "", runtime.NumCPU())
-	if opts.maxCores > 0 && opts.maxCores < numCPUs {
-		numCPUs = opts.maxCores
-	}
-	cpusPerWorker := max(numCPUs/parallelism, 1)
-	cgPool, err := cgroups.NewWorkerPool(&cgroups.WorkerPoolOptions{
-		Parallelism:       parallelism,
-		MemPerWorkerBytes: memPerWorker,
-		TotalMemBytes:     totalBytes,
-		NumCPUs:           numCPUs,
-		CoresMultiplier:   opts.coresMultiplier,
-		CgroupRoot:        c.cgroupRoot,
+	return createWorkerCgroups(&c.UI, &c.SignalGuard, &workerCgroupOpts{
+		poolName:        "vector-seeds",
+		cgroupRoot:      c.cgroupRoot,
+		parallelism:     parallelism,
+		maxMemGiB:       opts.maxMemGiB,
+		maxCores:        opts.maxCores,
+		coresMultiplier: opts.coresMultiplier,
+		softFallback:    true,
 	})
-	if err != nil {
-		if errors.Is(err, cgroups.ErrCgroupUnavailable) {
-			memGiB := max(int(memPerWorker/(1024*1024*1024)), 1)
-			c.PrintErrf(
-				"WARNING: rootless cgroup v2 unavailable (%v); falling back to soft limits (%d CPUs, %d GiB RAM per worker).\n",
-				err, cpusPerWorker, memGiB,
-			)
-			return nil, &softResourceLimits{maxProcs: cpusPerWorker, maxMemGiB: memGiB}, nil
-		}
-		return nil, nil, fmt.Errorf("failed to create worker cgroups: %w", err)
-	}
-	c.PushCleanup(cgPool.Close)
-	if opts.coresMultiplier > 0 && opts.coresMultiplier != 1.0 {
-		c.Printf("Worker cgroups: %d workers × %d GiB RAM, %d CPUs each (plus %.1fx oversubscription)\n",
-			parallelism, memPerWorker/(1024*1024*1024), cpusPerWorker, opts.coresMultiplier)
-	} else {
-		c.Printf("Worker cgroups: %d workers × %d GiB RAM, %d CPUs each\n",
-			parallelism, memPerWorker/(1024*1024*1024), cpusPerWorker)
-	}
-	return cgPool, nil, nil
 }
 
 // runPostBuild runs post-build scripts sequentially for every seeder

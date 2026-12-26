@@ -3,10 +3,9 @@ package commands
 import (
 	"flag"
 	"fmt"
-	"runtime"
+	"syscall"
 	"time"
 
-	"matrixos/vector/lib/cgroups"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/imager"
@@ -34,6 +33,9 @@ type ImageCommand struct {
 	bootDevicePath string
 	rootDevicePath string
 	verbose        bool
+
+	// cgroupRoot overrides the cgroup v2 mount point (for testing).
+	cgroupRoot string
 }
 
 // NewImageCommand creates a new ImageCommand
@@ -150,6 +152,7 @@ func initImagerRuntime(
 	envRoot string,
 	imageFileMode bool,
 	existingIm imager.IImager,
+	imOpts *imager.NewImagerOptions,
 ) (filesystems.IFsenc, imager.IImager, error) {
 	ot.SetStdout(ui.StdoutWriter())
 	ot.SetStderr(ui.StderrWriter())
@@ -186,11 +189,7 @@ func initImagerRuntime(
 
 	im := existingIm
 	if im == nil {
-		hostCPUs := runtime.NumCPU()
-		threads := cgroups.CompressorThreads(1, 1, cgroups.EffectiveCPUs("", "", hostCPUs), hostCPUs)
-		im, err = imager.NewImager(cfg, ot, fsenc, &imager.NewImagerOptions{
-			CompressorThreads: threads,
-		})
+		im, err = imager.NewImager(cfg, ot, fsenc, imOpts)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to initialize imager: %w", err)
 		}
@@ -257,7 +256,28 @@ func (c *ImageCommand) runImage() error {
 		)
 	}
 
-	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, "/", !c.isDeviceMode(), nil)
+	var imOpts *imager.NewImagerOptions
+	if !c.isDeviceMode() {
+		cgPool, _, err := createWorkerCgroups(&c.UI, &c.SignalGuard, &workerCgroupOpts{
+			poolName:         "vector-images",
+			cgroupRoot:       c.cgroupRoot,
+			parallelism:      1,
+			capEffectiveCPUs: true,
+		})
+		if err != nil {
+			return err
+		}
+		if cgPool != nil {
+			defer cgPool.Close()
+			imOpts = &imager.NewImagerOptions{
+				AcquireSysProcAttr: func() (*syscall.SysProcAttr, func()) {
+					return cgPool.AcquireSysProcAttr(0)
+				},
+			}
+		}
+	}
+
+	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, "/", !c.isDeviceMode(), nil, imOpts)
 	if err != nil {
 		return err
 	}

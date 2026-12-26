@@ -3,6 +3,7 @@ package cgroups
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -167,27 +168,44 @@ func TestEffectiveCPUs(t *testing.T) {
 	})
 }
 
-func TestCompressorThreads(t *testing.T) {
+func TestParseCPUSet(t *testing.T) {
 	cases := []struct {
-		name                          string
-		parallelism, items, eff, host int
-		want                          int
+		raw  string
+		want []int
+		ok   bool
 	}{
-		{"single unconstrained", 1, 1, 12, 12, 0},
-		{"parallel=3 single item unconstrained", 3, 1, 12, 12, 0},
-		{"single docker-capped", 1, 1, 4, 12, 4},
-		{"parallel=3 single item docker-capped", 3, 1, 4, 12, 4},
-		{"parallel=3 items=3 on 12 cpus", 3, 3, 12, 12, 4},
-		{"parallel=3 items=2 on 12 cpus", 3, 2, 12, 12, 6},
-		{"parallel=3 items=3 docker-capped 6", 3, 3, 6, 12, 2},
-		{"parallel=3 items=3 on 2 cpus clamps to 1", 3, 3, 2, 2, 1},
-		{"zero items uses parallelism", 3, 0, 12, 12, 4},
+		{"4-7", []int{4, 5, 6, 7}, true},
+		{"0,2,4-6,2", []int{0, 2, 4, 5, 6}, true},
+		{" 3 , 1 ", []int{1, 3}, true},
+		{"", nil, false},
+		{"bad", nil, false},
+		{"7-4", nil, false},
+		{"-1", nil, false},
+		{"0-100000", nil, false},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := CompressorThreads(tc.parallelism, tc.items, tc.eff, tc.host); got != tc.want {
-				t.Fatalf("CompressorThreads(%d,%d,%d,%d) = %d, want %d", tc.parallelism, tc.items, tc.eff, tc.host, got, tc.want)
-			}
-		})
+		got, ok := parseCPUSet(tc.raw)
+		if ok != tc.ok || !slices.Equal(got, tc.want) {
+			t.Errorf("parseCPUSet(%q) = (%v, %v), want (%v, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestFormatCPUSet(t *testing.T) {
+	cases := []struct {
+		cpus []int
+		want string
+	}{
+		{nil, ""},
+		{[]int{0}, "0-0"},
+		{[]int{4, 5, 6, 7}, "4-7"},
+		{[]int{0, 2}, "0,2"},
+		{[]int{0, 2, 4, 5}, "0,2,4-5"},
+		{[]int{0, 2, 4, 6}, "0,2,4,6"},
+	}
+	for _, tc := range cases {
+		if got := formatCPUSet(tc.cpus); got != tc.want {
+			t.Errorf("formatCPUSet(%v) = %q, want %q", tc.cpus, got, tc.want)
+		}
 	}
 }

@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
-	"matrixos/vector/lib/cgroups"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/ostree"
@@ -39,6 +38,12 @@ type ParallelImageOptions struct {
 	// internally — the callback does not need its own locking.
 	OnImageDone func(ref string) error
 
+	// AcquireSysProcAttr returns an owned SysProcAttr (with a duplicated
+	// CgroupFD) and a release callback for a given worker index so concurrent
+	// cgroup pool shutdown cannot close or reuse the FD while a child process
+	// is being spawned.
+	AcquireSysProcAttr func(workerIndex int) (*syscall.SysProcAttr, func())
+
 	// SetupBuild is called inside the image lock before Build.  The
 	// pushCleanup callback can be used to register cleanup functions
 	// (e.g. GPG shutdown).  Use this for GPG initialization, ostree
@@ -67,8 +72,8 @@ func ParallelImage(ctx context.Context, opts *ParallelImageOptions) error {
 	return worker.RunPool(ctx, worker.PoolOptions[string]{
 		Items:       opts.Refs,
 		Parallelism: opts.Parallelism,
-		Run: func(poolCtx context.Context, ref string) error {
-			return imageWorker(poolCtx, opts, ref)
+		Run: func(poolCtx context.Context, workerIdx int, ref string) error {
+			return imageWorker(poolCtx, opts, workerIdx, ref)
 		},
 		OnError: func(err error) {
 			fmt.Fprintf(poolStderr, "%v\n", worker.SummaryError(err))
@@ -80,7 +85,7 @@ func ParallelImage(ctx context.Context, opts *ParallelImageOptions) error {
 }
 
 // imageWorker processes a single image build.
-func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) (retErr error) {
+func imageWorker(ctx context.Context, opts *ParallelImageOptions, workerIdx int, ref string) (retErr error) {
 	label := fmt.Sprintf("images:%s", ref)
 	tail := worker.NewTailBuffer(worker.DefaultTailLines)
 	defer func() {
@@ -180,15 +185,13 @@ func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) (r
 	}
 
 	// Create the imager instance.
-	hostCPUs := runtime.NumCPU()
-	threads := cgroups.CompressorThreads(
-		opts.Parallelism,
-		len(opts.Refs),
-		cgroups.EffectiveCPUs("", "", hostCPUs),
-		hostCPUs,
-	)
-	imOpts := &NewImagerOptions{
-		CompressorThreads: threads,
+	var imOpts *NewImagerOptions
+	if opts.AcquireSysProcAttr != nil {
+		imOpts = &NewImagerOptions{
+			AcquireSysProcAttr: func() (*syscall.SysProcAttr, func()) {
+				return opts.AcquireSysProcAttr(workerIdx)
+			},
+		}
 	}
 	im, err := NewImager(workerCfg, workerOt, fsenc, imOpts)
 	if err != nil {

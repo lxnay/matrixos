@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -187,41 +185,20 @@ func (im *Imager) CompressedImagePath() (string, error) {
 	return im.imagePath + compressorExtension(parts[0]), nil
 }
 
-func applyCompressorThreads(parts []string, threads int) []string {
-	if threads <= 0 || len(parts) == 0 {
-		return parts
-	}
-	base := filepath.Base(parts[0])
-	if base != "zstd" && base != "xz" {
-		return parts
-	}
-	tStr := strconv.Itoa(threads)
-	out := slices.Clone(parts)
-	for i := 1; i < len(out); i++ {
-		if out[i] == "--" {
-			break
+func (im *Imager) runInWorkerCgroup(cmd *runner.Cmd) error {
+	if im.acquireSysProcAttr != nil {
+		attr, release := im.acquireSysProcAttr()
+		if release != nil {
+			defer release()
 		}
-		switch out[i] {
-		case "-T0":
-			out[i] = "-T" + tStr
-		case "--threads=0":
-			out[i] = "--threads=" + tStr
-		case "-T", "--threads":
-			if i+1 < len(out) && out[i+1] == "0" {
-				out[i+1] = tStr
-				i++
-			}
+		if attr == nil {
+			return errors.New("worker cgroup unavailable")
 		}
+		cmdCopy := *cmd
+		cmdCopy.SysProcAttr = attr
+		cmd = &cmdCopy
 	}
-	return out
-}
-
-func (im *Imager) compressorCmdParts() ([]string, error) {
-	parts, err := im.compressorParts()
-	if err != nil {
-		return nil, err
-	}
-	return applyCompressorThreads(parts, im.compressorThreads), nil
+	return im.runner(cmd)
 }
 
 func (im *Imager) CompressImage() error {
@@ -229,7 +206,7 @@ func (im *Imager) CompressImage() error {
 	if err != nil {
 		return err
 	}
-	parts, err := im.compressorCmdParts()
+	parts, err := im.compressorParts()
 	if err != nil {
 		return err
 	}
@@ -241,7 +218,7 @@ func (im *Imager) CompressImage() error {
 		Stdout: im.Stdout(),
 		Stderr: im.Stderr(),
 	}
-	if err := im.runner(cmd); err != nil {
+	if err := im.runInWorkerCgroup(cmd); err != nil {
 		return fmt.Errorf("compression failed: %w", err)
 	}
 
@@ -308,7 +285,7 @@ func (im *Imager) CreateQcow2Image() error {
 		return err
 	}
 	qcow2Path, _ := im.Qcow2ImagePath()
-	return im.runner(&runner.Cmd{
+	return im.runInWorkerCgroup(&runner.Cmd{
 		Name:   "qemu-img",
 		Args:   Qcow2ConvertArgs(im.imagePath, qcow2Path, true),
 		Stdout: im.Stdout(),

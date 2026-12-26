@@ -34,6 +34,9 @@ type ImagesCommand struct {
 	// Parsed filter lists
 	skipReleases []string
 	onlyReleases []string
+
+	// cgroupRoot overrides the cgroup v2 mount point (for testing).
+	cgroupRoot string
 }
 
 // NewImagesCommand creates a new ImagesCommand
@@ -262,6 +265,20 @@ func (c *ImagesCommand) runImages() error {
 		c.Printf("  %s\n", ref)
 	}
 
+	activeParallelism := min(parallelism, len(resolvedRefs))
+	cgPool, _, err := createWorkerCgroups(&c.UI, &c.SignalGuard, &workerCgroupOpts{
+		poolName:         "vector-images",
+		cgroupRoot:       c.cgroupRoot,
+		parallelism:      activeParallelism,
+		capEffectiveCPUs: true,
+	})
+	if err != nil {
+		return err
+	}
+	if cgPool != nil {
+		defer cgPool.Close()
+	}
+
 	// Context cancelled first on SIGINT/SIGTERM via PushPreCleanup so workers
 	// stop dequeuing new work before resource cleanups execute.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -272,7 +289,7 @@ func (c *ImagesCommand) runImages() error {
 
 	piOpts := &imager.ParallelImageOptions{
 		Refs:        resolvedRefs,
-		Parallelism: parallelism,
+		Parallelism: activeParallelism,
 		Config:      c.cfg,
 		NewStdoutWriter: func(label string) io.Writer {
 			return c.UI.NewStdoutWriter(label)
@@ -299,6 +316,9 @@ func (c *ImagesCommand) runImages() error {
 			}
 			return pullRemoteOstree(&c.UI, ot, im)
 		},
+	}
+	if cgPool != nil {
+		piOpts.AcquireSysProcAttr = cgPool.AcquireSysProcAttr
 	}
 
 	if err := imager.ParallelImage(ctx, piOpts); err != nil {

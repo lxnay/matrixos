@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -264,46 +265,91 @@ func TestCompressImage(t *testing.T) {
 		}
 	})
 
-	t.Run("CompressorThreadsRewritesAutoFlags", func(t *testing.T) {
-		cases := []struct {
-			name    string
-			cmd     string
-			threads int
-			ext     string
-			wantBin string
-			wantArg []string
-		}{
-			{"zstd -T0 capped", "zstd -f --rm -T0 -3", 4, ".zst", "zstd", []string{"-f", "--rm", "-T4", "-3"}},
-			{"zstd --threads=0 capped", "zstd -f --threads=0 -3", 3, ".zst", "zstd", []string{"-f", "--threads=3", "-3"}},
-			{"zstd -T 0 capped", "zstd -T 0 -f", 2, ".zst", "zstd", []string{"-T", "2", "-f"}},
-			{"zstd --threads 0 capped", "zstd --threads 0 -f", 2, ".zst", "zstd", []string{"--threads", "2", "-f"}},
-			{"xz -T0 capped", "xz -f -0 -T0", 4, ".xz", "xz", []string{"-f", "-0", "-T4"}},
-			{"explicit -T2 preserved", "zstd -f --rm -T2 -3", 4, ".zst", "zstd", []string{"-f", "--rm", "-T2", "-3"}},
-			{"gzip untouched", "gzip -f", 4, ".gz", "gzip", []string{"-f"}},
-			{"zero threads leaves -T0", "zstd -f --rm -T0 -3", 0, ".zst", "zstd", []string{"-f", "--rm", "-T0", "-3"}},
+	t.Run("PreservesFlagsAndPassesCgroupSysProcAttr", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		imgPath := filepath.Join(tmpDir, "test.img")
+		if err := os.WriteFile(imgPath+".zst", []byte("compressed"), 0644); err != nil {
+			t.Fatal(err)
 		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				tmpDir := t.TempDir()
-				imgPath := filepath.Join(tmpDir, "test.img")
-				if err := os.WriteFile(imgPath+tc.ext, []byte("compressed"), 0644); err != nil {
-					t.Fatal(err)
-				}
-				cfg := baseImageConfig()
-				cfg.Items["Imager.Compressor"] = []string{tc.cmd}
-				mr := runner.NewMockRunner()
-				im := newTestImagerWithRunner(cfg, &ostree.MockOstree{}, mr)
-				im.imagePath = imgPath
-				im.mode = ModeCreateImageFile
-				im.compressorThreads = tc.threads
-				if err := im.CompressImage(); err != nil {
-					t.Fatalf("CompressImage() error: %v", err)
-				}
-				wantArgs := append(tc.wantArg, imgPath)
-				if mr.Calls[0].Name != tc.wantBin || !slices.Equal(mr.Calls[0].Args, wantArgs) {
-					t.Fatalf("got %s %v, want %s %v", mr.Calls[0].Name, mr.Calls[0].Args, tc.wantBin, wantArgs)
-				}
-			})
+
+		wantAttr := &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: 42}
+		released := false
+		sawReleasedDuringRun := false
+		var gotAttr *syscall.SysProcAttr
+		mr := runner.NewMockRunner()
+		im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, mr)
+		im.runner = func(cmd *runner.Cmd) error {
+			sawReleasedDuringRun = released
+			gotAttr = cmd.SysProcAttr
+			return mr.Run(cmd)
+		}
+		im.imagePath = imgPath
+		im.mode = ModeCreateImageFile
+		im.acquireSysProcAttr = func() (*syscall.SysProcAttr, func()) {
+			return wantAttr, func() { released = true }
+		}
+
+		if err := im.CompressImage(); err != nil {
+			t.Fatalf("CompressImage() error: %v", err)
+		}
+		if sawReleasedDuringRun {
+			t.Fatal("release callback ran before runner finished")
+		}
+		if !released {
+			t.Fatal("release callback was not called")
+		}
+		if len(mr.Calls) != 1 {
+			t.Fatalf("expected 1 runner call, got %d", len(mr.Calls))
+		}
+		wantArgs := []string{"-f", "--rm", "-T0", "-3", imgPath}
+		if mr.Calls[0].Name != "zstd" || !slices.Equal(mr.Calls[0].Args, wantArgs) {
+			t.Fatalf("got %s %v, want zstd %v", mr.Calls[0].Name, mr.Calls[0].Args, wantArgs)
+		}
+		if gotAttr != wantAttr {
+			t.Fatalf("got SysProcAttr %+v, want %+v", gotAttr, wantAttr)
+		}
+	})
+
+	t.Run("ReleasesCgroupFDOnRunnerError", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		imgPath := filepath.Join(tmpDir, "test.img")
+		released := false
+		boom := errors.New("zstd failed")
+		im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, runner.NewMockRunner())
+		im.runner = func(*runner.Cmd) error {
+			return boom
+		}
+		im.imagePath = imgPath
+		im.mode = ModeCreateImageFile
+		im.acquireSysProcAttr = func() (*syscall.SysProcAttr, func()) {
+			return &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: 7}, func() { released = true }
+		}
+
+		err := im.CompressImage()
+		if !errors.Is(err, boom) {
+			t.Fatalf("expected error wrapping %v, got %v", boom, err)
+		}
+		if !released {
+			t.Fatal("release callback was not called on error")
+		}
+	})
+
+	t.Run("FailsWhenAcquireSysProcAttrReturnsNil", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		imgPath := filepath.Join(tmpDir, "test.img")
+		mr := runner.NewMockRunner()
+		im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, mr)
+		im.imagePath = imgPath
+		im.mode = ModeCreateImageFile
+		im.acquireSysProcAttr = func() (*syscall.SysProcAttr, func()) {
+			return nil, func() {}
+		}
+
+		if err := im.CompressImage(); err == nil {
+			t.Fatal("expected error when AcquireSysProcAttr returns nil")
+		}
+		if len(mr.Calls) != 0 {
+			t.Fatalf("expected runner not to be called, got %d calls", len(mr.Calls))
 		}
 	})
 }
@@ -409,6 +455,33 @@ func TestCreateQcow2Image(t *testing.T) {
 		args := runner.Calls[0].Args
 		if args[len(args)-1] != "/tmp/images/test.img.qcow2" {
 			t.Errorf("last arg should be qcow2 path, got %q", args[len(args)-1])
+		}
+	})
+
+	t.Run("PassesCgroupSysProcAttr", func(t *testing.T) {
+		wantAttr := &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: 9}
+		released := false
+		var gotAttr *syscall.SysProcAttr
+		mr := runner.NewMockRunner()
+		im := newTestImagerWithRunner(baseImageConfig(), &ostree.MockOstree{}, mr)
+		im.runner = func(cmd *runner.Cmd) error {
+			gotAttr = cmd.SysProcAttr
+			return mr.Run(cmd)
+		}
+		im.imagePath = "/tmp/images/test.img"
+		im.mode = ModeCreateImageFile
+		im.acquireSysProcAttr = func() (*syscall.SysProcAttr, func()) {
+			return wantAttr, func() { released = true }
+		}
+
+		if err := im.CreateQcow2Image(); err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if !released {
+			t.Fatal("release callback was not called")
+		}
+		if len(mr.Calls) != 1 || gotAttr != wantAttr {
+			t.Fatalf("expected qemu-img call with SysProcAttr %+v, got calls=%+v attr=%+v", wantAttr, mr.Calls, gotAttr)
 		}
 	})
 

@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	defaultCgroupV2Root = "/sys/fs/cgroup"
-	cpuPeriod           = 100000
+	cpuPeriod         = 100000
+	defaultPoolPrefix = "vector-seeds"
 )
 
 // ErrCgroupUnavailable is returned when rootless delegated cgroup v2 cannot be
@@ -34,6 +34,7 @@ const (
 var ErrCgroupUnavailable = errors.New("cgroups: delegated cgroup v2 unavailable")
 
 var (
+	defaultCgroupV2Root    = "/sys/fs/cgroup"
 	poolSeq                atomic.Uint64
 	getEuid                = os.Geteuid
 	selfCgroupFile         = "/proc/self/cgroup"
@@ -92,6 +93,7 @@ type WorkerPool struct {
 	workers   []*workerCgroup
 	staleDirs []string
 	opts      *WorkerPoolOptions
+	cpus      []int
 	useCpuset bool
 	scope     *scopeHolder
 }
@@ -110,9 +112,18 @@ type WorkerPoolOptions struct {
 	// shared between workers); values < 1.0 reduce each worker's
 	// slice.  Defaults to 1.0 (strict partition, no overlap).
 	CoresMultiplier float64
+	// PoolName sets the cgroup parent directory/unit prefix (default: "vector-seeds").
+	PoolName string
 	// CgroupRoot overrides the cgroup v2 mount point (default: /sys/fs/cgroup).
 	// Useful for testing with a fake cgroup tree.
 	CgroupRoot string
+}
+
+func (o *WorkerPoolOptions) poolPrefix() string {
+	if o.PoolName != "" {
+		return o.PoolName
+	}
+	return defaultPoolPrefix
 }
 
 // cgroupRoot returns the effective cgroup v2 mount point.
@@ -147,7 +158,7 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 	// Verify cgroup v2 is available.
 	subCtl := filepath.Join(root, "cgroup.subtree_control")
 	if _, err := os.Stat(subCtl); err != nil {
-		if opts.CgroupRoot == "" && getEuid() != 0 {
+		if opts.CgroupRoot == "" && (getEuid() != 0 || runner.InUserNS()) {
 			return nil, fmt.Errorf("%w: %s not available: %v", ErrCgroupUnavailable, subCtl, err)
 		}
 		return nil, fmt.Errorf("cgroups: cgroup v2 not available (%s): %w", subCtl, err)
@@ -155,13 +166,19 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 
 	var parentDir string
 	var scope *scopeHolder
+	poolPrefix := opts.poolPrefix()
 	rootless := opts.CgroupRoot == "" && getEuid() != 0
-	if opts.CgroupRoot == "" && !rootless && runner.InUserNS() {
-		return nil, fmt.Errorf("%w: running inside a user namespace without delegated host cgroup root", ErrCgroupUnavailable)
-	}
-	if rootless {
+	inUserNS := opts.CgroupRoot == "" && !rootless && runner.InUserNS()
+	delegated := rootless || inUserNS
+	if inUserNS {
+		if dir, ok := tryDelegatedParentFromSelf(root, poolPrefix); ok {
+			parentDir = dir
+		} else {
+			return nil, fmt.Errorf("%w: running inside a user namespace without delegated host cgroup root", ErrCgroupUnavailable)
+		}
+	} else if rootless {
 		var err error
-		parentDir, scope, err = createRootlessParentCgroup(root)
+		parentDir, scope, err = createRootlessParentCgroup(root, poolPrefix)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +189,7 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 		// permission, both of which are fine.
 		enableRootControllers(subCtl)
 
-		parentDir = filepath.Join(root, fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1)))
+		parentDir = filepath.Join(root, fmt.Sprintf("%s-%d-%d", poolPrefix, os.Getpid(), poolSeq.Add(1)))
 		if err := os.Mkdir(parentDir, 0755); err != nil {
 			if opts.CgroupRoot == "" && errors.Is(err, os.ErrPermission) {
 				return nil, fmt.Errorf("%w: cannot create parent dir %s: %v", ErrCgroupUnavailable, parentDir, err)
@@ -181,28 +198,34 @@ func NewWorkerPool(opts *WorkerPoolOptions) (*WorkerPool, error) {
 		}
 	}
 
-	useCpuset, err := enableControllers(parentDir, opts)
+	optsCopy := *opts
+	cpus := resolveAvailableCPUs(parentDir, root, selfCgroupFile, optsCopy.NumCPUs)
+	if len(cpus) > 0 && len(cpus) < optsCopy.NumCPUs {
+		optsCopy.NumCPUs = len(cpus)
+	}
+
+	useCpuset, err := enableControllers(parentDir, &optsCopy)
 	if err != nil {
 		scope.stop()
 		removeCgroupDir(parentDir, false)
-		if rootless {
+		if delegated {
 			return nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
 		}
 		return nil, err
 	}
 
-	optsCopy := *opts
 	pool := &WorkerPool{
 		parentDir: parentDir,
 		opts:      &optsCopy,
+		cpus:      cpus,
 		useCpuset: useCpuset,
 		scope:     scope,
 	}
-	for i := range opts.Parallelism {
-		wc, err := createWorkerCgroup(parentDir, i, opts, useCpuset)
+	for i := range optsCopy.Parallelism {
+		wc, err := createWorkerCgroup(parentDir, i, &optsCopy, useCpuset, cpus)
 		if err != nil {
 			pool.Close()
-			if rootless {
+			if delegated {
 				return nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
 			}
 			return nil, err
@@ -293,8 +316,8 @@ func (b *limitedBuffer) String() string {
 // startScopeHolder spawns systemd-run --user --scope -p Delegate=yes with
 // positional parameters (no shell interpolation) and waits up to
 // scopeStartTimeout for the holder shell to report its scope directory.
-func startScopeHolder(runPath, root, procFile string) (*scopeHolder, string, error) {
-	unitName := fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1))
+func startScopeHolder(runPath, root, procFile, poolPrefix string) (*scopeHolder, string, error) {
+	unitName := fmt.Sprintf("%s-%d-%d", poolPrefix, os.Getpid(), poolSeq.Add(1))
 	// Use "0" (cgroup v2's self-PID token) rather than "$$" because systemd-run
 	// interprets "$$" in unit command arguments as a specifier escape for literal "$".
 	const holderScript = `cg="$1$(awk '/^0::/{sub(/^0::/,""); print}' "$2")"; mkdir -p "$cg/init" && echo 0 > "$cg/init/cgroup.procs" && printf '%s\n' "$cg" && read _`
@@ -382,11 +405,16 @@ func hasCgroupController(path, want string) bool {
 	return false
 }
 
+func hasRequiredCgroupControllers(path string) bool {
+	return hasCgroupController(path, "memory") &&
+		(hasCgroupController(path, "cpu") || hasCgroupController(path, "cpuset"))
+}
+
 // tryDirectDelegatedParentCgroup supports container environments (such as
 // dev/docker/) where the entrypoint already delegated a cgroup v2 parent
 // (e.g. /sys/fs/cgroup/builder.slice) and placed the caller in a child leaf
 // scope (e.g. builder.slice/session.scope) without systemd-run.
-func tryDirectDelegatedParentCgroup(root, callerDir string) (string, bool) {
+func tryDirectDelegatedParentCgroup(root, callerDir, poolPrefix string) (string, bool) {
 	if !isStrictSubdir(root, callerDir) {
 		return "", false
 	}
@@ -397,38 +425,53 @@ func tryDirectDelegatedParentCgroup(root, callerDir string) (string, bool) {
 	if !isWritableFile(filepath.Join(delegatedBase, "cgroup.procs")) {
 		return "", false
 	}
-	if !hasCgroupController(filepath.Join(delegatedBase, "cgroup.controllers"), "memory") {
+	if !hasRequiredCgroupControllers(filepath.Join(delegatedBase, "cgroup.controllers")) {
 		return "", false
 	}
 	enableRootControllers(filepath.Join(delegatedBase, "cgroup.subtree_control"))
 
-	parentDir := filepath.Join(delegatedBase, fmt.Sprintf("vector-seeds-%d-%d", os.Getpid(), poolSeq.Add(1)))
+	parentDir := filepath.Join(delegatedBase, fmt.Sprintf("%s-%d-%d", poolPrefix, os.Getpid(), poolSeq.Add(1)))
 	if err := os.Mkdir(parentDir, 0755); err != nil {
 		return "", false
 	}
 	// On real kernel cgroupfs, mkdir populates parentDir/cgroup.controllers.
-	// If present and missing "memory", clean up and fall back to systemd-run.
+	// If present and missing required controllers, clean up and fall back.
 	parentCtls := filepath.Join(parentDir, "cgroup.controllers")
-	if _, err := os.Stat(parentCtls); err == nil && !hasCgroupController(parentCtls, "memory") {
+	if _, err := os.Stat(parentCtls); err == nil && !hasRequiredCgroupControllers(parentCtls) {
 		_ = removeCgroupDir(parentDir, false)
 		return "", false
 	}
 	return parentDir, true
 }
 
-// createRootlessParentCgroup first tries a directly delegated parent cgroup
-// (e.g. inside containers without systemd), then falls back to spawning a
-// transient delegated systemd user scope whose holder moves into <scope>/init.
-func createRootlessParentCgroup(root string) (string, *scopeHolder, error) {
+func resolveSelfCgroupDir(root string) (string, error) {
 	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
-		return "", nil, fmt.Errorf("%w: cgroup.controllers missing: %v", ErrCgroupUnavailable, err)
+		return "", fmt.Errorf("cgroup.controllers missing: %v", err)
 	}
 	callerRel, err := readSelfCgroupRel(selfCgroupFile)
 	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, filepath.FromSlash(callerRel)), nil
+}
+
+func tryDelegatedParentFromSelf(root, poolPrefix string) (string, bool) {
+	callerDir, err := resolveSelfCgroupDir(root)
+	if err != nil {
+		return "", false
+	}
+	return tryDirectDelegatedParentCgroup(root, callerDir, poolPrefix)
+}
+
+// createRootlessParentCgroup first tries a directly delegated parent cgroup
+// (e.g. inside containers without systemd), then falls back to spawning a
+// transient delegated systemd user scope whose holder moves into <scope>/init.
+func createRootlessParentCgroup(root, poolPrefix string) (string, *scopeHolder, error) {
+	callerDir, err := resolveSelfCgroupDir(root)
+	if err != nil {
 		return "", nil, fmt.Errorf("%w: %v", ErrCgroupUnavailable, err)
 	}
-	callerDir := filepath.Join(root, filepath.FromSlash(callerRel))
-	if parentDir, ok := tryDirectDelegatedParentCgroup(root, callerDir); ok {
+	if parentDir, ok := tryDirectDelegatedParentCgroup(root, callerDir, poolPrefix); ok {
 		return parentDir, nil, nil
 	}
 
@@ -437,7 +480,7 @@ func createRootlessParentCgroup(root string) (string, *scopeHolder, error) {
 		return "", nil, fmt.Errorf("%w: %s not found: %v", ErrCgroupUnavailable, systemdRunBin, err)
 	}
 
-	sh, scopeDir, err := startScopeHolder(runPath, root, selfCgroupFile)
+	sh, scopeDir, err := startScopeHolder(runPath, root, selfCgroupFile, poolPrefix)
 	if err != nil {
 		return "", nil, err
 	}
@@ -505,7 +548,7 @@ func enableRootControllers(subtreeControlPath string) {
 
 // createWorkerCgroup creates a single worker cgroup directory with
 // memory, cpu, and optional cpuset limits, and returns an open fd.
-func createWorkerCgroup(parentDir string, index int, opts *WorkerPoolOptions, useCpuset bool) (*workerCgroup, error) {
+func createWorkerCgroup(parentDir string, index int, opts *WorkerPoolOptions, useCpuset bool, availCPUs []int) (*workerCgroup, error) {
 	dir := filepath.Join(parentDir, fmt.Sprintf("worker-%d", index))
 	if err := os.Mkdir(dir, 0755); err != nil {
 		return nil, fmt.Errorf("cgroups: failed to create worker-%d dir: %w", index, err)
@@ -524,7 +567,7 @@ func createWorkerCgroup(parentDir string, index int, opts *WorkerPoolOptions, us
 		// cpuset pins workers to specific cores, which already limits
 		// CPU usage and provides cache locality.  cpu.max bandwidth
 		// throttling is only needed as a fallback.
-		if err := writeCpusetPinning(dir, index, opts); err != nil {
+		if err := writeCpusetPinningForCPUs(dir, index, opts, availCPUs); err != nil {
 			return nil, err
 		}
 	} else {
@@ -565,18 +608,27 @@ func writeCPUQuota(dir string, index int, opts *WorkerPoolOptions) error {
 	return writeCPUQuotaValue(dir, index, cpuQuota, "")
 }
 
-func writeCpusetRange(dir string, index, cpuStart, cpuEnd int, suffix string) error {
+func writeCpusetList(dir string, index int, cpus []int, suffix string) error {
 	path := filepath.Join(dir, "cpuset.cpus")
-	if err := os.WriteFile(path, fmt.Appendf(nil, "%d-%d", cpuStart, cpuEnd), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(formatCPUSet(cpus)), 0644); err != nil {
 		return fmt.Errorf("cgroups: failed to write cpuset.cpus%s for worker-%d: %w", suffix, index, err)
 	}
 	return nil
 }
 
 func writeCpusetPinning(dir string, index int, opts *WorkerPoolOptions) error {
+	return writeCpusetPinningForCPUs(dir, index, opts, nil)
+}
+
+func writeCpusetPinningForCPUs(dir string, index int, opts *WorkerPoolOptions, availCPUs []int) error {
+	if len(availCPUs) == 0 {
+		availCPUs = syntheticCPUs(opts.NumCPUs)
+	}
+	numCPUs := len(availCPUs)
+
 	// Base cores per worker (strict partition).
-	baseCPUs := opts.NumCPUs / opts.Parallelism
-	extraCPUs := opts.NumCPUs % opts.Parallelism
+	baseCPUs := numCPUs / opts.Parallelism
+	extraCPUs := numCPUs % opts.Parallelism
 
 	// Apply the multiplier and clamp to total available cores.
 	multiplier := opts.CoresMultiplier
@@ -590,7 +642,7 @@ func writeCpusetPinning(dir string, index int, opts *WorkerPoolOptions) error {
 
 	effective := min(
 		max(int(math.Round(float64(baseForWorker)*multiplier)), 1),
-		opts.NumCPUs,
+		numCPUs,
 	)
 
 	// Compute the start position from strict partitioning, then centre
@@ -601,17 +653,17 @@ func writeCpusetPinning(dir string, index int, opts *WorkerPoolOptions) error {
 	cpuStart := strictMid - effective/2
 	cpuEnd := cpuStart + effective - 1
 
-	// Clamp to [0, NumCPUs-1].
+	// Clamp to [0, numCPUs-1].
 	if cpuStart < 0 {
 		cpuStart = 0
 		cpuEnd = effective - 1
 	}
-	if cpuEnd >= opts.NumCPUs {
-		cpuEnd = opts.NumCPUs - 1
+	if cpuEnd >= numCPUs {
+		cpuEnd = numCPUs - 1
 		cpuStart = max(cpuEnd-effective+1, 0)
 	}
 
-	return writeCpusetRange(dir, index, cpuStart, cpuEnd, "")
+	return writeCpusetList(dir, index, availCPUs[cpuStart:cpuEnd+1], "")
 }
 
 func (p *WorkerPool) setWorkerResources(workerIndex int, boosted bool) error {
@@ -633,9 +685,9 @@ func (p *WorkerPool) setWorkerResources(workerIndex int, boosted bool) error {
 	}
 	if p.useCpuset {
 		if boosted {
-			return writeCpusetRange(w.dir, workerIndex, 0, p.opts.NumCPUs-1, " (boost)")
+			return writeCpusetList(w.dir, workerIndex, p.cpus, " (boost)")
 		}
-		return writeCpusetPinning(w.dir, workerIndex, p.opts)
+		return writeCpusetPinningForCPUs(w.dir, workerIndex, p.opts, p.cpus)
 	}
 	if boosted {
 		return writeCPUQuotaValue(w.dir, workerIndex, p.opts.NumCPUs*cpuPeriod, " (boost)")
