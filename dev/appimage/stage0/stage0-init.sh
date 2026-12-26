@@ -443,6 +443,15 @@ _run_check() {
             _die "${dev} mode is not 666 (got ${dev_mode})"
         fi
     done
+    if [[ ! -L /dev/fd ]] || [[ ! -d /dev/fd ]]; then
+        _die "/dev/fd symlink to directory is missing"
+    fi
+    local stdio_link=""
+    for stdio_link in /dev/stdin /dev/stdout /dev/stderr; do
+        if [[ ! -L "${stdio_link}" ]]; then
+            _die "${stdio_link} symlink is missing"
+        fi
+    done
     if [[ -d "${MATRIXOS_DIR}" ]]; then
         cd "${MATRIXOS_DIR}"
         ./vector/vector dev check
@@ -641,10 +650,13 @@ _emit_chroots_list() {
         return 0
     fi
     local raw=""
+    if ! raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector dev enter --list 2>/dev/null)"; then
+        echo "__MATRIXOS_CHROOTS="
+        return 0
+    fi
     local line=""
     local csv=""
     local entry_re='^[a-zA-Z0-9][a-zA-Z0-9._-]*:(done|partial)$'
-    raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector dev enter --list 2>/dev/null || true)"
     while IFS= read -r line; do
         line="${line%$'\r'}"
         if [[ -z "${line}" ]] || [[ "${line}" == *..* ]] || ! [[ "${line}" =~ ${entry_re} ]]; then
@@ -668,9 +680,16 @@ _run_enter() {
     fi
     _apply_config_and_keys
     stty rows "${ENTER_ROWS}" cols "${ENTER_COLS}" </dev/ttyS0 2>/dev/null || true
+    local rc=0
     TERM="${ENTER_TERM}" COLORTERM="truecolor" \
         setsid --wait --ctty /bin/bash -c 'cd -- "$1" && exec ./vector/vector dev enter "$2"' \
-        _ "${MATRIXOS_DIR}" "${ENTER_TARGET}" </dev/ttyS0 >/dev/ttyS0 2>&1
+        _ "${MATRIXOS_DIR}" "${ENTER_TARGET}" </dev/ttyS0 >/dev/ttyS0 2>&1 || rc="${?}"
+    if [[ "${rc}" -ne 0 ]]; then
+        printf '\r\n[stage0] Failed to enter chroot '\''%s'\'' (exit %s). Press Enter to close (auto-closing in 10s)...\r\n' \
+            "${ENTER_TARGET}" "${rc}" >/dev/ttyS0 2>/dev/null || true
+        read -r -t 10 _ </dev/ttyS0 2>/dev/null || true
+        return "${rc}"
+    fi
 }
 
 _live_shell_loop() {
@@ -736,7 +755,10 @@ _resolve_workspace_cfg_dir() {
     local raw=""
     local line=""
     local val=""
-    raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector cfg get "${key}" 2>/dev/null || true)"
+    if ! raw="$(cd "${MATRIXOS_DIR}" && ./vector/vector cfg get "${key}" 2>/dev/null)"; then
+        echo "${fallback}"
+        return 0
+    fi
     while IFS= read -r line || [[ -n "${line}" ]]; do
         line="${line%$'\r'}"
         case "${line}" in

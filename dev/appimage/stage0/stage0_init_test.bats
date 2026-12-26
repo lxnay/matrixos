@@ -560,3 +560,26 @@ EOF
 
     PATH="${orig_path}"
 }
+
+@test "_emit_chroots_list and _resolve_workspace_cfg_dir ignore stdout on non-zero vector exit" {
+    WORKSPACE="${TMPDIR_TEST}/ws"
+    MATRIXOS_DIR="${WORKSPACE}/matrixos"
+    mkdir -p "${MATRIXOS_DIR}/vector"
+
+    cat > "${MATRIXOS_DIR}/vector/vector" <<'EOF'
+#!/bin/bash
+echo "Usage: vector dev enter [--list | ...]"
+echo "bedrock-20261221:done"
+echo "Imager.ImagesDir=bogus"
+exit 2
+EOF
+    chmod +x "${MATRIXOS_DIR}/vector/vector"
+
+    run _emit_chroots_list
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "__MATRIXOS_CHROOTS=" ]
+
+    run _resolve_workspace_cfg_dir "Imager.ImagesDir" "${MATRIXOS_DIR}/out/images"
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "${MATRIXOS_DIR}/out/images" ]
+}
