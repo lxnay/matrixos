@@ -3,14 +3,13 @@ package releaser
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"matrixos/vector/lib/config"
-	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/runner"
 	"matrixos/vector/lib/validation"
@@ -366,13 +365,6 @@ func TestPostCleanShrink_PrintsStartAndEndMessages(t *testing.T) {
 }
 
 func TestPostCleanShrink_MountSetupFailure(t *testing.T) {
-	// Mock Mount to fail so Setup returns an error.
-	origMount := filesystems.Mount
-	filesystems.Mount = func(source, target, fstype string, flags uintptr, data string) error {
-		return fmt.Errorf("mock mount failure")
-	}
-	t.Cleanup(func() { filesystems.Mount = origMount })
-
 	imageDir := t.TempDir()
 
 	cfg := &config.MockConfig{Items: map[string][]string{}, Bools: map[string]bool{}}
@@ -566,6 +558,58 @@ func TestPostCleanShrink_ChrootRunFailure(t *testing.T) {
 	}
 	if !chrootRunCalled {
 		t.Error("expected ChrootRun to be called")
+	}
+}
+
+func TestPostCleanShrink_DisablesMergeSyncFeature(t *testing.T) {
+	mockMountSyscalls(t)
+
+	imageDir := t.TempDir()
+	devDir := t.TempDir()
+	initDir := filepath.Join(devDir, "build", "init")
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(initDir, "init.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var gotArgs []string
+	cfg := &config.MockConfig{
+		Items: map[string][]string{
+			"matrixOS.Root": {devDir},
+		},
+		Bools: map[string]bool{},
+	}
+	qa, _ := validation.New(cfg)
+	r := &Releaser{
+		ReleaserConfig: &ReleaserConfig{cfg: cfg},
+		ostree:         &ostree.MockOstree{},
+		chrootRunner: runner.ChrootRunFunc(func(c *runner.ChrootCmd) error {
+			gotArgs = append([]string(nil), c.Args...)
+			return nil
+		}),
+		qa:       qa,
+		imageDir: imageDir,
+	}
+	r.SetStdout(&bytes.Buffer{})
+	r.SetStderr(&bytes.Buffer{})
+
+	if err := r.PostCleanShrink(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	joined := ""
+	for _, a := range gotArgs {
+		joined += a + "\n"
+	}
+	wantCmd := `FEATURES="${FEATURES:+${FEATURES} }-merge-sync" emerge "$@"`
+	if !strings.Contains(joined, wantCmd) {
+		t.Fatalf("expected PostCleanShrink chroot args to contain %q, got %q", wantCmd, gotArgs)
+	}
+	for _, flag := range []string{"--depclean", "--with-bdeps=n", "--complete-graph"} {
+		if !strings.Contains(joined, flag+"\n") {
+			t.Fatalf("expected PostCleanShrink chroot args to contain %q, got %q", flag, gotArgs)
+		}
 	}
 }
 

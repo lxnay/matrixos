@@ -4,16 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"sync"
-)
 
-// ansiStripRe matches all common ANSI escape sequences: CSI, DCS, and OSC.
-var ansiStripRe = regexp.MustCompile(
-	`\x1b\[[0-9;?]*[a-zA-Z]` + // CSI sequences (including SGR)
-		`|\x1bP[^\x1b]*\x1b\\` + // DCS (Device Control Strings)
-		`|\x1b\][^\x07]*\x07`, // OSC (Operating System Commands)
+	"matrixos/vector/lib/worker"
 )
 
 var (
@@ -107,7 +101,7 @@ func (w *styledWriter) writeToLog(content string) {
 	if w.logDest == nil {
 		return
 	}
-	stripped := ansiStripRe.ReplaceAllString(content, "")
+	stripped := worker.StripANSI(content)
 	globalLogMu.Lock()
 	_, _ = io.WriteString(w.logDest, stripped)
 	globalLogMu.Unlock()
@@ -195,7 +189,7 @@ func (w *styledWriter) cleanLine(line string) string {
 	if w.isTTY {
 		return line
 	}
-	return ansiStripRe.ReplaceAllString(line, "")
+	return worker.StripANSI(line)
 }
 
 // writeDestComplete writes a complete (or flushed) line to w.dest under the

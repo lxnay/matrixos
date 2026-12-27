@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/runner"
 	"matrixos/vector/lib/seeder"
 	"os"
 	"path/filepath"
@@ -40,6 +41,27 @@ func sortChrootDirs(dirs []string) []string {
 
 type SeedsCleaner struct {
 	baseCleaner
+	removeDirFn func(path string) error
+}
+
+var (
+	seedsNeedsUserNS = runner.NeedsUserNS
+	seedsUserNSRun   = runner.UserNSRun
+)
+
+func (c *SeedsCleaner) removeSeedDir(path string) error {
+	if c.removeDirFn != nil {
+		return c.removeDirFn(path)
+	}
+	if !seedsNeedsUserNS() {
+		return os.RemoveAll(path)
+	}
+	return seedsUserNSRun(&runner.Cmd{
+		Name:   "rm",
+		Args:   []string{"-rf", "--", path},
+		Stdout: c.stdout,
+		Stderr: c.stderr,
+	})
 }
 
 func (c *SeedsCleaner) Name() string {
@@ -104,7 +126,7 @@ func (c *SeedsCleaner) Run() error {
 		if err != nil {
 			fmt.Fprintf(
 				c.stderr,
-				"[%s] Unable to parse params: %v",
+				"[%s] Unable to parse params: %v\n",
 				info.Name, err,
 			)
 			continue
@@ -113,7 +135,7 @@ func (c *SeedsCleaner) Run() error {
 		if params.LatestAvailableChrootDir == "" {
 			fmt.Fprintf(
 				c.stderr,
-				"[%s] A latest available chroot dir variable does not exist. Skipping ...",
+				"[%s] A latest available chroot dir variable does not exist. Skipping ...\n",
 				info.Name,
 			)
 			continue
@@ -129,7 +151,7 @@ func (c *SeedsCleaner) Run() error {
 		if len(consideredDirs) == 0 {
 			fmt.Fprintf(
 				c.stderr,
-				"[%s] No chroot dirs exist. Skipping ...",
+				"[%s] No chroot dirs exist. Skipping ...\n",
 				info.Name,
 			)
 			continue
@@ -222,7 +244,7 @@ func (c *SeedsCleaner) Run() error {
 		}
 
 		fmt.Fprintf(c.stdout, "Removing: %s\n", path)
-		if err := os.RemoveAll(path); err != nil {
+		if err := c.removeSeedDir(path); err != nil {
 			errors = append(errors, err)
 			fmt.Fprintf(
 				c.stderr, "Failed to remove path %s: %v. Continuing ...\n",

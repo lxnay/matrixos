@@ -134,7 +134,7 @@ func (g *GrubBootloader) BootArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	efiPartUUID, err := filesystems.DevicePartUUID(im.efiDevice)
+	efiPartUUID, err := im.efiPartUUID()
 	if err != nil {
 		return nil, fmt.Errorf("unable to get PARTUUID of EFI partition: %w", err)
 	}
@@ -142,7 +142,7 @@ func (g *GrubBootloader) BootArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	bootPartUUID, err := filesystems.DevicePartUUID(im.bootDevice)
+	bootPartUUID, err := im.bootPartUUID()
 	if err != nil {
 		return nil, fmt.Errorf("unable to get PARTUUID of boot partition: %w", err)
 	}
@@ -160,57 +160,78 @@ func (g *GrubBootloader) Install() error {
 		return err
 	}
 
-	im.Print("Installing bootloader ...\n")
+	im.Print("Installing GRUB/shim files directly into ESP/boot ...\n")
 
-	osName, err := im.OsName()
-	if err != nil {
-		return fmt.Errorf("failed to determine OS name: %w", err)
+	fontsDir := filepath.Join(im.bootfsMount, "grub", "fonts")
+	for _, dir := range []string{info.efibootDir, fontsDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("failed to create %s: %w", dir, err)
+		}
 	}
 
-	err = im.chroot(
-		info.chrootEnv,
-		"/usr/bin/grub-install",
-		[]string{
-			"--target=x86_64-efi",
-			"--directory=/usr/lib/grub/x86_64-efi",
-			"--efi-directory=" + info.efiRoot,
-			"--boot-directory=" + info.bootRoot,
-			"--themes=" + osName + "-theme",
-			"--removable",
-			"--modules=ext2 btrfs gzio part_gpt fat part_msdos all_video",
-			im.devicePath,
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("grub-install failed: %w", err)
+	srcGrub := filepath.Join(im.rootfs, "usr", "lib", "grub", "grub-x86_64.efi.signed")
+	if !filesystems.FileExists(srcGrub) {
+		im.PrintWarning("signed GRUB binary not found at %s, falling back to unsigned\n", srcGrub)
+		srcGrub = filepath.Join(im.rootfs, "usr", "lib", "grub", "grub-x86_64.efi")
+	}
+	dstGrub := filepath.Join(info.efibootDir, "GRUBX64.EFI")
+	if err := filesystems.CopyFile(srcGrub, dstGrub); err != nil {
+		return fmt.Errorf("failed to copy GRUB EFI binary: %w", err)
 	}
 
-	// Verify BOOTX64.EFI was created.
-	if _, err := verifyEfiExecutable(info.efibootDir, info.efiExe, "grub-install"); err != nil {
-		return err
-	}
-
-	// Replace unsigned GRUBX64.EFI with the signed one.
-	grubx64efi := filepath.Join(info.efibootDir, "GRUBX64.EFI")
-	im.Print("Removing existing %s as it's not signed ...\n", grubx64efi)
-	os.Remove(grubx64efi)
-
-	signedGrubx64efi := filepath.Join(im.rootfs, "usr", "lib", "grub", "grub-x86_64.efi.signed")
-	im.Print("Moving %s to %s\n", signedGrubx64efi, grubx64efi)
-	if err := filesystems.Move(signedGrubx64efi, grubx64efi); err != nil {
-		return fmt.Errorf("failed to move signed grub binary: %w", err)
-	}
-
-	// Copy the shim binaries onto the EFI BOOT dir. shim is grub-specific:
-	// it overrides BOOTX64.EFI so that, on SecureBoot, the firmware launches
-	// shim which in turn chain-loads grubx64.efi. Other bootloaders (e.g.
-	// systemd-boot) must NOT have shim copied over their own BOOTX64.EFI.
 	shimDir := filepath.Join(im.rootfs, "usr", "share", "shim")
-	im.Print("Copying shim for Secureboot from %s to %s ...\n", shimDir, info.efibootDir)
-	if err := filesystems.CopyDirPreserve(shimDir, info.efibootDir); err != nil {
+	if err := copyRegularFiles(shimDir, info.efibootDir, nil); err != nil {
 		return fmt.Errorf("failed to copy shim binaries from %s: %w", shimDir, err)
 	}
 
+	fontSrc := filepath.Join(im.rootfs, "usr", "share", "grub", "unicode.pf2")
+	if filesystems.FileExists(fontSrc) {
+		if err := filesystems.CopyFile(fontSrc, filepath.Join(fontsDir, "unicode.pf2")); err != nil {
+			return fmt.Errorf("failed to copy GRUB unicode font: %w", err)
+		}
+	}
+
+	modsSrc := filepath.Join(im.rootfs, "usr", "lib", "grub", "x86_64-efi")
+	if filesystems.DirectoryExists(modsSrc) {
+		modsDst := filepath.Join(im.bootfsMount, "grub", "x86_64-efi")
+		skipModules := func(name string) bool { return strings.HasSuffix(name, ".module") }
+		if err := copyRegularFiles(modsSrc, modsDst, skipModules); err != nil {
+			return fmt.Errorf("failed to copy GRUB x86_64-efi modules: %w", err)
+		}
+	}
+
+	_, err = verifyEfiExecutable(info.efibootDir, info.efiExe, "grub install")
+	return err
+}
+
+// copyRegularFiles copies regular files from srcDir to dstDir without setting
+// xattrs (safe on mounted FAT32 partitions), skipping entries matched by skip.
+func copyRegularFiles(srcDir, dstDir string, skip func(name string) bool) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if skip != nil && skip(name) {
+			continue
+		}
+		if entry.IsDir() {
+			if err := copyRegularFiles(filepath.Join(srcDir, name), filepath.Join(dstDir, name), skip); err != nil {
+				return err
+			}
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if err := filesystems.CopyFile(filepath.Join(srcDir, name), filepath.Join(dstDir, name)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

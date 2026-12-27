@@ -5,9 +5,108 @@ package runner
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 )
+
+// InUserNSEnvVar marks a process that has already re-executed into an
+// unprivileged multi-UID user namespace.
+const InUserNSEnvVar = "MATRIXOS_IN_USERNS"
+
+var (
+	// getEuid returns the effective user ID. Replaceable in unit tests.
+	getEuid = os.Geteuid
+	// getEnv looks up an environment variable. Replaceable in unit tests.
+	getEnv = os.Getenv
+	// executablePath returns the path to the current executable. Replaceable in unit tests.
+	executablePath = os.Executable
+	// lookPath searches PATH for an executable. Replaceable in unit tests.
+	lookPath = exec.LookPath
+	// execSyscall replaces the current process image. Replaceable in unit tests.
+	execSyscall = syscall.Exec
+	// processArgs returns the process command-line arguments. Replaceable in unit tests.
+	processArgs = func() []string { return os.Args }
+	// processEnviron returns the process environment. Replaceable in unit tests.
+	processEnviron = os.Environ
+
+	userNSFlags = []string{
+		"--user",
+		"--map-auto",
+		"--map-root-user",
+		"--setgroups=allow",
+	}
+)
+
+// NeedsUserNS reports whether the caller is unprivileged on the host and must
+// enter a multi-UID user namespace to gain namespace/uid-mapping capabilities.
+func NeedsUserNS() bool {
+	return getEuid() != 0
+}
+
+// InUserNS reports whether the current process has already re-executed into a
+// rootless multi-UID user namespace.
+func InUserNS() bool {
+	return getEnv(InUserNSEnvVar) == "1"
+}
+
+// UserNSArgs builds the unshare argument list to run name [args...] inside
+// a multi-UID user namespace where the caller maps to UID/GID 0 and
+// subordinate IDs from /etc/subuid and /etc/subgid map to 1..65535.
+func UserNSArgs(name string, args []string) []string {
+	out := make([]string, 0, len(userNSFlags)+2+len(args))
+	out = append(out, userNSFlags...)
+	out = append(out, "--", name)
+	out = append(out, args...)
+	return out
+}
+
+// withEnvVar returns a copy of base with existing entries for key removed and
+// key=val appended. It never mutates base.
+func withEnvVar(base []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+val)
+}
+
+// ReexecInUserNS replaces the current process with itself inside a multi-UID
+// user namespace when running as a non-root user. It returns nil immediately
+// when NeedsUserNS() is false, and refuses to loop if InUserNSEnvVar is
+// already set while euid is non-zero.
+func ReexecInUserNS() error {
+	if !NeedsUserNS() {
+		return nil
+	}
+	if InUserNS() {
+		return fmt.Errorf(
+			"%s=1 is set while euid=%d; refusing to loop user namespace re-exec",
+			InUserNSEnvVar, getEuid(),
+		)
+	}
+	// Resolve the real binary path before execve; /proc/self/exe would point to
+	// unshare after unshare starts.
+	exe, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("failed to resolve executable path: %w", err)
+	}
+	unsharePath, err := lookPath("unshare")
+	if err != nil {
+		return fmt.Errorf("failed to locate unshare: %w", err)
+	}
+	var childArgs []string
+	if args := processArgs(); len(args) > 1 {
+		childArgs = args[1:]
+	}
+	argv := append([]string{unsharePath}, UserNSArgs(exe, childArgs)...)
+	env := withEnvVar(processEnviron(), InUserNSEnvVar, "1")
+	return execSyscall(unsharePath, argv, env)
+}
 
 // Cmd describes an external command to execute. Zero-value fields are
 // treated as "inherit from parent" or "not set":
@@ -57,6 +156,28 @@ var Run Func = func(c *Cmd) error {
 	return cmd.Run()
 }
 
+// UserNSRun executes c inside a multi-UID user namespace when the caller
+// needs one (unprivileged host user), or directly via Run when running as
+// host root or already inside a multi-UID user namespace.
+var UserNSRun Func = func(c *Cmd) error {
+	if !NeedsUserNS() {
+		return Run(c)
+	}
+	if c.Name == "" {
+		return fmt.Errorf("missing command name parameter")
+	}
+	return Run(&Cmd{
+		Name:        "unshare",
+		Args:        UserNSArgs(c.Name, c.Args),
+		Dir:         c.Dir,
+		Env:         c.Env,
+		Stdin:       c.Stdin,
+		Stdout:      c.Stdout,
+		Stderr:      c.Stderr,
+		SysProcAttr: c.SysProcAttr,
+	})
+}
+
 // Output is the default OutputFunc implementation. It executes the named
 // program and returns its standard output, mirroring (*exec.Cmd).Output().
 var Output OutputFunc = func(c *Cmd) ([]byte, error) {
@@ -66,7 +187,7 @@ var Output OutputFunc = func(c *Cmd) ([]byte, error) {
 // chrootArgs builds the unshare argument list for running a command inside
 // a chroot. It preserves the exact invocation pattern:
 //
-//	unshare --pid --fork --kill-child --mount --uts --ipc --wd=<Dir> \
+//	unshare --pid --fork --kill-child --mount --uts --ipc --cgroup --wd=<Dir> \
 //	    --mount-proc=<chrootDir>/proc chroot <chrootDir> <chrootExec> [args...]
 func chrootArgs(c *ChrootCmd) ([]string, error) {
 	if c.ChrootDir == "" {
@@ -81,18 +202,20 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 		dirArgs = []string{"--wd", c.Dir}
 	}
 
-	unshareArgs := []string{
+	var unshareArgs []string
+	if NeedsUserNS() {
+		unshareArgs = append(unshareArgs, userNSFlags...)
+	}
+	unshareArgs = append(unshareArgs,
 		"--pid",
 		"--fork",
 		"--kill-child",
 		"--mount",
 		"--uts",
 		"--ipc",
-		fmt.Sprintf("--mount-proc=%s/proc", c.ChrootDir),
-	}
-	if c.SysProcAttr != nil && c.SysProcAttr.UseCgroupFD {
-		unshareArgs = append(unshareArgs, "--cgroup")
-	}
+		"--mount-proc="+c.ChrootDir+"/proc",
+		"--cgroup",
+	)
 	unshareArgs = append(unshareArgs, dirArgs...)
 
 	chrootExec := c.ChrootExec
@@ -116,8 +239,7 @@ func chrootArgs(c *ChrootCmd) ([]string, error) {
 // ChrootCmd describes a command to execute inside a chroot via unshare.
 // It embeds Cmd (where Name is the executable to run inside the chroot)
 // and adds the chroot-specific ChrootDir field. The unshare argument
-// list is built automatically by the default ChrootRun / ChrootOutput
-// implementations.
+// list is built automatically by the default ChrootRun implementation.
 type ChrootCmd struct {
 	Cmd
 	// ChrootExec is the executable to run to effectively "chroot".
@@ -143,10 +265,6 @@ type ChrootCmd struct {
 // via unshare, wiring stdin/stdout/stderr to the supplied writers.
 type ChrootRunFunc func(cmd *ChrootCmd) error
 
-// ChrootOutputFunc is a function type that executes a command inside a chroot
-// via unshare and returns its standard output.
-type ChrootOutputFunc func(cmd *ChrootCmd) ([]byte, error)
-
 // ChrootRun is the default ChrootRunFunc implementation.
 var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 	uArgs, err := chrootArgs(c)
@@ -160,21 +278,6 @@ var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 		Stdin:       c.Stdin,
 		Stdout:      c.Stdout,
 		Stderr:      c.Stderr,
-		SysProcAttr: c.SysProcAttr,
-	})
-}
-
-// ChrootOutput is the default ChrootOutputFunc implementation.
-var ChrootOutput ChrootOutputFunc = func(c *ChrootCmd) ([]byte, error) {
-	uArgs, err := chrootArgs(c)
-	if err != nil {
-		return nil, err
-	}
-	return Output(&Cmd{
-		Name:        "unshare",
-		Args:        uArgs,
-		Env:         c.Env,
-		Stdin:       c.Stdin,
 		SysProcAttr: c.SysProcAttr,
 	})
 }

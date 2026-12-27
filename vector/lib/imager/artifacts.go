@@ -29,7 +29,7 @@ func (im *Imager) buildImagePath(suffix string) (string, error) {
 // cleanAndStripRef cleans a remote prefix and removes the -full suffix from the stored ref.
 func (im *Imager) cleanAndStripRef() (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 	return ostree.CleanAndStripRef(im.ostree)
 }
@@ -125,7 +125,7 @@ func (im *Imager) ExtractReleaseVersion() (string, error) {
 
 func (im *Imager) BuildImagePath() (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 	ref := ostree.CleanRemoteFromRef(im.ref)
 	suffix := refToSuffix(ref) + ".img"
@@ -134,7 +134,7 @@ func (im *Imager) BuildImagePath() (string, error) {
 
 func (im *Imager) BuildImagePathWithReleaseVersion(releaseVersion string) (string, error) {
 	if im.ref == "" {
-		return "", errors.New("missing ref, set Ref in NewImagerOptions")
+		return "", errors.New("missing ref, call SetRef first")
 	}
 	if releaseVersion == "" {
 		return "", errors.New("missing releaseVersion parameter")
@@ -144,22 +144,61 @@ func (im *Imager) BuildImagePathWithReleaseVersion(releaseVersion string) (strin
 	return im.buildImagePath(suffix)
 }
 
+func compressorExtension(bin string) string {
+	switch filepath.Base(bin) {
+	case "zstd":
+		return ".zst"
+	case "xz":
+		return ".xz"
+	case "gzip":
+		return ".gz"
+	case "bzip2":
+		return ".bz2"
+	default:
+		return "." + filepath.Base(bin)
+	}
+}
+
+func (im *Imager) compressorParts() ([]string, error) {
+	compressor, err := im.Compressor()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get compressor: %w", err)
+	}
+	if compressor == "" {
+		return nil, errors.New("missing compressor parameter")
+	}
+	parts := strings.Fields(compressor)
+	if len(parts) == 0 {
+		return nil, errors.New("invalid compressor parameters: empty command")
+	}
+	return parts, nil
+}
+
 func (im *Imager) CompressedImagePath() (string, error) {
 	if err := im.validateImageModeForCreation(); err != nil {
 		return "", err
 	}
-	compressor, err := im.Compressor()
+	parts, err := im.compressorParts()
 	if err != nil {
-		return "", fmt.Errorf("failed to get compressor: %w", err)
+		return "", err
 	}
-	if compressor == "" {
-		return "", errors.New("missing compressor parameter")
+	return im.imagePath + compressorExtension(parts[0]), nil
+}
+
+func (im *Imager) runInWorkerCgroup(cmd *runner.Cmd) error {
+	if im.acquireSysProcAttr != nil {
+		attr, release := im.acquireSysProcAttr()
+		if release != nil {
+			defer release()
+		}
+		if attr == nil {
+			return errors.New("worker cgroup unavailable")
+		}
+		cmdCopy := *cmd
+		cmdCopy.SysProcAttr = attr
+		cmd = &cmdCopy
 	}
-	parts := strings.Fields(compressor)
-	if len(parts) == 0 {
-		return "", errors.New("invalid compressor parameters: empty command")
-	}
-	return im.imagePath + "." + parts[0], nil
+	return im.runner(cmd)
 }
 
 func (im *Imager) CompressImage() error {
@@ -167,11 +206,10 @@ func (im *Imager) CompressImage() error {
 	if err != nil {
 		return err
 	}
-	compressor, err := im.Compressor()
+	parts, err := im.compressorParts()
 	if err != nil {
-		return fmt.Errorf("failed to get compressor: %w", err)
+		return err
 	}
-	parts := strings.Fields(compressor)
 
 	args := append(parts[1:], im.imagePath)
 	cmd := &runner.Cmd{
@@ -180,7 +218,7 @@ func (im *Imager) CompressImage() error {
 		Stdout: im.Stdout(),
 		Stderr: im.Stderr(),
 	}
-	if err := im.runner(cmd); err != nil {
+	if err := im.runInWorkerCgroup(cmd); err != nil {
 		return fmt.Errorf("compression failed: %w", err)
 	}
 
@@ -188,6 +226,51 @@ func (im *Imager) CompressImage() error {
 		return fmt.Errorf("compressed image was not created at the expected path: %s", imagePathWithExt)
 	}
 	return nil
+}
+
+// CompressedRawImageExts returns the supported compressed raw image extensions.
+func CompressedRawImageExts() []string {
+	return []string{".img.zst", ".img.zstd", ".img.xz", ".img.gz", ".img.bz2"}
+}
+
+func formatSupportedRawExts(includeQcow2 bool) string {
+	exts := CompressedRawImageExts()
+	parts := make([]string, 0, len(exts)+2)
+	if includeQcow2 {
+		parts = append(parts, ".qcow2")
+	}
+	parts = append(parts, ".img")
+	parts = append(parts, exts...)
+	return strings.Join(parts, ", ")
+}
+
+// Qcow2OutputName returns the canonical .img.qcow2 basename for a raw or
+// compressed raw image filename (.img, .img.zst, .img.zstd, .img.xz, .img.gz, .img.bz2).
+func Qcow2OutputName(srcName string) (string, error) {
+	if srcName == "" || strings.ContainsAny(srcName, `/\`) {
+		return "", fmt.Errorf("invalid image filename %q", srcName)
+	}
+	base := srcName
+	for _, ext := range CompressedRawImageExts() {
+		if strings.HasSuffix(base, ext) {
+			base = strings.TrimSuffix(base, strings.TrimPrefix(ext, ".img"))
+			break
+		}
+	}
+	if !strings.HasSuffix(base, ".img") || len(base) <= len(".img") {
+		return "", fmt.Errorf("unsupported image format %q: expected %s", srcName, formatSupportedRawExts(false))
+	}
+	return base + ".qcow2", nil
+}
+
+// Qcow2ConvertArgs returns canonical qemu-img arguments to convert a raw image
+// into QCOW2 format.
+func Qcow2ConvertArgs(srcRaw, dstPath string, compress bool) []string {
+	args := []string{"convert", "-f", "raw"}
+	if compress {
+		args = append(args, "-c")
+	}
+	return append(args, "-O", "qcow2", "-p", srcRaw, dstPath)
 }
 
 func (im *Imager) Qcow2ImagePath() (string, error) {
@@ -202,17 +285,9 @@ func (im *Imager) CreateQcow2Image() error {
 		return err
 	}
 	qcow2Path, _ := im.Qcow2ImagePath()
-	return im.runner(&runner.Cmd{
-		Name: "qemu-img",
-		Args: []string{
-			"convert",
-			"-c",
-			"-O",
-			"qcow2",
-			"-p",
-			im.imagePath,
-			qcow2Path,
-		},
+	return im.runInWorkerCgroup(&runner.Cmd{
+		Name:   "qemu-img",
+		Args:   Qcow2ConvertArgs(im.imagePath, qcow2Path, true),
 		Stdout: im.Stdout(),
 		Stderr: im.Stderr(),
 	})
@@ -251,9 +326,21 @@ func (im *Imager) ShowFinalFilesystemInfo() error {
 		im.PrintWarning("WARNING: failed to list EFI directory tree: %v\n", err)
 	}
 
-	im.Print("Block devices on %s:\n", im.devicePath)
-	if err := filesystems.PrintBlockDeviceInfo(im.Stdout(), im.devicePath); err != nil {
-		im.PrintWarning("WARNING: failed to get block device info: %v\n", err)
+	if im.imageLayout != nil {
+		l := im.imageLayout
+		im.Print("Planned partition layout on %s:\n", im.imagePath)
+		im.Print("  p1 (EFI):  offset=%d size=%d UUID=%s PARTUUID=%s\n", l.efi.offsetBytes, l.efi.sizeBytes, l.efiFsUUID, l.efiPartUUID)
+		im.Print("  p2 (BOOT): offset=%d size=%d UUID=%s PARTUUID=%s\n", l.boot.offsetBytes, l.boot.sizeBytes, l.bootFsUUID, l.bootPartUUID)
+		if im.encrypted {
+			im.Print("  p3 (ROOT): offset=%d size=%d UUID=%s LUKS_UUID=%s PARTUUID=%s\n", l.root.offsetBytes, l.root.sizeBytes, l.rootFsUUID, l.luksUUID, l.rootPartUUID)
+		} else {
+			im.Print("  p3 (ROOT): offset=%d size=%d UUID=%s PARTUUID=%s\n", l.root.offsetBytes, l.root.sizeBytes, l.rootFsUUID, l.rootPartUUID)
+		}
+	} else {
+		im.Print("Block devices on %s:\n", im.devicePath)
+		if err := filesystems.PrintBlockDeviceInfo(im.Stdout(), im.devicePath); err != nil {
+			im.PrintWarning("WARNING: failed to get block device info: %v\n", err)
+		}
 	}
 
 	im.Print("Filesystem setup complete!\n")
@@ -272,9 +359,35 @@ func (im *Imager) ShowImageTestInfo(artifacts []string) error {
 		}
 	}
 
+	vmImage := im.imagePath
+	flashImage := im.imagePath
+	decompressCmd := ""
+	for _, a := range artifacts {
+		switch {
+		case strings.HasSuffix(a, ".img.qcow2"):
+			vmImage = a
+		case strings.HasSuffix(a, ".img.zst"), strings.HasSuffix(a, ".img.zstd"):
+			flashImage = a
+			decompressCmd = "zstd -dc"
+		case strings.HasSuffix(a, ".img.xz"):
+			flashImage = a
+			decompressCmd = "xz -dc"
+		case strings.HasSuffix(a, ".img.gz"):
+			flashImage = a
+			decompressCmd = "gzip -dc"
+		case strings.HasSuffix(a, ".img.bz2"):
+			flashImage = a
+			decompressCmd = "bzip2 -dc"
+		}
+	}
+
 	im.Print("How to test:\n")
-	im.Print("    # vector dev vm -image %s -memory 8G -interactive\n", im.imagePath)
+	im.Print("    # vector dev vm -image %s -memory 8G -interactive\n", vmImage)
 	im.Print("To move to a USB stick:\n")
-	im.Print("    xz -dc %s | dd of=/dev/sdX bs=4M conv=sparse,fsync status=progress\n", im.imagePath)
+	if decompressCmd != "" {
+		im.Print("    %s %s | dd of=/dev/sdX bs=4M conv=fsync status=progress\n", decompressCmd, flashImage)
+	} else {
+		im.Print("    dd if=%s of=/dev/sdX bs=4M conv=fsync status=progress\n", flashImage)
+	}
 	return nil
 }

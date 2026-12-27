@@ -25,9 +25,6 @@ type ISeederDetector interface {
 
 	// SetStderr replaces the writer used for filter-skip messages.
 	SetStderr(io.Writer)
-
-	// Stderr returns the current warning/error output writer.
-	Stderr() io.Writer
 }
 
 // SeederDetector discovers available seeders by walking the seeders directory
@@ -50,9 +47,6 @@ func NewSeederDetector(cfg config.IConfig) (*SeederDetector, error) {
 
 // SetStderr replaces the writer used for filter-skip messages.
 func (d *SeederDetector) SetStderr(w io.Writer) { d.stderr = w }
-
-// Stderr returns the current warning/error output writer.
-func (d *SeederDetector) Stderr() io.Writer { return d.stderr }
 
 // configItem retrieves a non-empty config string or returns an error.
 func (d *SeederDetector) configItem(key string) (string, error) {
@@ -195,11 +189,14 @@ func SeederNameWithoutOrderPrefix(name string) string {
 	return name
 }
 
-// checkExecutable verifies that path exists and has at least one execute permission bit set.
+// checkExecutable verifies that path is a regular file with at least one execute permission bit set.
 func checkExecutable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
 	}
 	if info.Mode()&0111 == 0 {
 		return fmt.Errorf("%s is not executable", path)

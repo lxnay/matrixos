@@ -41,7 +41,10 @@ func TestWorkerPool_ConcurrentCloseAndOperations(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 50 {
-			_ = pool.SysProcAttr(0)
+			attr, release := pool.AcquireSysProcAttr(0)
+			if attr != nil {
+				release()
+			}
 		}
 	}()
 	go func() {
@@ -93,10 +96,11 @@ func TestWorkerPool_CgroupFDHasCloseOnExec(t *testing.T) {
 	}
 	defer pool.Close()
 
-	attr := pool.SysProcAttr(0)
+	attr, release := pool.AcquireSysProcAttr(0)
 	if attr == nil {
 		t.Fatal("expected non-nil SysProcAttr")
 	}
+	defer release()
 	flags, err := unix.FcntlInt(uintptr(attr.CgroupFD), unix.F_GETFD, 0)
 	if err != nil {
 		t.Fatalf("F_GETFD: %v", err)

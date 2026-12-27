@@ -468,18 +468,19 @@ func TestTestImageWithScripts(t *testing.T) {
 	testDir := filepath.Join(testsDir, ref)
 	os.MkdirAll(testDir, 0755)
 
-	// Create a test script that succeeds.
-	scriptContent := "#!/bin/sh\nexit 0\n"
+	// Create the image file.
+	imagePath := filepath.Join(tmpDir, "test.img")
+	os.WriteFile(imagePath, []byte("fake image"), 0644)
+
+	// Create a test script that checks IMAGE_PATH points directly at imagePath
+	// (no temp copy) and exits 0.
+	scriptContent := "#!/bin/sh\ntest \"${IMAGE_PATH}\" = \"" + imagePath + "\"\n"
 	scriptPath := filepath.Join(testDir, "test1.sh")
 	os.WriteFile(scriptPath, []byte(scriptContent), 0755)
 
 	// Create a non-executable file to test the skip path.
 	nonExecPath := filepath.Join(testDir, "data.txt")
 	os.WriteFile(nonExecPath, []byte("not a script"), 0644)
-
-	// Create the image file.
-	imagePath := filepath.Join(tmpDir, "test.img")
-	os.WriteFile(imagePath, []byte("fake image"), 0644)
 
 	mo := &ostree.MockOstree{Ref_: ref}
 	im := newTestImager(cfg, mo)
@@ -496,9 +497,33 @@ func TestTestImageWithScripts(t *testing.T) {
 		t.Fatalf("TestImage() error: %v", err)
 	}
 
+	gotData, err := os.ReadFile(imagePath)
+	if err != nil || string(gotData) != "fake image" {
+		t.Fatalf("image file was modified or unreadable: %q (err=%v)", string(gotData), err)
+	}
 	output := stdout.String()
 	if !strings.Contains(output, "Running test script") {
 		t.Errorf("expected test script execution message, got:\n%s", output)
+	}
+}
+
+func TestTestImageMissingImageFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := baseImageConfig()
+	cfg.Items["matrixOS.LogsDir"] = []string{tmpDir}
+	testsDir := filepath.Join(tmpDir, "image", "tests")
+	cfg.Items["Imager.TestsDir"] = []string{testsDir}
+	ref := "matrixos/amd64/gnome"
+	os.MkdirAll(filepath.Join(testsDir, ref), 0755)
+
+	im := newTestImager(cfg, &ostree.MockOstree{Ref_: ref})
+	im.ref = ref
+	im.imagePath = filepath.Join(tmpDir, "does-not-exist.img")
+	im.mode = ModeCreateImageFile
+
+	err := im.TestImage()
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("expected missing image error, got: %v", err)
 	}
 }
 

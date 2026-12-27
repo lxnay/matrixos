@@ -48,6 +48,10 @@ type SeedOptions struct {
 	Stdout      io.Writer
 	Stderr      io.Writer
 	SysProcAttr *syscall.SysProcAttr
+	// MaxProcs and MaxMemGiB provide soft resource limit fallbacks passed via
+	// SEEDER_MAX_PROCS / SEEDER_MAX_MEM_GIB when cgroups v2 are unavailable.
+	MaxProcs  int
+	MaxMemGiB int
 }
 
 // ISeeder defines the interface for seeder operations.
@@ -62,16 +66,10 @@ type ISeeder interface {
 	SetStdout(w io.Writer)
 	// SetStderr replaces the writer used for warnings and errors.
 	SetStderr(w io.Writer)
-	// Stdout returns the current informational output writer.
-	Stdout() io.Writer
-	// Stderr returns the current warning/error output writer.
-	Stderr() io.Writer
 	// Print writes a formatted informational message to stdout.
 	Print(format string, args ...any)
 	// PrintWarning writes a formatted warning message to stderr.
 	PrintWarning(format string, args ...any)
-	// PrintError writes a formatted error/diagnostic message to stderr.
-	PrintError(format string, args ...any)
 
 	// --- Params ---
 
@@ -86,7 +84,10 @@ type ISeeder interface {
 	SeederDoneFlagFile(name, chrootDir string) (string, error)
 	// IsSeederDone checks whether the seeder done-flag file exists.
 	IsSeederDone(name, chrootDir string) (bool, error)
-	// MarkSeederDone creates the done-flag file for the given seeder.
+	// CheckNoSyncDirty returns an error if a prior FsSync=false seed exited uncleanly.
+	CheckNoSyncDirty(name, chrootDir string) error
+	// MarkSeederDone flushes the chroot filesystem via syncfs, then durably
+	// creates the done-flag file and fsyncs its parent directory.
 	MarkSeederDone(name, chrootDir string) error
 
 	// --- Lifecycle / operations ---
@@ -103,8 +104,8 @@ type ISeeder interface {
 	ExecutePrepper(
 		info SeederInfo, params *SeederParams, opts *PrepperOptions,
 	) error
-	// Cleanup unmounts all mount points tracked by this Seeder instance
-	// in reverse order. It is safe to call multiple times.
+	// Cleanup releases any resources held by this Seeder instance.
+	// It is safe to call multiple times.
 	Cleanup()
 	// SetupChrootDNS copies /etc/resolv.conf into the chroot.
 	SetupChrootDNS(chrootDir string) error
@@ -128,6 +129,7 @@ type Seeder struct {
 	*SeederConfig
 	worker.IO
 	runner       runner.Func
+	userNSRunner runner.Func
 	chrootRunner runner.ChrootRunFunc
 	stdin        io.Reader
 }
@@ -144,6 +146,7 @@ func NewSeeder(cfg config.IConfig, opts *NewSeederOptions) (*Seeder, error) {
 	s := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
 		runner:       runner.Run,
+		userNSRunner: runner.UserNSRun,
 		chrootRunner: runner.ChrootRun,
 		stdin:        opts.Stdin,
 	}

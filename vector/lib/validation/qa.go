@@ -1,7 +1,6 @@
 package validation
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -11,11 +10,26 @@ import (
 	"io/fs"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/runner"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+)
+
+const minSubIDCount = 65536
+
+var (
+	execOutput                  runner.OutputFunc = runner.Output
+	getEuid                                       = os.Geteuid
+	subuidPath                                    = "/etc/subuid"
+	subgidPath                                    = "/etc/subgid"
+	unprivilegedUsernsClonePath                   = "/proc/sys/kernel/unprivileged_userns_clone"
+	currentUser                                   = user.Current
+	lookPath                                      = exec.LookPath
 )
 
 type QA struct {
@@ -132,9 +146,12 @@ func (q *QA) CheckSecureBoot(imageDir, sbcertPath string) error {
 		}
 		rel := "/" + filepath.ToSlash(relPath)
 
-		out, err := filesystems.ChrootOutput(imageDir, "modinfo", "-F", "sig_key", rel)
+		out, err := execOutput(&runner.Cmd{
+			Name: "modinfo",
+			Args: []string{"-F", "sig_key", mod},
+		})
 		if err != nil {
-			return fmt.Errorf("chroot modinfo failed for %s: %w", rel, err)
+			return fmt.Errorf("modinfo failed for %s: %w", rel, err)
 		}
 
 		sig := strings.TrimSpace(string(out))
@@ -242,12 +259,14 @@ func verifyEnvironmentSetup(imageDir string, executables, dirs []string) error {
 			continue
 		}
 
-		// First, check common bin/sbin locations inside the image
+		// Check standard bin/sbin locations inside the image from the host.
 		tryPaths := []string{
-			filepath.Join("/bin", exe),
+			filepath.Join("/usr/local/sbin", exe),
+			filepath.Join("/usr/local/bin", exe),
+			filepath.Join("/usr/sbin", exe),
 			filepath.Join("/usr/bin", exe),
 			filepath.Join("/sbin", exe),
-			filepath.Join("/usr/sbin", exe),
+			filepath.Join("/bin", exe),
 		}
 
 		found := false
@@ -259,14 +278,10 @@ func verifyEnvironmentSetup(imageDir string, executables, dirs []string) error {
 		}
 
 		if !found {
-			// fallback to chroot when available
-			out, err := filesystems.ChrootOutput(imageDir, "which", exe)
-			if err != nil || len(bytes.TrimSpace(out)) == 0 {
-				retErrs = append(
-					retErrs,
-					fmt.Sprintf("%s not found in chroot %s", exe, imageDir),
-				)
-			}
+			retErrs = append(
+				retErrs,
+				fmt.Sprintf("%s not found in %s", exe, imageDir),
+			)
 		}
 	}
 
@@ -284,15 +299,11 @@ func verifyEnvironmentSetup(imageDir string, executables, dirs []string) error {
 }
 
 var imagerBaseExecutables = []string{
-	"blockdev",
-	"btrfs",
 	"chroot",
 	"cryptsetup",
-	"efibootmgr",
 	"findmnt",
 	"fstrim",
 	"gpg",
-	"losetup",
 	"mkfs.btrfs",
 	"mkfs.vfat",
 	"openssl",
@@ -304,6 +315,7 @@ var imagerBaseExecutables = []string{
 	"udevadm",
 	"unshare",
 	"xz",
+	"zstd",
 }
 
 // VerifyDistroRootfsEnvironmentSetup checks the typical distro binaries and dirs
@@ -312,7 +324,7 @@ func (q *QA) VerifyDistroRootfsEnvironmentSetup(imageDir string) error {
 		return errors.New("missing parameter imageDir")
 	}
 	imageDir = filepath.Clean(imageDir)
-	executables := append(append([]string{}, imagerBaseExecutables...), "find", "git", "wget")
+	executables := append(append([]string{}, imagerBaseExecutables...), "blockdev", "btrfs", "efibootmgr", "find", "git", "wget")
 	if imageDir != "/" {
 		executables = append(executables, "/usr/bin/grub-install")
 	}
@@ -340,22 +352,123 @@ func (q *QA) verifyWithPrivateRepo(imageDir string, executables []string) error 
 
 // VerifyReleaserEnvironmentSetup checks for tools required by releaser
 func (q *QA) VerifyReleaserEnvironmentSetup(imageDir string) error {
-	return q.verifyWithPrivateRepo(imageDir, []string{
-		"chroot", "find", "findmnt", "gpg", "openssl", "ostree", "unshare",
+	err := q.verifyWithPrivateRepo(imageDir, []string{
+		"chroot", "find", "findmnt", "glib-compile-schemas", "gpg", "modinfo", "openssl", "ostree", "systemctl", "unshare",
 	})
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(imageDir) == "/" && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
+}
+
+// hasValidSubIDRange reports whether the FIRST matching entry for username or
+// uid in path grants at least minCount subordinate IDs (matching util-linux
+// `unshare --user --map-auto` semantics).
+func hasValidSubIDRange(path, username, uid string, minCount int) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		parts := strings.Split(trimmed, ":")
+		if len(parts) < 3 {
+			continue
+		}
+		if parts[0] != username && parts[0] != uid {
+			continue
+		}
+		start, errStart := strconv.Atoi(parts[1])
+		count, errCount := strconv.Atoi(parts[2])
+		return errStart == nil && errCount == nil && start >= 0 && count >= minCount, nil
+	}
+	return false, nil
+}
+
+// VerifyRootlessSetup checks host prerequisites required for unprivileged
+// multi-UID builds (newuidmap, newgidmap, /etc/subuid, /etc/subgid, and
+// kernel.unprivileged_userns_clone).
+func (q *QA) VerifyRootlessSetup() error {
+	var errs []string
+	for _, bin := range []string{"newuidmap", "newgidmap"} {
+		if _, err := lookPath(bin); err != nil {
+			errs = append(errs, fmt.Sprintf("%s not found", bin))
+		}
+	}
+	if data, err := os.ReadFile(unprivilegedUsernsClonePath); err == nil {
+		if strings.TrimSpace(string(data)) == "0" {
+			errs = append(errs, "kernel.unprivileged_userns_clone is 0")
+		}
+	}
+	u, err := currentUser()
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("unable to determine current user: %v", err))
+	} else {
+		for _, p := range []string{subuidPath, subgidPath} {
+			ok, err := hasValidSubIDRange(p, u.Username, u.Uid, minSubIDCount)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("cannot read %s: %v", p, err))
+			} else if !ok {
+				errs = append(errs, fmt.Sprintf("%s lacks a range of >= %d IDs for user %q", p, minSubIDCount, u.Username))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf(
+			"%s; run \"sudo ./dev/install.sh\" to configure rootless builds",
+			strings.Join(errs, "; "),
+		)
+	}
+	return nil
 }
 
 // VerifySeederEnvironmentSetup checks tools for seeder
 func (q *QA) VerifySeederEnvironmentSetup(imageDir string) error {
-	return q.verifyWithPrivateRepo(imageDir, []string{
+	err := q.verifyWithPrivateRepo(imageDir, []string{
 		"chroot", "git", "gpg", "openssl", "ostree", "unshare", "wget",
 	})
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(imageDir) == "/" && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
 }
 
-// VerifyImagerEnvironmentSetup checks tools for imager
+// VerifyImagerEnvironmentSetup checks tools required for block-device flashing
+// and general imager operations. It does not require host image-file packing
+// tools (mcopy, sfdisk, mkfs.ext4) so `vector flash` works on bedrock/server.
 func (q *QA) VerifyImagerEnvironmentSetup(imageDir string) error {
-	executables := append(append([]string{}, imagerBaseExecutables...), "grub-install")
-	return verifyEnvironmentSetup(imageDir, executables, []string{"/usr/share/shim"})
+	executables := append([]string{}, imagerBaseExecutables...)
+	isHost := filepath.Clean(imageDir) == "/"
+	if err := verifyEnvironmentSetup(imageDir, executables, nil); err != nil {
+		return err
+	}
+	if isHost && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
+}
+
+// VerifyImageFileEnvironmentSetup checks tools required for userspace
+// disk-image-file creation and automated VM smoke tests on the host.
+func (q *QA) VerifyImageFileEnvironmentSetup(imageDir string) error {
+	executables := append(append([]string{}, imagerBaseExecutables...), "mcopy", "sfdisk", "mkfs.ext4")
+	isHost := filepath.Clean(imageDir) == "/"
+	if err := verifyEnvironmentSetup(imageDir, executables, nil); err != nil {
+		return err
+	}
+	if isHost && getEuid() != 0 {
+		return q.VerifyRootlessSetup()
+	}
+	return nil
 }
 
 // CheckNumberOfKernels verifies the number of vmlinuz files under /usr/lib/modules

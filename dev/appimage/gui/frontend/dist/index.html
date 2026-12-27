@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>matrixOS Builder</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="logo" src="logo.svg" alt="matrixOS" width="38" height="38">
+      <div>
+        <h1>matrixOS Builder</h1>
+        <p class="subtitle">Build, test, and flash matrixOS images</p>
+      </div>
+    </div>
+    <div id="preflight-badges" class="badges"></div>
+    <div class="topbar-actions">
+      <button id="btn-load" class="btn btn-secondary">Load Config</button>
+      <button id="btn-save" class="btn btn-secondary">Save Config</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel config-panel">
+      <div class="card">
+        <h2>Pipeline</h2>
+        <label class="field">
+          <span>Stage</span>
+          <select id="subcommand">
+            <option value="all">Full Pipeline (seeds → releases → images)</option>
+            <option value="seeds">Seeds only</option>
+            <option value="releases">Releases only</option>
+            <option value="images">Images only</option>
+          </select>
+        </label>
+        <div class="field">
+          <span>Flavors</span>
+          <div class="chips" id="flavors"></div>
+        </div>
+        <div class="checks-grid">
+          <label><input type="checkbox" id="resume"> Resume seeders</label>
+          <label><input type="checkbox" id="forceRelease"> Force release</label>
+          <label><input type="checkbox" id="forceImages"> Force images</label>
+          <label><input type="checkbox" id="skipImages"> Skip images</label>
+          <label><input type="checkbox" id="verbose"> Verbose logs</label>
+          <label title="Disabled by default (Seeder.FsSync=false) for faster builds and lower SSD wear: fsync/fdatasync/sync/syncfs/sync_file_range inside ephemeral seeder chroots become no-ops, with a final syncfs barrier on completion and a dirty-chroot guard against resuming or releasing after power loss or SIGKILL. Check to run normal per-syscall fsync."><input type="checkbox" id="seederFsSync"> Seeder fsync</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Repository &amp; Keys</h2>
+        <label class="field">
+          <span>Git Repo URL</span>
+          <input type="text" id="gitRepo" placeholder="Git repository URL">
+        </label>
+        <label class="field">
+          <span>Git Branch (optional)</span>
+          <input type="text" id="gitBranch" placeholder="default branch">
+        </label>
+        <div class="field">
+          <label for="localRepoPath">Local Repo Path (optional, overrides URL)</label>
+          <div class="input-row">
+            <input type="text" id="localRepoPath" placeholder="Use remote Git URL">
+            <button type="button" class="btn btn-small" data-browse="localRepoPath">Browse</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="privateKeysDir">Private Keys Dir (optional)</label>
+          <div class="input-row">
+            <input type="text" id="privateKeysDir" placeholder="Unsigned build">
+            <button type="button" class="btn btn-small" data-browse="privateKeysDir">Browse</button>
+          </div>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="enableGpg"> Enable OSTree GPG signing</label>
+      </div>
+
+      <div class="card">
+        <h2>Image &amp; Encryption</h2>
+        <div class="two-col">
+          <label class="field">
+            <span>Bootloader</span>
+            <select id="bootloader">
+              <option value="">Default (from matrixos.conf)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Boot FS</span>
+            <select id="bootFilesystemType">
+              <option value="">Default (from matrixos.conf)</option>
+            </select>
+          </label>
+        </div>
+        <div class="two-col">
+          <label class="field">
+            <span>Image Size</span>
+            <input type="text" id="imageSize" placeholder="from matrixos.conf">
+          </label>
+          <div class="checks-stack">
+            <label><input type="checkbox" id="createQcow2"> Create QCOW2</label>
+            <label><input type="checkbox" id="imageTests"> VM Smoke Tests</label>
+          </div>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="encryption"> Enable LUKS2 Root Encryption</label>
+        <label class="field" id="encKeyField" hidden>
+          <span>Encryption Key (passphrase or guest path)</span>
+          <input type="password" id="encryptionKey" placeholder="Passphrase">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Stage 0 VM &amp; Storage</h2>
+        <div class="knob-row">
+          <label class="knob-label" for="vmMemoryRange">RAM (GiB)</label>
+          <input type="range" id="vmMemoryRange" min="2" max="256" step="1" value="8">
+          <input type="number" id="vmMemoryGiB" min="2" max="256" value="8" aria-label="Stage 0 VM RAM in GiB">
+          <span id="vm-ram-cap" class="knob-cap"></span>
+        </div>
+        <div class="knob-row">
+          <label class="knob-label" for="vmCPUsRange">vCPUs</label>
+          <input type="range" id="vmCPUsRange" min="1" max="128" step="1" value="4">
+          <input type="number" id="vmCPUs" min="1" max="128" value="4" aria-label="Stage 0 VM vCPUs">
+          <span id="vm-cpu-cap" class="knob-cap"></span>
+        </div>
+        <div class="disk-kvm-row">
+          <label class="knob-label" for="diskSizeGiB">Disk (GiB)</label>
+          <input type="number" id="diskSizeGiB" class="disk-input" min="20" max="2048" value="300">
+          <label class="inline-check"><input type="checkbox" id="useKVM" checked> Use KVM acceleration</label>
+        </div>
+        <label class="inline-check" title="Default is writeback (safe). Unsafe skips host fsync on workspace.img for faster builds, risking workspace.img corruption only if the host crashes or loses power mid-build.">
+          <input type="checkbox" id="unsafeDiskCache"> Unsafe workspace disk cache (faster, skips host fsync)
+        </label>
+        <div class="field">
+          <label for="cacheDir">Cache Dir (sparse btrfs workspace.img)</label>
+          <div class="input-row">
+            <input type="text" id="cacheDir">
+            <button type="button" class="btn btn-small" data-browse="cacheDir">Browse</button>
+          </div>
+          <div class="workspace-space-row">
+            <div id="workspace-space-hint" class="field-hint">workspace.img: checking…</div>
+            <button type="button" id="btn-grow-workspace" class="btn btn-small" disabled>Grow Disk</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="outputDir">Output Dir (exported images)</label>
+          <div class="input-row">
+            <input type="text" id="outputDir">
+            <button type="button" class="btn btn-small" data-browse="outputDir">Browse</button>
+            <button type="button" id="btn-open-output-sidebar" class="btn btn-small">Open</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel runtime-panel">
+      <nav class="tabs" role="tablist">
+        <button type="button" role="tab" aria-selected="true" class="tab active" data-tab="build">Build</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" data-tab="boot">Boot &amp; Test</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" data-tab="flash">Flash USB</button>
+        <button type="button" role="tab" aria-selected="false" class="tab" data-tab="cleanup">Cleanup</button>
+      </nav>
+
+      <!-- TAB 1: BUILD -->
+      <div id="tab-build" class="tab-pane active">
+        <div class="run-bar">
+          <button id="btn-build" class="btn btn-primary">Start Build</button>
+          <button id="btn-check" class="btn btn-secondary">Check Environment</button>
+          <button id="btn-stop" class="btn btn-danger" disabled>Stop</button>
+          <button type="button" id="btn-open-output-build" class="btn btn-secondary">Open Output Folder</button>
+          <span id="run-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="shell-bar">
+          <span class="shell-label">Chroot Shell</span>
+          <select id="chrootSelect"><option value="">No chroots discovered</option></select>
+          <button type="button" id="btn-chroot-refresh" class="btn btn-small">Refresh</button>
+          <button type="button" id="btn-open-shell" class="btn btn-secondary" disabled>Open Chroot</button>
+          <span class="shell-sep" aria-hidden="true"></span>
+          <button type="button" id="btn-stage0-shell" class="btn btn-secondary">Stage 0 Shell</button>
+        </div>
+
+        <div id="warnings-box" class="warnings" hidden></div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>Stage 0 Console</span>
+            <div class="terminal-tools">
+              <label class="autoscroll"><input type="checkbox" id="autoscroll" checked> Auto-scroll</label>
+              <button id="btn-copy" class="btn btn-small">Copy</button>
+              <button id="btn-clear" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <pre id="terminal" class="terminal"></pre>
+        </div>
+
+        <div id="summary-card" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="summary-title">Completed</h2>
+            <div class="summary-head-right">
+              <span id="summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="summary-card" aria-label="Close" title="Close">&times;</button>
+            </div>
+          </div>
+          <div id="summary-body" class="summary-body"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: BOOT & TEST -->
+      <div id="tab-boot" class="tab-pane">
+        <div class="card">
+          <h2>Boot Image or USB/EFI Drive</h2>
+          <p class="hint">Boots via bundled OVMF UEFI firmware (RAM snapshot keeps the original image/drive hash intact). Compressed images (<code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and can be converted on demand with <strong>Convert to QCOW2</strong>.</p>
+          <div class="output-dir-bar">
+            <span>Output folder:</span>
+            <code id="boot-output-dir"></code>
+            <button type="button" id="btn-boot-open-output" class="btn btn-small">Open Folder</button>
+          </div>
+          <div class="field">
+            <label for="bootImageSelect">Bootable Target (<code>.qcow2</code>, <code>.img</code>, <code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>, or non-OS USB/EFI drive)</label>
+            <div class="input-row">
+              <select id="bootImageSelect"><option value="">No bootable images or drives found</option></select>
+              <button type="button" id="btn-boot-refresh" class="btn btn-small">Refresh</button>
+              <button type="button" id="btn-boot-browse" class="btn btn-small">Browse</button>
+            </div>
+          </div>
+          <div id="boot-disk-warn" class="warnings" hidden></div>
+          <div class="two-col">
+            <label class="field">
+              <span>Display Mode</span>
+              <select id="bootDisplayMode">
+                <option value="graphical" selected>Graphical Window (QEMU)</option>
+                <option value="serial">Serial Console (embedded)</option>
+                <option value="vnc">VNC (127.0.0.1:5900)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>SSH Port Forward (0 = off, 1024–65535)</span>
+              <input type="number" id="bootSSHPort" min="0" max="65535" value="2222">
+            </label>
+          </div>
+          <div class="knob-row">
+            <label class="knob-label" for="bootMemoryRange">RAM (GiB)</label>
+            <input type="range" id="bootMemoryRange" min="2" max="256" step="1" value="4">
+            <input type="number" id="bootMemoryGiB" min="2" max="256" value="4" aria-label="Boot &amp; Test VM RAM in GiB">
+            <span id="boot-ram-cap" class="knob-cap"></span>
+          </div>
+          <div class="knob-row">
+            <label class="knob-label" for="bootCPUsRange">vCPUs</label>
+            <input type="range" id="bootCPUsRange" min="1" max="128" step="1" value="4">
+            <input type="number" id="bootCPUs" min="1" max="128" value="4" aria-label="Boot &amp; Test VM vCPUs">
+            <span id="boot-cpu-cap" class="knob-cap"></span>
+          </div>
+          <label class="inline-check"><input type="checkbox" id="bootUseKVM" checked> Use KVM acceleration</label>
+          <label class="inline-check">
+            <input type="checkbox" id="bootSnapshot" checked>
+            Discard writes on exit (RAM snapshot, preserves image hash)
+          </label>
+          <label class="inline-check">
+            <input type="checkbox" id="convertCompress" checked>
+            Compress QCOW2 output (smaller file)
+          </label>
+        </div>
+
+        <div class="run-bar">
+          <button id="btn-boot-start" class="btn btn-primary">Boot Image</button>
+          <button type="button" id="btn-boot-convert" class="btn btn-secondary" disabled>Convert to QCOW2</button>
+          <button id="btn-boot-stop" class="btn btn-danger" disabled>Stop VM</button>
+          <span id="boot-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>Test VM Serial Console</span>
+            <div class="terminal-tools">
+              <button type="button" id="btn-boot-copy" class="btn btn-small">Copy</button>
+              <button type="button" id="btn-boot-clear" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <pre id="boot-terminal" class="terminal"></pre>
+        </div>
+
+        <div id="boot-summary" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="boot-summary-title">VM Stopped</h2>
+            <div class="summary-head-right">
+              <span id="boot-summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="boot-summary" aria-label="Close" title="Close">&times;</button>
+            </div>
+          </div>
+          <div id="boot-summary-body" class="summary-body"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: FLASH USB -->
+      <div id="tab-flash" class="tab-pane">
+        <div class="card">
+          <h2>Flash Image to Removable USB Stick</h2>
+          <p class="hint">Only removable USB whole disks that are not backing <code>/</code>, <code>/boot</code>, <code>/home</code>, or <code>/efi</code> are listed. Mounted drives/partitions on the target stick are unmounted before flashing. <code>UDisks2</code> opens the block device exclusively before decompression starts (falling back to <code>pkexec dd</code> if <code>UDisks2</code> is unavailable).</p>
+          <div class="output-dir-bar">
+            <span>Output folder:</span>
+            <code id="flash-output-dir"></code>
+            <button type="button" id="btn-flash-open-output" class="btn btn-small">Open Folder</button>
+          </div>
+          <div class="field">
+            <label for="flashImageSelect">Image File (<code>.img</code>, <code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>)</label>
+            <div class="input-row">
+              <select id="flashImageSelect"><option value="">No flashable images found in Output Dir</option></select>
+              <button type="button" id="btn-flash-img-refresh" class="btn btn-small">Refresh</button>
+              <button type="button" id="btn-flash-browse" class="btn btn-small">Browse</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="flashDeviceSelect">Target USB Drive</label>
+            <div class="input-row">
+              <select id="flashDeviceSelect"><option value="">Click Refresh to scan USB drives</option></select>
+              <button type="button" id="btn-flash-dev-refresh" class="btn btn-small">Refresh</button>
+            </div>
+          </div>
+          <div id="flash-mounted-warn" class="warnings" hidden></div>
+          <label class="inline-check danger-check">
+            <input type="checkbox" id="flashConfirm">
+            I understand ALL data on the selected USB drive will be permanently erased.
+          </label>
+        </div>
+
+        <div class="run-bar">
+          <button id="btn-flash-start" class="btn btn-danger" disabled>Flash to USB</button>
+          <button id="btn-flash-stop" class="btn btn-secondary" disabled>Stop</button>
+          <span id="flash-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>USB Flash Log</span>
+            <div class="terminal-tools">
+              <button type="button" id="btn-flash-copy" class="btn btn-small">Copy</button>
+              <button type="button" id="btn-flash-clear" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <pre id="flash-terminal" class="terminal"></pre>
+        </div>
+
+        <div id="flash-summary" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="flash-summary-title">Flash Complete</h2>
+            <div class="summary-head-right">
+              <span id="flash-summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="flash-summary" aria-label="Close" title="Close">&times;</button>
+            </div>
+          </div>
+          <div id="flash-summary-body" class="summary-body"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: CLEANUP -->
+      <div id="tab-cleanup" class="tab-pane">
+        <div class="card">
+          <div class="card-head-row">
+            <h2>Storage Overview</h2>
+            <button type="button" id="btn-clean-refresh" class="btn btn-small">Refresh</button>
+          </div>
+          <div class="usage-grid">
+            <div class="usage-item">
+              <span class="usage-label">Stage 0 Workspace Disk</span>
+              <strong id="usage-workspace">—</strong>
+              <span id="usage-workspace-sub" class="usage-sub">workspace.img</span>
+            </div>
+            <div class="usage-item">
+              <span class="usage-label">Exported Host Images</span>
+              <strong id="usage-images">—</strong>
+              <span id="usage-images-sub" class="usage-sub">Output Dir</span>
+            </div>
+            <div class="usage-item">
+              <span class="usage-label">Stage 0 Host Logs</span>
+              <strong id="usage-logs">—</strong>
+              <span id="usage-logs-sub" class="usage-sub">Cache Dir / logs</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h2>Selective Cleanup</h2>
+            <div class="terminal-tools">
+              <button type="button" id="btn-clean-select-ws" class="btn btn-small">Select Workspace</button>
+              <button type="button" id="btn-clean-clear-sel" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <p class="hint">Select exactly what to remove. Host Portage caches (<code>binpkgs</code>, <code>distfiles</code>, <code>downloads</code>) are preserved unless explicitly checked below; unrelated files in Output Dir are always preserved.</p>
+          <div class="two-col cleanup-groups">
+            <div class="cleanup-group">
+              <span class="cleanup-group-title">Stage 0 Workspace (inside workspace.img)</span>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="chroots" data-scope="workspace"> <span>Seed chroots (<code>out/seeder/chroots</code>)</span></label>
+              <div id="clean-chroots-box" class="clean-sub-box" hidden>
+                <div class="clean-sub-head">
+                  <span>Specific seed chroots</span>
+                  <div class="terminal-tools">
+                    <button type="button" id="btn-clean-chroots-refresh" class="btn btn-small">Refresh</button>
+                    <button type="button" id="btn-clean-chroots-all" class="btn btn-small">All</button>
+                    <button type="button" id="btn-clean-chroots-none" class="btn btn-small">None</button>
+                  </div>
+                </div>
+                <div id="clean-chroots-list" class="clean-sub-list"></div>
+              </div>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="releases" data-scope="workspace"> <span>Release staging (<code>*.ostree_rootfs</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="ostree" data-scope="workspace"> <span>OSTree repo &amp; GPG home</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="images" data-scope="workspace"> <span>Stage 0 image staging (<code>out/images</code>)</span></label>
+              <div id="clean-images-box" class="clean-sub-box" hidden>
+                <div class="clean-sub-head">
+                  <span>Specific staged images</span>
+                  <div class="terminal-tools">
+                    <button type="button" id="btn-clean-images-refresh" class="btn btn-small">Refresh</button>
+                    <button type="button" id="btn-clean-images-all" class="btn btn-small">All</button>
+                    <button type="button" id="btn-clean-images-none" class="btn btn-small">None</button>
+                  </div>
+                </div>
+                <div id="clean-images-list" class="clean-sub-list"></div>
+              </div>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="logs" data-scope="workspace"> <span>Stage 0 build logs (<code>logs/</code>)</span></label>
+            </div>
+            <div class="cleanup-group">
+              <span class="cleanup-group-title">Host Output, Logs &amp; Caches</span>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-images" data-scope="host"> <span>Exported images in Output Dir (<code>.img*</code>, <code>.qcow2</code>, checksums/sigs)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-logs" data-scope="host"> <span>Stage 0 run logs (<code>Cache Dir/logs/*.log</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="boot-cache" data-scope="host"> <span id="clean-boot-cache-label">Decompressed boot image cache (<code>Cache Dir/boot-cache</code>)</span></label>
+              <span class="cleanup-subgroup-title">Host Portage Caches (re-downloaded / recompiled if removed)</span>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-binpkgs" data-scope="host-cache"> <span id="clean-binpkgs-label">Binary packages (<code>binpkgs</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-distfiles" data-scope="host-cache"> <span id="clean-distfiles-label">Distfiles / distdir (<code>distfiles</code>)</span></label>
+              <label class="inline-check"><input type="checkbox" class="clean-target" value="host-downloads" data-scope="host-cache"> <span id="clean-downloads-label">Stage3 downloads (<code>downloads</code>)</span></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="run-bar">
+          <button type="button" id="btn-clean-start" class="btn btn-danger" disabled>Clean Selected</button>
+          <button type="button" id="btn-clean-stop" class="btn btn-secondary" disabled>Stop</button>
+          <button type="button" id="btn-wipe-cache" class="btn btn-danger-outline">Wipe Workspace Disk</button>
+          <span id="clean-state" class="run-state">Idle</span>
+        </div>
+
+        <div class="terminal-wrap">
+          <div class="terminal-head">
+            <span>Cleanup Log</span>
+            <div class="terminal-tools">
+              <button type="button" id="btn-clean-copy" class="btn btn-small">Copy</button>
+              <button type="button" id="btn-clean-clear" class="btn btn-small">Clear</button>
+            </div>
+          </div>
+          <pre id="clean-terminal" class="terminal"></pre>
+        </div>
+
+        <div id="clean-summary" class="card summary-card" hidden>
+          <div class="summary-head">
+            <h2 id="clean-summary-title">Cleanup Complete</h2>
+            <div class="summary-head-right">
+              <span id="clean-summary-meta" class="summary-meta"></span>
+              <button type="button" class="btn-icon" data-close-summary="clean-summary" aria-label="Close" title="Close">&times;</button>
+            </div>
+          </div>
+          <div id="clean-summary-body" class="summary-body"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

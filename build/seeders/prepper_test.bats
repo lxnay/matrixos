@@ -91,6 +91,28 @@ _load_prepper_script() {
     declare -F unpack_stage3_file >/dev/null 2>&1
 }
 
+@test "bedrock prepper: unpack_stage3_file preserves perms/xattrs/ids and excludes dev nodes" {
+    _load_prepper_script "${BATS_TEST_DIRNAME}/00-bedrock/prepper.sh"
+
+    local tar_log="${TEST_TMPDIR}/tar.log"
+    cat > "${STUB_BIN}/tar" << EOF
+#!/bin/bash
+echo "\$*" >> "${tar_log}"
+exit 0
+EOF
+    chmod +x "${STUB_BIN}/tar"
+
+    mkdir -p "${CHROOT_DIR}"
+    unpack_stage3_file "/tmp/stage3.tar.xz" "${CHROOT_DIR}"
+
+    grep -Fq -- "-xpf /tmp/stage3.tar.xz" "${tar_log}"
+    grep -Fq -- "--xattrs-include=*.*" "${tar_log}"
+    grep -Fq -- "--numeric-owner" "${tar_log}"
+    grep -Fq -- "--exclude=./dev/?*" "${tar_log}"
+    grep -Fq -- "--exclude=dev/?*" "${tar_log}"
+    grep -Fq -- "-C ${CHROOT_DIR}" "${tar_log}"
+}
+
 @test "bedrock prepper: prep phase tracking works" {
     _load_prepper_script "${BATS_TEST_DIRNAME}/00-bedrock/prepper.sh"
 

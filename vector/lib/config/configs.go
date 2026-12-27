@@ -9,9 +9,6 @@ import (
 )
 
 type IConfig interface {
-	// Load loads the associated config file or source.
-	Load() error
-
 	// Clone creates a deep copy of the config object, including all its internal state.
 	Clone() IConfig
 

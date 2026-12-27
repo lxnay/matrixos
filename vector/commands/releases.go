@@ -26,7 +26,7 @@ type ReleasesCommand struct {
 	// Library instances
 	sd  seeder.ISeeder
 	det seeder.ISeederDetector
-	qa  *validation.QA
+	qa  releaserEnvVerifier
 
 	// Flags
 	releaseStage      string
@@ -116,13 +116,12 @@ func (c *ReleasesCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
-
-	// Validate release stage.
-	if _, err := releaser.ValidateReleaseStage(c.releaseStage); err != nil {
+	if err := rejectExtraArgs(c.fs); err != nil {
 		return err
 	}
 
-	if err := requireRoot(); err != nil {
+	// Validate release stage.
+	if _, err := releaser.ValidateReleaseStage(c.releaseStage); err != nil {
 		return err
 	}
 
@@ -131,8 +130,12 @@ func (c *ReleasesCommand) parseArgs(args []string) error {
 	return nil
 }
 
-// Run delegates to the SignalGuard for cleanup on signals/panics.
+// Run re-execs into a multi-UID user namespace when invoked as non-root, then
+// delegates to SignalGuard for cleanup on signals/panics.
 func (c *ReleasesCommand) Run() error {
+	if err := ensureInUserNSFor(c.qa); err != nil {
+		return err
+	}
 	return c.RunWithGuard(c.runReleases)
 }
 
@@ -279,6 +282,9 @@ func (c *ReleasesCommand) findChrootDir(info seeder.SeederInfo) (string, error) 
 		return "", fmt.Errorf(
 			"unable to find chroot dir: %s", chrootDir,
 		)
+	}
+	if err := c.sd.CheckNoSyncDirty(info.Name, chrootDir); err != nil {
+		return "", err
 	}
 	return chrootDir, nil
 }

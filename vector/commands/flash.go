@@ -151,7 +151,7 @@ func (c *FlashCommand) runFlash() error {
 	// Narrow the prefix now that we know the ref.
 	c.SetupPrinters(fmt.Sprintf("flash:%s", c.shortRef(ref)))
 
-	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, installRoot, c.im)
+	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, installRoot, false, c.im, nil)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func (c *FlashCommand) runFlash() error {
 		return err
 	}
 
-	// Register cleanups in reverse execution order (LIFO): unmount/detach
+	// Register cleanups in reverse execution order (LIFO): clean up
 	// imager resources first, close any remaining LUKS mappers second, and
 	// flush buffered printer output last.
 	c.PushCleanup(c.FlushPrinters)

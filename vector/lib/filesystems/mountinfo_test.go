@@ -166,9 +166,9 @@ malformed line without separator
 		t.Fatal(err)
 	}
 
-	entries, err := parseMountInfoFile(tmpFile)
+	entries, err := ParseMountInfoFile(tmpFile)
 	if err != nil {
-		t.Fatalf("parseMountInfoFile failed: %v", err)
+		t.Fatalf("ParseMountInfoFile failed: %v", err)
 	}
 	// 4 valid lines, 1 malformed (skipped)
 	if len(entries) != 4 {
@@ -187,8 +187,14 @@ malformed line without separator
 		t.Errorf("Unexpected fourth entry: %+v", entries[3])
 	}
 
+	t.Run("StrictRejectsMalformed", func(t *testing.T) {
+		if _, err := ParseMountInfoFileStrict(tmpFile); err == nil {
+			t.Error("Expected error from ParseMountInfoFileStrict on malformed line")
+		}
+	})
+
 	t.Run("NonExistentFile", func(t *testing.T) {
-		_, err := parseMountInfoFile("/nonexistent/file")
+		_, err := ParseMountInfoFile("/nonexistent/file")
 		if err == nil {
 			t.Error("Expected error for non-existent file")
 		}
@@ -231,9 +237,9 @@ func TestIsPathUnderMount(t *testing.T) {
 		{"/mnt/testing", "/mnt/test", false},
 	}
 	for _, tt := range tests {
-		got := isPathUnderMount(tt.path, tt.mountpoint)
+		got := IsPathUnderMount(tt.path, tt.mountpoint)
 		if got != tt.expected {
-			t.Errorf("isPathUnderMount(%q, %q) = %v, want %v",
+			t.Errorf("IsPathUnderMount(%q, %q) = %v, want %v",
 				tt.path, tt.mountpoint, got, tt.expected)
 		}
 	}

@@ -11,9 +11,6 @@ import (
 	"matrixos/vector/lib/runner"
 )
 
-// Mount wraps unix.Mount and can be replaced in tests.
-var Mount = unix.Mount
-
 // Unmount wraps unix.Unmount and can be replaced in tests.
 var Unmount = unix.Unmount
 
@@ -127,11 +124,6 @@ func CleanupMounts(opts CleanupMountsOptions) {
 		}
 	}
 	DevicesSettle()
-}
-
-// CleanupCryptsetupDevices closes a list of cryptsetup devices.
-func CleanupCryptsetupDevices(devices []string) {
-	cleanupCryptsetupDevices(devices, os.Stdout, os.Stderr)
 }
 
 // cleanupCryptsetupDevices closes the given cryptsetup devices, routing output

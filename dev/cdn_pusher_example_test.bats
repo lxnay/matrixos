@@ -59,6 +59,21 @@ teardown() {
     ! grep -q "20250108" "${LATEST_FILE}"
 }
 
+@test "prepare_latest_file supports .img.zst, .img.zstd, and .img.xz" {
+    touch "${LOCAL_IMAGES_DIR}/matrixos-server-20250201.img.xz"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-gnome-20250210.img.zst"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-cosmic-20250210.img.zstd"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-bedrock-20250210.img.xz"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-gnome-20250210.img.zst.sha256"
+
+    prepare_latest_file
+
+    [ "$(wc -l < "${LATEST_FILE}")" -eq 3 ]
+    grep -qx "matrixos-bedrock-20250210.img.xz" "${LATEST_FILE}"
+    grep -qx "matrixos-cosmic-20250210.img.zstd" "${LATEST_FILE}"
+    grep -qx "matrixos-gnome-20250210.img.zst" "${LATEST_FILE}"
+}
+
 # --- prepare_index_html ---
 
 @test "prepare_index_html creates index.html with file entries" {

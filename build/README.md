@@ -2,9 +2,9 @@
 
 This directory contains the core build system for matrixOS, specifically the "seeders". Seeders are the architectural layers of the operating system, built sequentially to form the final distribution images.
 
-## The Orchestrator: `vector seeds`
+## The Orchestrator: `vector build seeds`
 
-The heart of the build system is the `vector seeds` command (located at `vector/commands/seeds.go`). This command is responsible for orchestrating the entire build process. It is not just a simple runner; it handles:
+The heart of the build system is the `vector build seeds` command (located at `vector/commands/seeds.go`). This command is responsible for orchestrating the entire build process. It is not just a simple runner; it handles:
 
 * **Dependency Management:** It detects available seeders in `build/seeders/` and executes them in the correct order (lexicographically, e.g., `00-bedrock` -> `10-server`).
 * **Environment Setup:** It prepares the build environment, ensuring necessary directories exist and permissions are correct.
@@ -14,17 +14,25 @@ The heart of the build system is the `vector seeds` command (located at `vector/
 
 ### Usage
 
-While typically invoked by the high-level `dev/build.sh` wrapper, `vector seeds` can be run manually for debugging or specific build tasks:
+Seeders run **rootless** (no `sudo` required) after running the one-time host setup script `sudo ./dev/install.sh`. Verify prerequisites with `./dev/install.sh --check`. See [docs/designs/rootless-build.md](../docs/designs/rootless-build.md) for how multi-UID user namespaces, synthetic `/dev`, pristine `/sys`, reflinks, and rootless cgroups v2 work. For zero-setup alternatives, see the containerized Docker workflow ([dev/docker/README.md](../dev/docker/README.md)) and the Desktop AppImage builder ([dev/appimage/README.md](../dev/appimage/README.md)).
+
+While typically invoked via `./dev/build.sh seeds`, `vector build seeds` can be run manually for debugging or specific build tasks:
 
 ```bash
-# Build all seeders
-vector seeds --verbose
+# Build all seeders (rootless)
+./vector/vector build seeds --verbose
 
-# Build only the bedrock layer, resuming if it failed previously
-vector seeds --only-seeders=00-bedrock --resume --verbose
+# Build only the bedrock and server layers, resuming if it failed previously
+./vector/vector build seeds --only-seeders=00-bedrock,10-server --resume --verbose
 
 # Skip the bedrock layer
-vector seeds --skip-seeders=00-bedrock
+./vector/vector build seeds --skip-seeders=00-bedrock
+
+# Enter a seeded chroot interactively (rootless)
+./vector/vector dev enter 00-bedrock
+
+# Clean up old seed chroots and artifacts (rootless)
+./vector/vector dev janitor
 ```
 
 ## Seeder Architecture
@@ -46,6 +54,7 @@ To avoid code duplication and ensure consistency, the build logic is heavily abs
   * **Portage Configuration:** Setting up `make.conf`, repos, and overlays.
   * **Build Phases:** Tracking which steps (bootstrap, kernel, system) have completed.
   * **Package Installation:** Wrappers around `emerge` to handle binary packages and retries.
+  * **Desktop Configuration:** Compiling system dconf databases (`chroots_lib.update_dconf`).
 
 ## Efficiency and Speed
 
@@ -58,13 +67,13 @@ The build system is designed for rapid iteration:
 ## Directory Structure
 
 * `init/`: Contains `init.sh`, the initialization script for the matrixOS toolkit.
-* `seeders/`: Contains the layer definitions (e.g., `00-bedrock`, `10-server`, `20-gnome`).
+* `seeders/`: Contains the layer definitions (e.g., `00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`).
 * `seeders/common/`: Shared scripts and Portage configuration used across all seeders.
 * `seeders/lib/`: Shell libraries for preppers and chroot operations.
 
 ## Seeder Layers
 
-* **00-bedrock**: The foundation. Starts from a Gentoo Stage3. Builds the kernel, bootloader (GRUB), and essential filesystem tools.
+* **00-bedrock**: The foundation. Starts from a Gentoo Stage3. Builds the kernel, bootloaders (`systemd-boot` by default, plus GRUB), and essential filesystem tools.
 * **10-server**: Adds virtualization support (libvirt), hardware drivers (NVIDIA), and system services.
 * **20-gnome**: The desktop layer. Installs GNOME Shell, GUI applications, and desktop-specific configurations.
 * **21-cosmic**: The COSMIC Desktop layer. Installs System76 COSMIC Desktop.

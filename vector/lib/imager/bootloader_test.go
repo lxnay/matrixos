@@ -42,6 +42,7 @@ func TestBootloaderSelection(t *testing.T) {
 	t.Run("SystemdBoot", func(t *testing.T) {
 		cfg := baseImageConfig()
 		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
 		im := newTestImager(cfg, &ostree.MockOstree{})
 		bl := im.bootloader
 		if bl == nil {
@@ -49,6 +50,30 @@ func TestBootloaderSelection(t *testing.T) {
 		}
 		if _, ok := bl.(*SystemdBootBootloader); !ok {
 			t.Fatalf("expected *SystemdBootBootloader, got %T", bl)
+		}
+	})
+
+	t.Run("SystemdBootRejectsBtrfs", func(t *testing.T) {
+		cfg := baseImageConfig()
+		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"btrfs"}
+		if _, err := NewImager(cfg, &ostree.MockOstree{}, filesystems.DefaultMockFsenc(), nil); err == nil {
+			t.Fatal("expected error for systemd-boot with btrfs boot filesystem")
+		} else if !strings.Contains(err.Error(), "not supported by bootloader") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("NewImagerAllowsEmptyBootFsAndRejectsInvalid", func(t *testing.T) {
+		cfg := baseImageConfig()
+		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		delete(cfg.Items, "Imager.BootFilesystemType")
+		if _, err := NewImager(cfg, &ostree.MockOstree{}, filesystems.DefaultMockFsenc(), nil); err != nil {
+			t.Fatalf("expected unset BootFilesystemType to succeed in NewImager: %v", err)
+		}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"ext4"}
+		if _, err := NewImager(cfg, &ostree.MockOstree{}, filesystems.DefaultMockFsenc(), nil); err == nil {
+			t.Fatal("expected ext4 BootFilesystemType to fail in NewImager")
 		}
 	})
 
@@ -110,70 +135,15 @@ func TestInstallBootloader(t *testing.T) {
 		}
 	})
 
-	t.Run("EmptyDevicePath", func(t *testing.T) {
-		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
-		im.SetRootfs("/rootfs")
-		im.efifsMount = "/mnt/efi"
-		im.bootfsMount = "/mnt/boot"
-		err := im.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for empty devicePath")
-		}
-		if !strings.Contains(err.Error(), "devicePath") {
-			t.Errorf("unexpected error: %v", err)
-		}
-	})
-
 	t.Run("ConfigErrors", func(t *testing.T) {
-		// Missing EfiRoot config
+		// Missing EfiExecutable config
 		cfg := baseImageConfig()
-		delete(cfg.Items, "Imager.EfiRoot")
+		delete(cfg.Items, "Imager.EfiExecutable")
 		im := newTestImager(cfg, &ostree.MockOstree{})
-		im.devicePath = "/dev/sda"
 		im.SetRootfs("/rootfs")
 		im.efifsMount = "/mnt/efi"
 		im.bootfsMount = "/mnt/boot"
-		err := im.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for missing EfiRoot config")
-		}
-
-		// Missing BootRoot config
-		cfg2 := baseImageConfig()
-		delete(cfg2.Items, "Imager.BootRoot")
-		im2 := newTestImager(cfg2, &ostree.MockOstree{})
-		im2.devicePath = "/dev/sda"
-		im2.SetRootfs("/rootfs")
-		im2.efifsMount = "/mnt/efi"
-		im2.bootfsMount = "/mnt/boot"
-		err = im2.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for missing BootRoot config")
-		}
-
-		// Missing OsName config
-		cfg3 := baseImageConfig()
-		delete(cfg3.Items, "matrixOS.OsName")
-		im3 := newTestImager(cfg3, &ostree.MockOstree{})
-		im3.devicePath = "/dev/sda"
-		im3.SetRootfs("/rootfs")
-		im3.efifsMount = "/mnt/efi"
-		im3.bootfsMount = "/mnt/boot"
-		err = im3.InstallBootloader()
-		if err == nil {
-			t.Fatal("expected error for missing OsName config")
-		}
-
-		// Missing EfiExecutable config
-		cfg4 := baseImageConfig()
-		delete(cfg4.Items, "Imager.EfiExecutable")
-		im4 := newTestImager(cfg4, &ostree.MockOstree{})
-		im4.devicePath = "/dev/sda"
-		im4.SetRootfs("/rootfs")
-		im4.efifsMount = "/mnt/efi"
-		im4.bootfsMount = "/mnt/boot"
-		err = im4.InstallBootloader()
-		if err == nil {
+		if err := im.InstallBootloader(); err == nil {
 			t.Fatal("expected error for missing EfiExecutable config")
 		}
 	})
@@ -431,6 +401,7 @@ func TestSystemdBootConfigureMemtest(t *testing.T) {
 
 		cfg := baseImageConfig()
 		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
 		im := newTestImager(cfg, &ostree.MockOstree{})
 		im.efifsMount = efiMount
 		s := NewSystemdBootBootloader(im)
@@ -456,6 +427,7 @@ func TestSystemdBootConfigureMemtest(t *testing.T) {
 	t.Run("MissingEfifsMount", func(t *testing.T) {
 		cfg := baseImageConfig()
 		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
 		im := newTestImager(cfg, &ostree.MockOstree{})
 		s := NewSystemdBootBootloader(im)
 		if err := s.ConfigureMemtest(); err == nil {
@@ -467,6 +439,7 @@ func TestSystemdBootConfigureMemtest(t *testing.T) {
 		tmpDir := t.TempDir()
 		cfg := baseImageConfig()
 		cfg.Items["Imager.Bootloader"] = []string{"systemd-boot"}
+		cfg.Items["Imager.BootFilesystemType"] = []string{"vfat"}
 		delete(cfg.Items, "Imager.RelativeEfiBootPath")
 		im := newTestImager(cfg, &ostree.MockOstree{})
 		im.efifsMount = tmpDir

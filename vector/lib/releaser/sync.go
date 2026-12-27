@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/seeder"
 )
 
 // syncExcludedPaths returns the list of paths to exclude when syncing
@@ -82,6 +83,9 @@ func (r *Releaser) SyncFilesystem() error {
 	}
 	if r.chrootDir == r.imageDir {
 		return fmt.Errorf("chrootDir and imageDir are the same: %s", r.imageDir)
+	}
+	if err := seeder.NewSeederConfig(r.cfg).CheckChrootNoSyncDirty(r.chrootDir); err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(r.imageDir, 0755); err != nil {

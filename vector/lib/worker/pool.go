@@ -13,9 +13,10 @@ type PoolOptions[T any] struct {
 	Items []T
 	// Parallelism is the maximum number of concurrent workers. Must be >= 1.
 	Parallelism int
-	// Run processes a single work item. Returning a non-nil error cancels
+	// Run processes a single work item on workerIdx in
+	// [0, min(Parallelism, len(Items))-1]. Returning a non-nil error cancels
 	// the pool context for sibling workers and skips remaining unstarted items.
-	Run func(ctx context.Context, item T) error
+	Run func(ctx context.Context, workerIdx int, item T) error
 	// OnError is called (serialized internally) for every worker error.
 	// Optional; must not block on the pool.
 	OnError func(err error)
@@ -65,7 +66,9 @@ func RunPool[T any](ctx context.Context, opts PoolOptions[T]) error {
 	close(work)
 
 	var wg sync.WaitGroup
-	for i := 0; i < opts.Parallelism; i++ {
+	numWorkers := min(opts.Parallelism, len(opts.Items))
+	for i := range numWorkers {
+		workerIdx := i
 		wg.Go(func() {
 			for {
 				// Avoid Go's random select choice starting another item
@@ -91,7 +94,7 @@ func RunPool[T any](ctx context.Context, opts PoolOptions[T]) error {
 						return
 					}
 
-					if err := opts.Run(poolCtx, item); err != nil {
+					if err := opts.Run(poolCtx, workerIdx, item); err != nil {
 						recordError(err)
 						return
 					}

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"matrixos/vector/lib/config"
+	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/runner"
 )
 
@@ -235,6 +237,7 @@ func newRealSeeder(devDir string) *Seeder {
 	s := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
 		runner:       runner.Run,
+		userNSRunner: runner.Run,
 		chrootRunner: runner.ChrootRun,
 	}
 	s.SetStdout(&bytes.Buffer{})
@@ -839,6 +842,7 @@ func newPrepperSeeder(devDir, downloadsDir, stage3URL string) *Seeder {
 	s := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
 		runner:       runner.Run,
+		userNSRunner: runner.Run,
 		chrootRunner: runner.ChrootRun,
 	}
 	s.SetStdout(&bytes.Buffer{})
@@ -1091,6 +1095,7 @@ func TestSeed_Success(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1148,6 +1153,7 @@ func TestSeed_DefaultDevDirError(t *testing.T) {
 	mr := runner.NewMockRunner()
 	cfg := workerTestConfig()
 	cfg.Items["matrixOS.DefaultRoot"] = []string{""} // empty → error
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1168,6 +1174,7 @@ func TestSeed_PhasesStateDirError(t *testing.T) {
 	cfg := workerTestConfig()
 	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
 	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{""} // empty → error
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1190,6 +1197,7 @@ func TestSeed_SeedsVersioningCadenceError(t *testing.T) {
 	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
 	cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
 	cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"invalid-cadence"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1231,6 +1239,7 @@ func TestSeed_FiltersExistingEnvVars(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1352,6 +1361,7 @@ func TestSeed_ChrootRunnerError(t *testing.T) {
 	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
 	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
 	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -1629,6 +1639,7 @@ func TestImportGentooGpgKeys_FallbackToWKD(t *testing.T) {
 			wkdArgs = append([]string(nil), cmd.Args...)
 			return nil
 		},
+		chrootRunner: runner.NewMockRunner().ChrootRun,
 	}
 	sd.SetStdout(&bytes.Buffer{})
 	sd.SetStderr(&stderr)
@@ -1643,7 +1654,7 @@ func TestImportGentooGpgKeys_FallbackToWKD(t *testing.T) {
 		t.Fatalf("wkdCalls = %d, want 1", wkdCalls)
 	}
 	wkdStr := strings.Join(wkdArgs, " ")
-	for _, want := range []string{"--auto-key-locate=clear,nodefault,wkd", "--locate-key", gentooRelengGpgUID} {
+	for _, want := range []string{"--auto-key-locate=clear,nodefault,wkd", "--locate-key", gentooRelengEmail} {
 		if !strings.Contains(wkdStr, want) {
 			t.Errorf("WKD args %q missing %q", wkdStr, want)
 		}
@@ -1714,14 +1725,32 @@ func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
 	tmp := t.TempDir()
 	gpgDir := filepath.Join(tmp, "gpg")
 
-	mr := &runner.MockRunner{FailOn: -1, Err: fmt.Errorf("gpg failed")}
+	var totalCalls, recvCalls, killCalls, wkdCalls, listCalls int
 	cfg := workerTestConfig()
 	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
-		runner:       mr.Run,
-		chrootRunner: mr.ChrootRun,
+		runner: func(cmd *runner.Cmd) error {
+			totalCalls++
+			if cmd.Name == "gpgconf" {
+				killCalls++
+				return nil
+			}
+			for _, arg := range cmd.Args {
+				if arg == "--recv-keys" {
+					recvCalls++
+					return fmt.Errorf("recv failed")
+				}
+				if arg == "--list-keys" {
+					listCalls++
+					return fmt.Errorf("list failed")
+				}
+			}
+			wkdCalls++
+			return fmt.Errorf("wkd failed")
+		},
+		chrootRunner: runner.NewMockRunner().ChrootRun,
 	}
 	sd.SetStdout(&bytes.Buffer{})
 	sd.SetStderr(&bytes.Buffer{})
@@ -1730,13 +1759,13 @@ func TestImportGentooGpgKeys_RunnerError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from runner")
 	}
-	if !strings.Contains(err.Error(), "gpg failed") {
+	if !strings.Contains(err.Error(), "recv failed") || !strings.Contains(err.Error(), "wkd failed") {
 		t.Errorf("unexpected error: %v", err)
 	}
 	// Expected calls: gpgImportRetryAttempts recv-keys attempts + (gpgImportRetryAttempts - 1) gpgconf resets + 1 WKD fallback + 1 --list-keys check.
 	wantCalls := gpgImportRetryAttempts + (gpgImportRetryAttempts - 1) + 1 + 1
-	if len(mr.Calls) != wantCalls {
-		t.Errorf("total runner calls = %d, want %d", len(mr.Calls), wantCalls)
+	if totalCalls != wantCalls {
+		t.Errorf("total runner calls = %d, want %d (recv=%d kill=%d wkd=%d list=%d)", totalCalls, wantCalls, recvCalls, killCalls, wkdCalls, listCalls)
 	}
 }
 
@@ -1788,7 +1817,7 @@ func TestImportGentooGpgKeys_FallsBackToCachedKey(t *testing.T) {
 	tmp := t.TempDir()
 	gpgDir := filepath.Join(tmp, "gpg")
 
-	var recvCalls, wkdCalls, listCalls int
+	var recvCalls, killCalls, wkdCalls, listCalls int
 	var listArgs []string
 	cfg := workerTestConfig()
 	cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
@@ -1798,12 +1827,14 @@ func TestImportGentooGpgKeys_FallsBackToCachedKey(t *testing.T) {
 		SeederConfig: NewSeederConfig(cfg),
 		runner: func(cmd *runner.Cmd) error {
 			if cmd.Name == "gpgconf" {
+				killCalls++
 				return nil
 			}
 			for _, arg := range cmd.Args {
 				if arg == "--list-keys" {
 					listCalls++
-					listArgs = cmd.Args
+					listArgs = append([]string(nil), cmd.Args...)
+					_, _ = cmd.Stdout.Write([]byte("pub:-:4096:1:BB572E0E2D182910:1251236664:1846022400::-:::scSC::::::23:\n"))
 					return nil
 				}
 				if arg == "--recv-keys" {
@@ -1814,6 +1845,7 @@ func TestImportGentooGpgKeys_FallsBackToCachedKey(t *testing.T) {
 			wkdCalls++
 			return fmt.Errorf("gpg: error retrieving 'releng@gentoo.org' via WKD: No data")
 		},
+		chrootRunner: runner.NewMockRunner().ChrootRun,
 	}
 	sd.SetStdout(&bytes.Buffer{})
 	sd.SetStderr(&stderr)
@@ -1824,17 +1856,95 @@ func TestImportGentooGpgKeys_FallsBackToCachedKey(t *testing.T) {
 	if recvCalls != gpgImportRetryAttempts {
 		t.Errorf("recvCalls = %d, want %d", recvCalls, gpgImportRetryAttempts)
 	}
+	if killCalls != gpgImportRetryAttempts-1 {
+		t.Errorf("killCalls = %d, want %d", killCalls, gpgImportRetryAttempts-1)
+	}
 	if wkdCalls != 1 {
 		t.Errorf("wkdCalls = %d, want 1", wkdCalls)
 	}
 	if listCalls != 1 {
 		t.Errorf("listCalls = %d, want 1", listCalls)
 	}
-	if len(listArgs) == 0 || listArgs[len(listArgs)-1] != "<releng@gentoo.org>" {
-		t.Errorf("listArgs = %v, want exact email matcher <releng@gentoo.org>", listArgs)
+	listStr := strings.Join(listArgs, " ")
+	for _, want := range []string{"--with-colons", "--list-keys", gentooRelengEmail} {
+		if !strings.Contains(listStr, want) {
+			t.Errorf("listArgs %q missing %q", listStr, want)
+		}
 	}
-	if !strings.Contains(stderr.String(), "WARNING") {
-		t.Errorf("expected warning on stderr when using cached key, got %q", stderr.String())
+	if !strings.Contains(stderr.String(), "reusing cached Gentoo GPG keys") {
+		t.Errorf("expected cached key warning on stderr, got %q", stderr.String())
+	}
+}
+
+func TestImportGentooGpgKeys_FallbackRejectsExpiredOrRevokedKey(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{"expired", "pub:e:4096:1:BB572E0E2D182910:1251236664:1500000000::-:::scSC:\n"},
+		{"revoked", "pub:r:4096:1:BB572E0E2D182910:1251236664:1846022400::-:::scSC:\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disableRetryDelay(t)
+
+			tmp := t.TempDir()
+			gpgDir := filepath.Join(tmp, "gpg")
+			cfg := workerTestConfig()
+			cfg.Items["Seeder.GpgKeysDir"] = []string{gpgDir}
+
+			sd := &Seeder{
+				SeederConfig: NewSeederConfig(cfg),
+				runner: func(cmd *runner.Cmd) error {
+					if cmd.Name == "gpgconf" {
+						return nil
+					}
+					for _, arg := range cmd.Args {
+						if arg == "--recv-keys" {
+							return fmt.Errorf("keyserver unreachable")
+						}
+						if arg == "--list-keys" {
+							_, _ = cmd.Stdout.Write([]byte(tc.line))
+							return nil
+						}
+					}
+					return fmt.Errorf("wkd 503")
+				},
+				chrootRunner: runner.NewMockRunner().ChrootRun,
+			}
+			sd.SetStdout(&bytes.Buffer{})
+			sd.SetStderr(&bytes.Buffer{})
+
+			err := sd.ImportGentooGpgKeys()
+			if err == nil || !strings.Contains(err.Error(), "wkd 503") || !strings.Contains(err.Error(), "keyserver unreachable") {
+				t.Fatalf("expected combined keyserver/wkd error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestHasValidGpgPubKey(t *testing.T) {
+	tests := []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{"unknown validity", "pub:-:4096:1:KEY:1:2::-:::scSC:\n", true},
+		{"ultimate validity", "pub:u:4096:1:KEY:1:2::-:::scSC:\n", true},
+		{"expired", "pub:e:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"revoked", "pub:r:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"invalid", "pub:i:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"disabled validity", "pub:d:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"not valid", "pub:n:4096:1:KEY:1:2::-:::scSC:\n", false},
+		{"disabled capability", "pub:-:4096:1:KEY:1:2::-:::scESCD:\n", false},
+		{"empty output", "", false},
+		{"subkey only", "sub:-:2048:1:KEY:1:2:::::s:\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasValidGpgPubKey(tc.out); got != tc.want {
+				t.Errorf("hasValidGpgPubKey(%q) = %v, want %v", tc.out, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -2362,4 +2472,438 @@ func TestParseSeederParams_RealSeeders(t *testing.T) {
 			t.Logf("  Depends:            %v", params.Depends)
 		})
 	}
+}
+
+// TestRunInChroot_PreservesHostPath verifies host PATH is propagated into
+// runInChroot when absent (also catches the removed NeedsUserNS gate when run as euid==0).
+func TestRunInChroot_PreservesHostPath(t *testing.T) {
+	t.Setenv("PATH", "/custom/bin:/usr/bin")
+
+	mr := runner.NewMockRunner()
+	cfg := workerTestConfig()
+	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	cfg.Items["matrixOS.OverlayGitRepo"] = []string{"https://example.com/overlay.git"}
+	cfg.Items["matrixOS.DefaultPrivateGitRepoPath"] = []string{"/matrixos/private"}
+	cfg.Items["matrixOS.PrivateGitRepoPath"] = []string{"/srv/private"}
+	cfg.Items["matrixOS.Root"] = []string{"/srv/build/daily"}
+	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+	cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
+	cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"weekly"}
+	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
+	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
+	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	cfg.Items["Seeder.FsSync"] = []string{"true"}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner:       mr.Run,
+		chrootRunner: mr.ChrootRun,
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&bytes.Buffer{})
+
+	info := SeederInfo{
+		Name:             "00-bedrock",
+		ChrootExec:       "/matrixos/build/seeders/00-bedrock/chroot.sh",
+		ChrootChrootExec: "/matrixos/build/seeders/00-bedrock/chroot.sh",
+	}
+	if err := sd.Seed(&SeedOptions{ChrootDir: "/mnt/chroot", Info: info, Env: []string{"FOO=bar"}}); err != nil {
+		t.Fatalf("Seed: unexpected error: %v", err)
+	}
+	if len(mr.Calls) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(mr.Calls))
+	}
+	want := "PATH=/custom/bin:/usr/bin"
+	if !slices.Contains(mr.Calls[0].Env, want) {
+		t.Errorf("expected %q in chroot env, got %v", want, mr.Calls[0].Env)
+	}
+	// Caller-supplied PATH must not be overwritten.
+	if err := sd.Seed(&SeedOptions{ChrootDir: "/mnt/chroot", Info: info, Env: []string{"PATH=/caller/bin"}}); err != nil {
+		t.Fatalf("Seed (explicit PATH): unexpected error: %v", err)
+	}
+	if len(mr.Calls) != 2 {
+		t.Fatalf("expected 2 calls, got %d", len(mr.Calls))
+	}
+	var paths []string
+	for _, e := range mr.Calls[1].Env {
+		if strings.HasPrefix(e, "PATH=") {
+			paths = append(paths, e)
+		}
+	}
+	if len(paths) != 1 || paths[0] != "PATH=/caller/bin" {
+		t.Errorf("expected single caller PATH, got %v", paths)
+	}
+}
+
+func TestSeedFsSyncEnvIsolation(t *testing.T) {
+	origResolver := resolveNoSyncChrootBin
+	t.Cleanup(func() { resolveNoSyncChrootBin = origResolver })
+	resolveNoSyncChrootBin = func(string) string { return "/opt/vector/bin/nosync-chroot" }
+
+	makeCfg := func() *config.MockConfig {
+		cfg := workerTestConfig()
+		cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+		cfg.Items["matrixOS.OverlayGitRepo"] = []string{"https://example.com/overlay.git"}
+		cfg.Items["matrixOS.DefaultPrivateGitRepoPath"] = []string{"/private"}
+		cfg.Items["matrixOS.PrivateGitRepoPath"] = []string{"/srv/private"}
+		cfg.Items["matrixOS.Root"] = []string{"/srv/build/daily"}
+		cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+		cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
+		cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"weekly"}
+		cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
+		cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
+		cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+		return cfg
+	}
+
+	info := SeederInfo{
+		Name:                "00-bedrock",
+		ChrootChrootExec:    "/chroot.sh",
+		PostBuildChrootExec: "/poster.sh",
+	}
+
+	t.Run("false enables nosync and manages dirty marker for Seed only", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		cfg := makeCfg()
+		cfg.Items["Seeder.FsSync"] = []string{"false"}
+		mr := runner.NewMockRunner()
+		var dirtyDuringSeed bool
+		var failNext bool
+		sd := &Seeder{
+			SeederConfig: NewSeederConfig(cfg),
+			runner:       mr.Run,
+			chrootRunner: func(cmd *runner.ChrootCmd) error {
+				dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
+				dirtyDuringSeed = filesystems.FileExists(dirtyPath)
+				if err := mr.ChrootRun(cmd); err != nil {
+					return err
+				}
+				if failNext {
+					return fmt.Errorf("simulated emerge failure")
+				}
+				return nil
+			},
+		}
+		sd.SetStdout(&bytes.Buffer{})
+		sd.SetStderr(&bytes.Buffer{})
+		dirtyPath, err := sd.SeederNoSyncDirtyFlagFile("00-bedrock", chrootDir)
+		if err != nil {
+			t.Fatalf("SeederNoSyncDirtyFlagFile: %v", err)
+		}
+
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info, Env: []string{"SEEDER_FS_SYNC=true", "NOSYNC_CHROOT_BIN=/evil"}}); err != nil {
+			t.Fatalf("Seed: %v", err)
+		}
+		if !dirtyDuringSeed {
+			t.Error("expected dirty marker to exist during FsSync=false Seed()")
+		}
+		if filesystems.FileExists(dirtyPath) {
+			t.Error("expected dirty marker to be cleared after successful Seed()")
+		}
+		if !slices.Contains(mr.Calls[0].Env, "SEEDER_FS_SYNC=false") {
+			t.Errorf("expected SEEDER_FS_SYNC=false, got %v", mr.Calls[0].Env)
+		}
+		if !slices.Contains(mr.Calls[0].Env, "NOSYNC_CHROOT_BIN=/opt/vector/bin/nosync-chroot") {
+			t.Errorf("expected NOSYNC_CHROOT_BIN, got %v", mr.Calls[0].Env)
+		}
+		if slices.Contains(mr.Calls[0].Env, "NOSYNC_CHROOT_BIN=/evil") {
+			t.Errorf("caller NOSYNC_CHROOT_BIN was not filtered: %v", mr.Calls[0].Env)
+		}
+
+		// Graceful Seed failure still syncs and clears the dirty marker so --resume works.
+		failNext = true
+		dirtyDuringSeed = false
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err == nil || !strings.Contains(err.Error(), "simulated emerge failure") {
+			t.Fatalf("expected simulated emerge failure, got %v", err)
+		}
+		if !dirtyDuringSeed {
+			t.Error("expected dirty marker to exist during failing FsSync=false Seed()")
+		}
+		if filesystems.FileExists(dirtyPath) {
+			t.Error("expected dirty marker to be cleared after graceful Seed() failure")
+		}
+
+		// PostBuild must never receive SEEDER_FS_SYNC=false or NOSYNC_CHROOT_BIN.
+		failNext = false
+		if err := sd.PostBuild(&SeedOptions{ChrootDir: chrootDir, Info: info, Env: []string{"SEEDER_FS_SYNC=false", "NOSYNC_CHROOT_BIN=/evil"}}); err != nil {
+			t.Fatalf("PostBuild: %v", err)
+		}
+		for _, e := range mr.Calls[len(mr.Calls)-1].Env {
+			if strings.HasPrefix(e, "SEEDER_FS_SYNC=") || strings.HasPrefix(e, "NOSYNC_CHROOT_BIN=") {
+				t.Errorf("PostBuild must not leak %q", e)
+			}
+		}
+
+		// Pre-existing dirty marker (power outage / SIGKILL) blocks Seed() and MarkSeederDone().
+		if err := markNoSyncDirty(dirtyPath); err != nil {
+			t.Fatalf("markNoSyncDirty: %v", err)
+		}
+		callsBefore := len(mr.Calls)
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err == nil || !strings.Contains(err.Error(), "did not shut down cleanly") {
+			t.Fatalf("expected dirty refusal from Seed(), got %v", err)
+		}
+		if len(mr.Calls) != callsBefore {
+			t.Error("Seed() must not invoke chrootRunner when chroot is dirty")
+		}
+		if err := sd.MarkSeederDone("00-bedrock", chrootDir); err == nil || !strings.Contains(err.Error(), "did not shut down cleanly") {
+			t.Fatalf("expected dirty refusal from MarkSeederDone(), got %v", err)
+		}
+	})
+
+	t.Run("unset defaults to nosync with dirty marker", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		cfg := makeCfg()
+		mr := runner.NewMockRunner()
+		var dirtyDuringSeed bool
+		sd := &Seeder{
+			SeederConfig: NewSeederConfig(cfg),
+			runner:       mr.Run,
+			chrootRunner: func(cmd *runner.ChrootCmd) error {
+				dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
+				dirtyDuringSeed = filesystems.FileExists(dirtyPath)
+				return mr.ChrootRun(cmd)
+			},
+		}
+		sd.SetStdout(&bytes.Buffer{})
+		sd.SetStderr(&bytes.Buffer{})
+		dirtyPath, err := sd.SeederNoSyncDirtyFlagFile("00-bedrock", chrootDir)
+		if err != nil {
+			t.Fatalf("SeederNoSyncDirtyFlagFile: %v", err)
+		}
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err != nil {
+			t.Fatalf("Seed(unset FsSync): %v", err)
+		}
+		if !dirtyDuringSeed {
+			t.Error("expected dirty marker to exist during unset FsSync Seed()")
+		}
+		if filesystems.FileExists(dirtyPath) {
+			t.Error("expected dirty marker to be cleared after unset FsSync Seed()")
+		}
+		if !slices.Contains(mr.Calls[0].Env, "SEEDER_FS_SYNC=false") {
+			t.Errorf("expected SEEDER_FS_SYNC=false for unset FsSync, got %v", mr.Calls[0].Env)
+		}
+		if !slices.Contains(mr.Calls[0].Env, "NOSYNC_CHROOT_BIN=/opt/vector/bin/nosync-chroot") {
+			t.Errorf("expected NOSYNC_CHROOT_BIN for unset FsSync, got %v", mr.Calls[0].Env)
+		}
+	})
+
+	t.Run("true omits nosync env and dirty marker", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		cfg := makeCfg()
+		cfg.Items["Seeder.FsSync"] = []string{"true"}
+		mr := runner.NewMockRunner()
+		var dirtyDuringSeed bool
+		sd := &Seeder{
+			SeederConfig: NewSeederConfig(cfg),
+			runner:       mr.Run,
+			chrootRunner: func(cmd *runner.ChrootCmd) error {
+				dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
+				dirtyDuringSeed = filesystems.FileExists(dirtyPath)
+				return mr.ChrootRun(cmd)
+			},
+		}
+		sd.SetStdout(&bytes.Buffer{})
+		sd.SetStderr(&bytes.Buffer{})
+		if err := sd.Seed(&SeedOptions{ChrootDir: chrootDir, Info: info}); err != nil {
+			t.Fatalf("Seed(FsSync=true): %v", err)
+		}
+		if dirtyDuringSeed {
+			t.Error("FsSync=true must not create dirty marker")
+		}
+		for _, e := range mr.Calls[0].Env {
+			if strings.HasPrefix(e, "SEEDER_FS_SYNC=") || strings.HasPrefix(e, "NOSYNC_CHROOT_BIN=") {
+				t.Errorf("FsSync=true must not set %q", e)
+			}
+		}
+	})
+}
+
+func TestCheckChrootNoSyncDirty(t *testing.T) {
+	makeCfg := func(stateDir string) *config.MockConfig {
+		return &config.MockConfig{
+			Items: map[string][]string{
+				"Seeder.ChrootSeedersPhasesStateDir": {stateDir},
+			},
+		}
+	}
+
+	t.Run("missing phases dir is clean", func(t *testing.T) {
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(t.TempDir()); err != nil {
+			t.Fatalf("expected nil for missing phases dir, got %v", err)
+		}
+	})
+
+	t.Run("phases dir with only done flag is clean", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(flagDir, "seeder.complete_00-bedrock"), nil, 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(chrootDir); err != nil {
+			t.Fatalf("expected nil for clean chroot with done flag, got %v", err)
+		}
+	})
+
+	t.Run("dirty marker fails even when done flag exists", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(flagDir, "seeder.complete_00-bedrock"), nil, 0644); err != nil {
+			t.Fatalf("WriteFile done: %v", err)
+		}
+		dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+		if err := os.WriteFile(dirtyPath, []byte("pid=1\n"), 0644); err != nil {
+			t.Fatalf("WriteFile dirty: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil {
+			t.Fatal("expected error for dirty chroot, got nil")
+		}
+		if !strings.Contains(err.Error(), "did not shut down cleanly") || !strings.Contains(err.Error(), dirtyPath) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("CheckNoSyncDirty catches cross-seeder dirty marker", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+		if err := os.WriteFile(dirtyPath, []byte("pid=1\n"), 0644); err != nil {
+			t.Fatalf("WriteFile dirty: %v", err)
+		}
+		sd := &Seeder{SeederConfig: NewSeederConfig(makeCfg("/build/.seeders_phases"))}
+		err := sd.CheckNoSyncDirty("20-gnome", chrootDir)
+		if err == nil {
+			t.Fatal("expected error for inherited dirty marker, got nil")
+		}
+		if !strings.Contains(err.Error(), "[20-gnome]") || !strings.Contains(err.Error(), dirtyPath) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("missing config fails closed", func(t *testing.T) {
+		sc := NewSeederConfig(makeCfg(""))
+		if err := sc.CheckChrootNoSyncDirty(t.TempDir()); err == nil {
+			t.Fatal("expected error for missing Seeder.ChrootSeedersPhasesStateDir, got nil")
+		}
+	})
+
+	t.Run("non-directory phases state path fails closed", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		buildDir := filepath.Join(chrootDir, "build")
+		if err := os.MkdirAll(buildDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, ".seeders_phases"), []byte("not a dir"), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(chrootDir); err == nil {
+			t.Fatal("expected error when phases state dir is a regular file, got nil")
+		}
+	})
+
+	t.Run("dirty marker as directory or broken symlink fails closed", func(t *testing.T) {
+		for _, kind := range []string{"dir", "symlink"} {
+			chrootDir := t.TempDir()
+			flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+			if err := os.MkdirAll(flagDir, 0755); err != nil {
+				t.Fatalf("MkdirAll: %v", err)
+			}
+			dirtyPath := filepath.Join(flagDir, "seeder.nosync_dirty_00-bedrock")
+			if kind == "dir" {
+				if err := os.Mkdir(dirtyPath, 0755); err != nil {
+					t.Fatalf("Mkdir: %v", err)
+				}
+			} else {
+				if err := os.Symlink("/nonexistent-target", dirtyPath); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			}
+			sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+			err := sc.CheckChrootNoSyncDirty(chrootDir)
+			if err == nil || !strings.Contains(err.Error(), dirtyPath) {
+				t.Fatalf("kind=%s: expected error naming %s, got %v", kind, dirtyPath, err)
+			}
+		}
+	})
+
+	t.Run("near-miss filename without underscore is clean", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		flagDir := filepath.Join(chrootDir, "build", ".seeders_phases")
+		if err := os.MkdirAll(flagDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(flagDir, "seeder.nosync_dirty"), nil, 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		if err := sc.CheckChrootNoSyncDirty(chrootDir); err != nil {
+			t.Fatalf("expected nil for near-miss filename, got %v", err)
+		}
+	})
+
+	t.Run("broken symlinked phases state dir fails closed", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		buildDir := filepath.Join(chrootDir, "build")
+		if err := os.MkdirAll(buildDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink("/nonexistent-phases", filepath.Join(buildDir, ".seeders_phases")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil || !strings.Contains(err.Error(), "traverses a symlink") {
+			t.Fatalf("expected symlink traversal error, got %v", err)
+		}
+	})
+
+	t.Run("broken intermediate symlink fails closed", func(t *testing.T) {
+		chrootDir := t.TempDir()
+		if err := os.Symlink("/nonexistent-build", filepath.Join(chrootDir, "build")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil || !strings.Contains(err.Error(), "traverses a symlink") {
+			t.Fatalf("expected symlink traversal error for intermediate dir, got %v", err)
+		}
+	})
+
+	t.Run("absolute intermediate symlink does not escape chrootDir", func(t *testing.T) {
+		hostDir := t.TempDir()
+		if err := os.Symlink("/nonexistent-host-phases", filepath.Join(hostDir, ".seeders_phases")); err != nil {
+			t.Fatalf("Symlink host: %v", err)
+		}
+		chrootDir := t.TempDir()
+		if err := os.Symlink(hostDir, filepath.Join(chrootDir, "build")); err != nil {
+			t.Fatalf("Symlink chroot build: %v", err)
+		}
+		sc := NewSeederConfig(makeCfg("/build/.seeders_phases"))
+		err := sc.CheckChrootNoSyncDirty(chrootDir)
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(chrootDir, "build")) {
+			t.Fatalf("expected error referencing chrootDir symlink %s (not host dir %s), got %v", filepath.Join(chrootDir, "build"), hostDir, err)
+		}
+	})
+
+	t.Run("degenerate stateDir fails closed", func(t *testing.T) {
+		for _, bad := range []string{"   ", ".", "/", "/../"} {
+			sc := NewSeederConfig(makeCfg(bad))
+			if err := sc.CheckChrootNoSyncDirty(t.TempDir()); err == nil {
+				t.Fatalf("stateDir=%q: expected error, got nil", bad)
+			}
+		}
+	})
 }

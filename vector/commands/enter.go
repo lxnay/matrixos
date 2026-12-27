@@ -3,11 +3,14 @@ package commands
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/seeder"
+	"matrixos/vector/lib/validation"
 )
 
 // normalizeChrootPath returns a canonical path for comparing and entering
@@ -39,10 +42,13 @@ type EnterCommand struct {
 
 	// Library instances
 	det      seeder.ISeederDetector
+	qa       rootlessVerifier
 	detected []seeder.SeederInfo
 
 	// Flags
 	skipLock bool
+	list     bool
+	listOut  io.Writer
 
 	// Positional arguments (chroot dirs or names)
 	targets []string
@@ -97,6 +103,12 @@ func (c *EnterCommand) Init(args []string) error {
 	}
 	c.detected = detected
 
+	qa, err := validation.New(c.cfg)
+	if err != nil {
+		return fmt.Errorf("failed to initialize QA: %w", err)
+	}
+	c.qa = qa
+
 	return nil
 }
 
@@ -104,9 +116,10 @@ func (c *EnterCommand) parseArgs(args []string) error {
 	c.fs = flag.NewFlagSet("enter", flag.ContinueOnError)
 
 	c.fs.BoolVar(&c.skipLock, "skiplock", false, "Skip acquiring the seeder lock before entering the chroot")
+	c.fs.BoolVar(&c.list, "list", false, "List available chroots and their status (done or partial)")
 
 	c.fs.Usage = func() {
-		fmt.Println("Usage: vector dev enter [--skiplock] <chroot-dir-or-name> [...]")
+		fmt.Println("Usage: vector dev enter [--list | [--skiplock] <chroot-dir-or-name> [...]]")
 		fmt.Println()
 		fmt.Println("Enter a seeded chroot interactively.")
 		fmt.Println("Specify full paths to chroot directories, or just the chroot name.")
@@ -118,11 +131,13 @@ func (c *EnterCommand) parseArgs(args []string) error {
 		return err
 	}
 
-	if err := requireRoot(); err != nil {
-		return err
-	}
-
 	c.targets = c.fs.Args()
+	if c.list {
+		if len(c.targets) > 0 {
+			return fmt.Errorf("--list cannot be combined with chroot targets")
+		}
+		return nil
+	}
 	if len(c.targets) == 0 {
 		c.fs.Usage()
 		return fmt.Errorf("no chroot dirs or names specified")
@@ -131,8 +146,14 @@ func (c *EnterCommand) parseArgs(args []string) error {
 	return nil
 }
 
-// Run delegates to the SignalGuard for cleanup on signals/panics.
+// Run verifies rootless prerequisites when non-root, then delegates to the
+// SignalGuard for cleanup on signals/panics.
 func (c *EnterCommand) Run() error {
+	if !c.list && needsUserNS() && c.qa != nil {
+		if err := c.qa.VerifyRootlessSetup(); err != nil {
+			return err
+		}
+	}
 	return c.RunWithGuard(c.run)
 }
 
@@ -160,6 +181,10 @@ func (c *EnterCommand) run() error {
 	var chrootNames []string
 
 	seedersParams := c.makeSeederParams(sd)
+	if c.list {
+		c.listChroots(seedersParams)
+		return nil
+	}
 
 	completeChrootDirs := make(map[string]bool)
 	for _, params := range seedersParams {
@@ -252,6 +277,47 @@ func (c *EnterCommand) run() error {
 	}
 
 	return nil
+}
+
+func (c *EnterCommand) listChroots(seedersParams SeedersParams) {
+	statusByName := make(map[string]string)
+	record := func(dirs []string, status string) {
+		for _, d := range dirs {
+			if d == "" {
+				continue
+			}
+			clean := filepath.Clean(d)
+			if info, err := os.Lstat(clean); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := filepath.Base(clean)
+			if name == "" || name == "." || name == ".." || name == "/" {
+				continue
+			}
+			if status == "done" || statusByName[name] == "" {
+				statusByName[name] = status
+			}
+		}
+	}
+	for _, params := range seedersParams {
+		if params == nil {
+			continue
+		}
+		record(params.PartialChrootDirs, "partial")
+		record(params.CompleteChrootDirs, "done")
+	}
+	names := make([]string, 0, len(statusByName))
+	for name := range statusByName {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := c.listOut
+	if out == nil {
+		out = os.Stdout
+	}
+	for _, name := range names {
+		fmt.Fprintf(out, "%s:%s\n", name, statusByName[name])
+	}
 }
 
 // resolveNames maps bare chroot names to full paths by examining

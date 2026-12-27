@@ -61,12 +61,6 @@ func stringAccessors() []configAccessorTestCase {
 			wantVal: "/kek.pem",
 		},
 		{
-			name:    "PrivateGitRepoPath",
-			key:     "matrixOS.PrivateGitRepoPath",
-			call:    func(r *Releaser) (string, error) { return r.PrivateGitRepoPath() },
-			wantVal: "/priv",
-		},
-		{
 			name:    "DefaultPrivateGitRepoPath",
 			key:     "matrixOS.DefaultPrivateGitRepoPath",
 			call:    func(r *Releaser) (string, error) { return r.DefaultPrivateGitRepoPath() },

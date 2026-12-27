@@ -633,7 +633,7 @@ func TestMoveCrossDevice_SamePathDoesNotDeleteSource(t *testing.T) {
 // mountTmpfs mounts a tmpfs at the given path. The caller must unmount it.
 func mountTmpfs(t *testing.T, target string) {
 	t.Helper()
-	if err := Mount("tmpfs", target, "tmpfs", 0, "size=16M"); err != nil {
+	if err := unix.Mount("tmpfs", target, "tmpfs", 0, "size=16M"); err != nil {
 		t.Fatalf("failed to mount tmpfs on %s: %v", target, err)
 	}
 	t.Cleanup(func() {

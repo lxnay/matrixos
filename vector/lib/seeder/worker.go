@@ -2,12 +2,14 @@ package seeder
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
+	"time"
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
@@ -88,11 +90,137 @@ func (s *Seeder) IsSeederDone(name, chrootDir string) (bool, error) {
 	return filesystems.FileExists(flagFile), nil
 }
 
-// MarkSeederDone creates the done-flag file for the given seeder.
+const seederNoSyncDirtyPrefix = "seeder.nosync_dirty"
+
+// SeederNoSyncDirtyFlagFile computes the write-ahead dirty marker path used
+// while seeding a chroot with Seeder.FsSync=false.
+func (s *Seeder) SeederNoSyncDirtyFlagFile(name, chrootDir string) (string, error) {
+	stateDir, err := s.PhasesStateDir()
+	if err != nil {
+		return "", err
+	}
+	base := filepath.Join(chrootDir, stateDir)
+	return filepath.Join(base, seederNoSyncDirtyPrefix+"_"+name), nil
+}
+
+// CheckChrootNoSyncDirty fails closed if any FsSync=false seed left a
+// write-ahead dirty marker (seeder.nosync_dirty_*) inside chrootDir.
+func (c *SeederConfig) CheckChrootNoSyncDirty(chrootDir string) error {
+	stateDir, err := c.PhasesStateDir()
+	if err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(stateDir)
+	cleanState := filepath.Clean("/" + trimmed)
+	if trimmed == "" || cleanState == "/" {
+		return fmt.Errorf("invalid Seeder.ChrootSeedersPhasesStateDir %q", stateDir)
+	}
+	flagDir, fi, err := filesystems.ResolvePathInRoot(chrootDir, cleanState)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			cur := filepath.Clean(chrootDir)
+			for _, seg := range strings.Split(strings.TrimPrefix(cleanState, "/"), "/") {
+				next := filepath.Join(cur, seg)
+				lfi, lerr := os.Lstat(next)
+				if errors.Is(lerr, os.ErrNotExist) {
+					return nil
+				}
+				if lerr != nil {
+					return fmt.Errorf("failed to inspect phases state path %s: %w", next, lerr)
+				}
+				if lfi.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("phases state path %s traverses a symlink with missing target; refusing to treat chroot %s as clean", next, chrootDir)
+				}
+				cur = next
+			}
+		}
+		return fmt.Errorf("failed to resolve phases state dir %s inside %s: %w", stateDir, chrootDir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("phases state path %s is not a directory", flagDir)
+	}
+	entries, err := os.ReadDir(flagDir)
+	if err != nil {
+		return fmt.Errorf("failed to inspect phases state dir %s for nosync dirty markers: %w", flagDir, err)
+	}
+	prefix := seederNoSyncDirtyPrefix + "_"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			dirtyFile := filepath.Join(flagDir, entry.Name())
+			return fmt.Errorf(
+				"chroot %s was previously seeded with Seeder.FsSync=false and did not shut down cleanly (power outage or SIGKILL; dirty marker: %s); refusing to use/resume potentially corrupted chroot — delete %s and rebuild fresh",
+				chrootDir, dirtyFile, chrootDir,
+			)
+		}
+	}
+	return nil
+}
+
+// CheckNoSyncDirty fails closed if a prior FsSync=false seed exited uncleanly
+// (power outage or SIGKILL), leaving any write-ahead dirty marker on disk.
+func (s *Seeder) CheckNoSyncDirty(name, chrootDir string) error {
+	if err := s.CheckChrootNoSyncDirty(chrootDir); err != nil {
+		return fmt.Errorf("[%s] %w", name, err)
+	}
+	return nil
+}
+
+func markNoSyncDirty(dirtyFile string) error {
+	flagDir := filepath.Dir(dirtyFile)
+	dirExisted := filesystems.DirectoryExists(flagDir)
+	if err := os.MkdirAll(flagDir, 0755); err != nil {
+		return fmt.Errorf("failed to create %s: %w", flagDir, err)
+	}
+	f, err := os.Create(dirtyFile)
+	if err != nil {
+		return fmt.Errorf("failed to create nosync dirty marker %s: %w", dirtyFile, err)
+	}
+	payload := fmt.Sprintf("pid=%d\ntime=%s\n", os.Getpid(), time.Now().Format(time.RFC3339))
+	if _, err := f.WriteString(payload); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to write nosync dirty marker %s: %w", dirtyFile, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to sync nosync dirty marker %s: %w", dirtyFile, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to close nosync dirty marker %s: %w", dirtyFile, err)
+	}
+	if err := filesystems.SyncDir(flagDir); err != nil {
+		return fmt.Errorf("failed to sync dirty marker dir %s: %w", flagDir, err)
+	}
+	if !dirExisted {
+		_ = filesystems.SyncDir(filepath.Dir(flagDir))
+	}
+	return nil
+}
+
+func clearNoSyncDirty(chrootDir, dirtyFile string) error {
+	if err := filesystems.SyncFS(chrootDir); err != nil {
+		return fmt.Errorf("failed to sync chroot %s before clearing nosync dirty marker: %w", chrootDir, err)
+	}
+	if err := os.Remove(dirtyFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove nosync dirty marker %s: %w", dirtyFile, err)
+	}
+	if err := filesystems.SyncDir(filepath.Dir(dirtyFile)); err != nil {
+		return fmt.Errorf("failed to sync dirty marker dir %s: %w", filepath.Dir(dirtyFile), err)
+	}
+	return nil
+}
+
+// MarkSeederDone flushes the chroot filesystem via syncfs, then durably
+// creates the done-flag file and fsyncs its parent directory.
 func (s *Seeder) MarkSeederDone(name, chrootDir string) error {
+	if err := s.CheckNoSyncDirty(name, chrootDir); err != nil {
+		return err
+	}
 	flagFile, err := s.SeederDoneFlagFile(name, chrootDir)
 	if err != nil {
 		return err
+	}
+	if err := filesystems.SyncFS(chrootDir); err != nil {
+		return fmt.Errorf("failed to sync chroot %s before marking done: %w", chrootDir, err)
 	}
 	flagDir := filepath.Dir(flagFile)
 	if err := os.MkdirAll(flagDir, 0755); err != nil {
@@ -102,7 +230,17 @@ func (s *Seeder) MarkSeederDone(name, chrootDir string) error {
 	if err != nil {
 		return fmt.Errorf("failed to touch %s: %w", flagFile, err)
 	}
-	return f.Close()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to sync %s: %w", flagFile, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to close %s: %w", flagFile, err)
+	}
+	if err := filesystems.SyncDir(flagDir); err != nil {
+		return fmt.Errorf("failed to sync flag dir %s: %w", flagDir, err)
+	}
+	return nil
 }
 
 // --- Params parsing ---
@@ -233,7 +371,7 @@ func (s *Seeder) ParseSeederParams(info SeederInfo) (*SeederParams, error) {
 // --- GPG key management ---
 
 const (
-	gentooRelengGpgUID      = "releng@gentoo.org"
+	gentooRelengEmail       = "releng@gentoo.org"
 	gentooRelengFingerprint = "13EBBDBEDE7A12775DFDB1BABB572E0E2D182910"
 	gentooKeyserver         = "hkps://keys.gentoo.org"
 	gpgImportRetryAttempts  = 7
@@ -242,7 +380,7 @@ const (
 // ImportGentooGpgKeys patches the GPG homedir permissions and imports Gentoo's
 // pinned Automated Weekly Release Key directly from keys.gentoo.org (retrying
 // transient failures and resetting GPG daemons between attempts). On failure
-// it falls back to WKD lookup, and finally reuses an already-cached key in
+// it falls back to WKD lookup, and finally reuses a valid cached key from
 // homedir if remote lookup remains unreachable.
 func (s *Seeder) ImportGentooGpgKeys() error {
 	homedir, err := s.GpgKeysDir()
@@ -280,7 +418,7 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 
 	s.PrintWarning(
 		"WARNING: keyserver fetch for %s failed (%v); trying WKD fallback for %s\n",
-		gentooRelengFingerprint, recvErr, gentooRelengGpgUID,
+		gentooRelengFingerprint, recvErr, gentooRelengEmail,
 	)
 	wkdErr := s.runner(&runner.Cmd{
 		Name: "gpg",
@@ -289,7 +427,7 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 			"--batch", "--yes",
 			"--auto-key-locate=clear,nodefault,wkd",
 			"--locate-key",
-			gentooRelengGpgUID,
+			gentooRelengEmail,
 		},
 		Stdout: s.Stdout(),
 		Stderr: s.Stderr(),
@@ -298,9 +436,9 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 		return nil
 	}
 
-	if s.hasGpgKey(homedir, gentooRelengGpgUID) {
+	if s.hasCachedGentooGpgKey(homedir) {
 		s.PrintWarning(
-			"WARNING: failed to refresh Gentoo GPG keys (keyserver: %v; WKD: %v); using existing cached keys in %s\n",
+			"WARNING: Gentoo GPG key refresh failed (keyserver: %v; WKD: %v); reusing cached Gentoo GPG keys in %s\n",
 			recvErr, wkdErr, homedir,
 		)
 		return nil
@@ -308,18 +446,42 @@ func (s *Seeder) ImportGentooGpgKeys() error {
 	return fmt.Errorf("keyserver fetch failed (%w); WKD fallback failed (%v)", recvErr, wkdErr)
 }
 
-func (s *Seeder) hasGpgKey(homedir, email string) bool {
-	return s.runner(&runner.Cmd{
+func (s *Seeder) hasCachedGentooGpgKey(homedir string) bool {
+	var out bytes.Buffer
+	err := s.runner(&runner.Cmd{
 		Name: "gpg",
 		Args: []string{
 			"--homedir=" + homedir,
 			"--batch",
+			"--with-colons",
 			"--list-keys",
-			"<" + email + ">",
+			gentooRelengEmail,
 		},
-		Stdout: io.Discard,
+		Stdout: &out,
 		Stderr: io.Discard,
-	}) == nil
+	})
+	return err == nil && hasValidGpgPubKey(out.String())
+}
+
+func hasValidGpgPubKey(colonOutput string) bool {
+	for _, line := range strings.Split(colonOutput, "\n") {
+		if !strings.HasPrefix(line, "pub:") {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[1] {
+		case "e", "r", "i", "d", "n":
+			continue
+		}
+		if len(fields) > 11 && strings.Contains(fields[11], "D") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // KillGpgDaemons kills any gpg-agent, dirmngr, and scdaemon processes
@@ -493,7 +655,11 @@ func (s *Seeder) ExecutePrepper(info SeederInfo, params *SeederParams, opts *Pre
 		Stdout: s.Stdout(),
 		Stderr: s.Stderr(),
 	}
-	return s.runner(cmd)
+	run := s.userNSRunner
+	if run == nil {
+		run = runner.UserNSRun
+	}
+	return run(cmd)
 }
 
 // --- Chroot DNS ---
@@ -691,9 +857,27 @@ func (s *Seeder) generateSeederEnvVars(env []string) ([]string, error) {
 
 // --- Chroot execution ---
 
+// resolveNoSyncChrootBin locates the standalone nosync-chroot helper next to
+// the running vector binary or under <devDir>/vector/bin/.
+var resolveNoSyncChrootBin = func(devDir string) string {
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "nosync-chroot"))
+	}
+	if devDir != "" {
+		candidates = append(candidates, filepath.Join(devDir, "vector", "bin", "nosync-chroot"))
+	}
+	for _, c := range candidates {
+		if checkExecutable(c) == nil {
+			return c
+		}
+	}
+	return ""
+}
+
 // runInChroot executes execName (with optional args) inside opts.ChrootDir
 // with the standard seeder environment and init.sh wrapper.
-func (s *Seeder) runInChroot(opts *SeedOptions, execName string, args []string) error {
+func (s *Seeder) runInChroot(opts *SeedOptions, execName string, args []string, allowNoSync bool) error {
 	// Start with a pristine environment.
 	env, err := s.generateSharedEnvVars(opts.Env)
 	if err != nil {
@@ -704,9 +888,47 @@ func (s *Seeder) runInChroot(opts *SeedOptions, execName string, args []string) 
 		return err
 	}
 
+	env = config.FilterEnvKey(env, "SEEDER_MAX_PROCS")
+	env = config.FilterEnvKey(env, "SEEDER_MAX_MEM_GIB")
+	env = config.FilterEnvKey(env, "SEEDER_FS_SYNC")
+	env = config.FilterEnvKey(env, "NOSYNC_CHROOT_BIN")
+	if opts.MaxProcs > 0 {
+		env = append(env, fmt.Sprintf("SEEDER_MAX_PROCS=%d", opts.MaxProcs))
+	}
+	if opts.MaxMemGiB > 0 {
+		env = append(env, fmt.Sprintf("SEEDER_MAX_MEM_GIB=%d", opts.MaxMemGiB))
+	}
+
 	devDir, err := s.DevDir()
 	if err != nil {
 		return err
+	}
+	if allowNoSync {
+		fsSync, err := s.FsSync()
+		if err != nil {
+			return err
+		}
+		if !fsSync {
+			env = append(env, "SEEDER_FS_SYNC=false")
+			if helper := resolveNoSyncChrootBin(devDir); helper != "" {
+				env = append(env, "NOSYNC_CHROOT_BIN="+helper)
+			}
+		}
+	}
+
+	// Ensure child commands (including unshare --map-auto / newuidmap) can locate
+	// tools when PATH lives outside glibc's default /bin:/usr/bin (e.g. NixOS).
+	hasPath := false
+	for _, e := range env {
+		if len(e) >= 5 && e[:5] == "PATH=" {
+			hasPath = true
+			break
+		}
+	}
+	if !hasPath {
+		if hostPath := os.Getenv("PATH"); hostPath != "" {
+			env = append(env, "PATH="+hostPath)
+		}
 	}
 
 	initScript := filepath.Join(devDir, "build", "init", "init.sh")
@@ -750,7 +972,34 @@ func (s *Seeder) Seed(opts *SeedOptions) error {
 	if opts == nil {
 		return fmt.Errorf("opts cannot be nil")
 	}
-	return s.runInChroot(opts, opts.Info.ChrootChrootExec, opts.Info.ChrootChrootArgs)
+	if err := s.CheckNoSyncDirty(opts.Info.Name, opts.ChrootDir); err != nil {
+		return err
+	}
+	fsSync, err := s.FsSync()
+	if err != nil {
+		return err
+	}
+	if fsSync {
+		return s.runInChroot(opts, opts.Info.ChrootChrootExec, opts.Info.ChrootChrootArgs, true)
+	}
+
+	dirtyFile, err := s.SeederNoSyncDirtyFlagFile(opts.Info.Name, opts.ChrootDir)
+	if err != nil {
+		return err
+	}
+	if err := markNoSyncDirty(dirtyFile); err != nil {
+		return err
+	}
+
+	runErr := s.runInChroot(opts, opts.Info.ChrootChrootExec, opts.Info.ChrootChrootArgs, true)
+	clearErr := clearNoSyncDirty(opts.ChrootDir, dirtyFile)
+	if runErr != nil && clearErr != nil {
+		return fmt.Errorf("%w (also failed to clear nosync dirty marker: %v)", runErr, clearErr)
+	}
+	if runErr != nil {
+		return runErr
+	}
+	return clearErr
 }
 
 // PostBuild runs the post-build script inside the chroot.
@@ -762,5 +1011,5 @@ func (s *Seeder) PostBuild(opts *SeedOptions) error {
 	if opts.Info.PostBuildChrootExec == "" {
 		return nil // No post-build script configured.
 	}
-	return s.runInChroot(opts, opts.Info.PostBuildChrootExec, nil)
+	return s.runInChroot(opts, opts.Info.PostBuildChrootExec, nil, false)
 }

@@ -9,30 +9,27 @@ import (
 	"fmt"
 	"math/big"
 	"matrixos/vector/lib/config"
-	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/runner"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// fakeExecChrootOutput mocks filesystems.ExecChrootOutput for tests.
-func fakeExecChrootOutput(c *runner.ChrootCmd) ([]byte, error) {
+// fakeExecOutput mocks execOutput for host-side modinfo calls in tests.
+func fakeExecOutput(c *runner.Cmd) ([]byte, error) {
 	allArgs := strings.Join(c.Args, " ")
 	if c.Name == "modinfo" && strings.Contains(allArgs, "-F sig_key") {
 		return []byte(os.Getenv("MOCK_SIG_KEY")), nil
 	}
-	if c.Name == "which" {
-		return []byte("/usr/bin/" + c.Args[len(c.Args)-1]), nil
-	}
-	return nil, fmt.Errorf("unknown mock chroot command: %s %s", c.Name, allArgs)
+	return nil, fmt.Errorf("unknown mock command: %s %s", c.Name, allArgs)
 }
 
-func setupMockChrootOutput(t *testing.T) {
-	orig := filesystems.ExecChrootOutput
-	filesystems.ExecChrootOutput = runner.ChrootOutputFunc(fakeExecChrootOutput)
-	t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+func setupMockExecOutput(t *testing.T) {
+	orig := execOutput
+	execOutput = fakeExecOutput
+	t.Cleanup(func() { execOutput = orig })
 }
 
 func TestCheckMatrixOSPrivate(t *testing.T) {
@@ -102,7 +99,7 @@ func TestVerifyEnvironmentSetup(t *testing.T) {
 }
 
 func TestCheckSecureBoot(t *testing.T) {
-	setupMockChrootOutput(t)
+	setupMockExecOutput(t)
 
 	tmp := t.TempDir()
 	// Create dummy usb-storage.ko
@@ -176,13 +173,6 @@ func TestQA_BugsReproducers(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(tmp, "usr/bin/fakeexe"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// Prevent chroot fallback from falsely finding it.
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(*runner.ChrootCmd) ([]byte, error) {
-			return nil, fmt.Errorf("not found")
-		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
-
 		if err := verifyEnvironmentSetup(tmp, []string{"/usr/bin/fakeexe"}, nil); err == nil {
 			t.Error("verifyEnvironmentSetup accepted directory as path-like executable")
 		}
@@ -200,11 +190,6 @@ func TestQA_BugsReproducers(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(sbinDir, "sgdisk"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(*runner.ChrootCmd) ([]byte, error) {
-			return nil, fmt.Errorf("chroot fallback should not be needed for /usr/sbin")
-		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
 
 		if err := verifyEnvironmentSetup(tmp, []string{"sgdisk"}, nil); err != nil {
 			t.Errorf("verifyEnvironmentSetup did not find /usr/sbin/sgdisk: %v", err)
@@ -258,20 +243,21 @@ func TestQA_BugsReproducers(t *testing.T) {
 		}
 
 		var capturedModArg string
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(c *runner.ChrootCmd) ([]byte, error) {
+		orig := execOutput
+		execOutput = func(c *runner.Cmd) ([]byte, error) {
 			capturedModArg = c.Args[len(c.Args)-1]
 			return []byte("ab:cd\n"), nil
 		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+		t.Cleanup(func() { execOutput = orig })
 
 		q, _ := New(&config.MockConfig{})
 		// Pass uncleaned imageDir with "/." suffix.
 		if err := q.CheckSecureBoot(tmp+"/.", certPath); err != nil {
 			t.Fatalf("CheckSecureBoot: %v", err)
 		}
-		if capturedModArg != "/lib/modules/6.12.0/usb-storage.ko" {
-			t.Errorf("modinfo received unstripped path %q, want /lib/modules/6.12.0/usb-storage.ko", capturedModArg)
+		want := filepath.Join(tmp, "lib/modules/6.12.0/usb-storage.ko")
+		if capturedModArg != want {
+			t.Errorf("modinfo received %q, want %q", capturedModArg, want)
 		}
 	})
 
@@ -304,12 +290,6 @@ func TestQA_BugsReproducers(t *testing.T) {
 	})
 
 	t.Run("VerifyEnvironmentSetupConfinesSymlinksToImageDir", func(t *testing.T) {
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(*runner.ChrootCmd) ([]byte, error) {
-			return nil, fmt.Errorf("chroot disabled in test")
-		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
-
 		t.Run("HostEscapeAbsoluteSymlinkDoesNotFalsePass", func(t *testing.T) {
 			tmp := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(tmp, "bin"), 0o755); err != nil {
@@ -367,12 +347,12 @@ func TestQA_BugsReproducers(t *testing.T) {
 		}
 
 		var capturedModArg string
-		orig := filesystems.ExecChrootOutput
-		filesystems.ExecChrootOutput = func(c *runner.ChrootCmd) ([]byte, error) {
+		orig := execOutput
+		execOutput = func(c *runner.Cmd) ([]byte, error) {
 			capturedModArg = c.Args[len(c.Args)-1]
 			return []byte("ab:cd\n"), nil
 		}
-		t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+		t.Cleanup(func() { execOutput = orig })
 
 		t.Chdir(tmp)
 		q, _ := New(&config.MockConfig{})
@@ -382,8 +362,8 @@ func TestQA_BugsReproducers(t *testing.T) {
 		if err := q.CheckSecureBoot(".", certPath); err != nil {
 			t.Fatalf("CheckSecureBoot('.'): %v", err)
 		}
-		if capturedModArg != "/lib/modules/6.12.0/usb-storage.ko" {
-			t.Errorf("CheckSecureBoot('.') passed unrooted path %q, want /lib/modules/6.12.0/usb-storage.ko", capturedModArg)
+		if capturedModArg != "lib/modules/6.12.0/usb-storage.ko" {
+			t.Errorf("CheckSecureBoot('.') passed unexpected path %q, want lib/modules/6.12.0/usb-storage.ko", capturedModArg)
 		}
 	})
 
@@ -458,19 +438,20 @@ func TestQA_BugsReproducers(t *testing.T) {
 				}
 
 				var captured []string
-				orig := filesystems.ExecChrootOutput
-				filesystems.ExecChrootOutput = func(c *runner.ChrootCmd) ([]byte, error) {
+				orig := execOutput
+				execOutput = func(c *runner.Cmd) ([]byte, error) {
 					captured = append(captured, c.Args[len(c.Args)-1])
 					return []byte("ab:cd\n"), nil
 				}
-				t.Cleanup(func() { filesystems.ExecChrootOutput = orig })
+				t.Cleanup(func() { execOutput = orig })
 
 				q, _ := New(&config.MockConfig{})
 				if err := q.CheckSecureBoot(tmp, certPath); err != nil {
 					t.Fatalf("CheckSecureBoot failed: %v", err)
 				}
-				if len(captured) != 1 || captured[0] != "/usr/lib/modules/6.99.0-img-only/usb-storage.ko" {
-					t.Fatalf("modinfo checked %v, want [/usr/lib/modules/6.99.0-img-only/usb-storage.ko]", captured)
+				want := filepath.Join(tmp, "usr/lib/modules/6.99.0-img-only/usb-storage.ko")
+				if len(captured) != 1 || captured[0] != want {
+					t.Fatalf("modinfo checked %v, want [%s]", captured, want)
 				}
 			})
 		}
@@ -509,6 +490,225 @@ func TestQA_BugsReproducers(t *testing.T) {
 		err = q.verifyWithPrivateRepo("/.", nil)
 		if err == nil || !strings.Contains(err.Error(), "matrixOS.PrivateGitRepoPath") {
 			t.Errorf("verifyWithPrivateRepo('/.') error = %v, want error mentioning matrixOS.PrivateGitRepoPath", err)
+		}
+	})
+}
+
+func TestHasValidSubIDRange(t *testing.T) {
+	tmp := t.TempDir()
+	p := filepath.Join(tmp, "subuid")
+	content := "# comment\n\nalice:100000:65536\nbob:200000:1000\n1005:300000:65536\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ok, err := hasValidSubIDRange(p, "alice", "1000", 65536)
+	if err != nil || !ok {
+		t.Errorf("alice should be valid: ok=%v err=%v", ok, err)
+	}
+	ok, err = hasValidSubIDRange(p, "bob", "1001", 65536)
+	if err != nil || ok {
+		t.Errorf("bob range is too short: ok=%v err=%v", ok, err)
+	}
+	ok, err = hasValidSubIDRange(p, "charlie", "1005", 65536)
+	if err != nil || !ok {
+		t.Errorf("numeric uid 1005 should be valid: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestVerifyRootlessSetup(t *testing.T) {
+	origSubuid := subuidPath
+	origSubgid := subgidPath
+	origClone := unprivilegedUsernsClonePath
+	origUser := currentUser
+	origLookPath := lookPath
+	defer func() {
+		subuidPath = origSubuid
+		subgidPath = origSubgid
+		unprivilegedUsernsClonePath = origClone
+		currentUser = origUser
+		lookPath = origLookPath
+	}()
+
+	tmp := t.TempDir()
+	su := filepath.Join(tmp, "subuid")
+	sg := filepath.Join(tmp, "subgid")
+	cl := filepath.Join(tmp, "unprivileged_userns_clone")
+	subuidPath = su
+	subgidPath = sg
+	unprivilegedUsernsClonePath = cl
+	lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+
+	os.WriteFile(su, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(sg, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(cl, []byte("1\n"), 0o644)
+
+	q, _ := New(&config.MockConfig{})
+	// Call with valid mocked user lookup.
+	t.Run("Valid", func(t *testing.T) {
+		orig := currentUser
+		currentUser = func() (*user.User, error) {
+			return &user.User{Username: "alice", Uid: "1000"}, nil
+		}
+		defer func() { currentUser = orig }()
+		if err := q.VerifyRootlessSetup(); err != nil {
+			t.Errorf("expected nil, got %v", err)
+		}
+	})
+
+	t.Run("MissingSubuidAndDisabledClone", func(t *testing.T) {
+		orig := currentUser
+		currentUser = func() (*user.User, error) {
+			return &user.User{Username: "bob", Uid: "1001"}, nil
+		}
+		defer func() { currentUser = orig }()
+		os.WriteFile(cl, []byte("0\n"), 0o644)
+		err := q.VerifyRootlessSetup()
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "unprivileged_userns_clone") || !strings.Contains(err.Error(), "sudo ./dev/install.sh") {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
+}
+
+func TestVerifyReleaserEnvironmentSetup_Rootless(t *testing.T) {
+	origEuid := getEuid
+	origSubuid := subuidPath
+	origSubgid := subgidPath
+	origClone := unprivilegedUsernsClonePath
+	origUser := currentUser
+	origLookPath := lookPath
+	defer func() {
+		getEuid = origEuid
+		subuidPath = origSubuid
+		subgidPath = origSubgid
+		unprivilegedUsernsClonePath = origClone
+		currentUser = origUser
+		lookPath = origLookPath
+	}()
+
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"chroot", "find", "findmnt", "glib-compile-schemas", "gpg", "modinfo", "openssl", "ostree", "systemctl", "unshare"} {
+		if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	su := filepath.Join(tmp, "subuid")
+	sg := filepath.Join(tmp, "subgid")
+	cl := filepath.Join(tmp, "unprivileged_userns_clone")
+	subuidPath = su
+	subgidPath = sg
+	unprivilegedUsernsClonePath = cl
+	lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	currentUser = func() (*user.User, error) {
+		return &user.User{Username: "bob", Uid: "1001"}, nil
+	}
+	os.WriteFile(su, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(sg, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(cl, []byte("1\n"), 0o644)
+
+	privDir := filepath.Join(tmp, "private")
+	if err := os.MkdirAll(privDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := New(&config.MockConfig{Items: map[string][]string{
+		"matrixOS.PrivateGitRepoPath": {privDir},
+	}})
+
+	t.Run("NonRootChecksSubuid", func(t *testing.T) {
+		getEuid = func() int { return 1001 }
+		err := q.VerifyReleaserEnvironmentSetup("/")
+		if err == nil {
+			t.Fatal("expected error for missing subuid/subgid when non-root, got nil")
+		}
+		if !strings.Contains(err.Error(), "sudo ./dev/install.sh") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("RootOrInUserNSSkipsSubuid", func(t *testing.T) {
+		getEuid = func() int { return 0 }
+		if err := q.VerifyReleaserEnvironmentSetup("/"); err != nil {
+			t.Errorf("expected nil when euid is 0, got %v", err)
+		}
+	})
+}
+
+func TestVerifyImagerEnvironmentSetup_Rootless(t *testing.T) {
+	origEuid := getEuid
+	origSubuid := subuidPath
+	origSubgid := subgidPath
+	origClone := unprivilegedUsernsClonePath
+	origUser := currentUser
+	origLookPath := lookPath
+	defer func() {
+		getEuid = origEuid
+		subuidPath = origSubuid
+		subgidPath = origSubgid
+		unprivilegedUsernsClonePath = origClone
+		currentUser = origUser
+		lookPath = origLookPath
+	}()
+
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tools := append(append([]string{}, imagerBaseExecutables...), "mcopy", "sfdisk", "mkfs.ext4")
+	for _, tool := range tools {
+		if err := os.WriteFile(filepath.Join(binDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	su := filepath.Join(tmp, "subuid")
+	sg := filepath.Join(tmp, "subgid")
+	cl := filepath.Join(tmp, "unprivileged_userns_clone")
+	subuidPath = su
+	subgidPath = sg
+	unprivilegedUsernsClonePath = cl
+	lookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+	currentUser = func() (*user.User, error) {
+		return &user.User{Username: "bob", Uid: "1001"}, nil
+	}
+	os.WriteFile(su, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(sg, []byte("alice:100000:65536\n"), 0o644)
+	os.WriteFile(cl, []byte("1\n"), 0o644)
+
+	q, _ := New(&config.MockConfig{})
+
+	t.Run("NonRootChecksSubuid", func(t *testing.T) {
+		getEuid = func() int { return 1001 }
+		err := q.VerifyImageFileEnvironmentSetup("/")
+		if err == nil || !strings.Contains(err.Error(), "sudo ./dev/install.sh") {
+			t.Fatalf("expected rootless setup error, got %v", err)
+		}
+	})
+
+	t.Run("RootOrInUserNSSkipsSubuid", func(t *testing.T) {
+		getEuid = func() int { return 0 }
+		if err := q.VerifyImageFileEnvironmentSetup("/"); err != nil {
+			t.Errorf("expected nil when euid is 0, got %v", err)
+		}
+	})
+
+	t.Run("ShortFirstSubuidEntryRejected", func(t *testing.T) {
+		os.WriteFile(su, []byte("bob:100000:1000\nbob:200000:65536\n"), 0o644)
+		os.WriteFile(sg, []byte("bob:100000:65536\n"), 0o644)
+		getEuid = func() int { return 1001 }
+		err := q.VerifyRootlessSetup()
+		if err == nil || !strings.Contains(err.Error(), "lacks a range") {
+			t.Fatalf("expected error for short first subuid entry, got %v", err)
 		}
 	})
 }

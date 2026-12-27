@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=matrixOS Builder
+Comment=Build, test, and flash matrixOS images
+Exec=matrixos-builder-gui
+Icon=matrixos-builder
+Terminal=false
+Categories=Development;System;

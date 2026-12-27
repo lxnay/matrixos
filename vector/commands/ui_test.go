@@ -11,8 +11,8 @@ import (
 func TestIsTTYDefault(t *testing.T) {
 	var ui UI
 	// Default should be false (not initialized).
-	if ui.IsTTY() {
-		t.Error("IsTTY should be false before StartUI")
+	if ui.isTTY {
+		t.Error("isTTY should be false before StartUI")
 	}
 }
 
@@ -205,7 +205,7 @@ func TestPushCleanupAndRunCleanups(t *testing.T) {
 	var order []string
 	sg.PushCleanup(func() { order = append(order, "a") })
 	sg.PushCleanup(func() { order = append(order, "b") })
-	sg.RunCleanups()
+	sg.runCleanups()
 
 	if len(order) != 2 {
 		t.Fatalf("expected 2 cleanups, got %d", len(order))
@@ -215,7 +215,7 @@ func TestPushCleanupAndRunCleanups(t *testing.T) {
 	}
 
 	// Second RunCleanups should be no-op.
-	sg.RunCleanups()
+	sg.runCleanups()
 	if len(order) != 2 {
 		t.Error("RunCleanups should be idempotent")
 	}

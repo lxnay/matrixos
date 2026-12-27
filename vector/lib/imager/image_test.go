@@ -20,7 +20,7 @@ func baseImageConfig() *config.MockConfig {
 			"Imager.ImageSize":                      {"32G"},
 			"Imager.EfiPartitionSize":               {"200M"},
 			"Imager.BootPartitionSize":              {"1G"},
-			"Imager.Compressor":                     {"xz -f -0 -T0"},
+			"Imager.Compressor":                     {"zstd -f --rm -T0 -3"},
 			"Imager.EspPartitionType":               {"C12A7328-F81F-11D2-BA4B-00A0C93EC93B"},
 			"Imager.BootPartitionType":              {"BC13C2FF-59E6-4262-A352-B275FD6F7172"},
 			"Imager.RootPartitionType":              {"4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709"},
@@ -235,17 +235,17 @@ func TestNewImageWithOptions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewImager() error: %v", err)
 		}
-		if im.EfiDevice() != "/dev/sda1" {
-			t.Errorf("EfiDevice() = %q", im.EfiDevice())
+		if im.efiDevice != "/dev/sda1" {
+			t.Errorf("efiDevice = %q", im.efiDevice)
 		}
-		if im.BootDevice() != "/dev/sda2" {
-			t.Errorf("BootDevice() = %q", im.BootDevice())
+		if im.bootDevice != "/dev/sda2" {
+			t.Errorf("bootDevice = %q", im.bootDevice)
 		}
 		if im.RootDevice() != "/dev/sda3" {
 			t.Errorf("RootDevice() = %q", im.RootDevice())
 		}
-		if im.DevicePath() != "/dev/sda" {
-			t.Errorf("DevicePath() = %q", im.DevicePath())
+		if im.devicePath != "/dev/sda" {
+			t.Errorf("devicePath = %q", im.devicePath)
 		}
 		if im.ImageMode() != ModeFlashToDevice {
 			t.Errorf("ImageMode() = %d", im.ImageMode())
@@ -280,13 +280,13 @@ func TestImageDeviceSettersGetters(t *testing.T) {
 	im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
 
 	im.SetEfiDevice("/dev/sda1")
-	if im.EfiDevice() != "/dev/sda1" {
-		t.Errorf("EfiDevice() = %q", im.EfiDevice())
+	if im.efiDevice != "/dev/sda1" {
+		t.Errorf("efiDevice = %q", im.efiDevice)
 	}
 
 	im.SetBootDevice("/dev/sda2")
-	if im.BootDevice() != "/dev/sda2" {
-		t.Errorf("BootDevice() = %q", im.BootDevice())
+	if im.bootDevice != "/dev/sda2" {
+		t.Errorf("bootDevice = %q", im.bootDevice)
 	}
 
 	im.SetRootDevice("/dev/sda3")
@@ -295,8 +295,8 @@ func TestImageDeviceSettersGetters(t *testing.T) {
 	}
 
 	im.SetDevicePath("/dev/sda")
-	if im.DevicePath() != "/dev/sda" {
-		t.Errorf("DevicePath() = %q", im.DevicePath())
+	if im.devicePath != "/dev/sda" {
+		t.Errorf("devicePath = %q", im.devicePath)
 	}
 
 	im.SetImagePath("/tmp/test.img")
@@ -305,8 +305,8 @@ func TestImageDeviceSettersGetters(t *testing.T) {
 	}
 
 	im.SetRootfs("/rootfs")
-	if im.Rootfs() != "/rootfs" {
-		t.Errorf("Rootfs() = %q", im.Rootfs())
+	if im.rootfs != "/rootfs" {
+		t.Errorf("rootfs = %q", im.rootfs)
 	}
 
 	im.SetRef("matrixos/amd64/gnome")
@@ -321,14 +321,14 @@ func TestImageMountGetters(t *testing.T) {
 	im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
 
 	// Initially empty.
-	if im.EfifsMount() != "" {
-		t.Errorf("EfifsMount() should be empty, got %q", im.EfifsMount())
+	if im.efifsMount != "" {
+		t.Errorf("efifsMount should be empty, got %q", im.efifsMount)
 	}
-	if im.BootfsMount() != "" {
-		t.Errorf("BootfsMount() should be empty, got %q", im.BootfsMount())
+	if im.bootfsMount != "" {
+		t.Errorf("bootfsMount should be empty, got %q", im.bootfsMount)
 	}
-	if im.RootfsMount() != "" {
-		t.Errorf("RootfsMount() should be empty, got %q", im.RootfsMount())
+	if im.rootfsMount != "" {
+		t.Errorf("rootfsMount should be empty, got %q", im.rootfsMount)
 	}
 }
 

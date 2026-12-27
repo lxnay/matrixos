@@ -21,6 +21,10 @@ func TestParseHumanSize(t *testing.T) {
 		{"Empty", "", 0, true},
 		{"Invalid", "abc", 0, true},
 		{"InvalidWithSuffix", "abcG", 0, true},
+		{"Negative", "-10G", 0, true},
+		{"OverflowTWrapPositive", "16777217T", 0, true},
+		{"OverflowGWrapPositive", "17179869185G", 0, true},
+		{"OverflowTWrapNegative", "8388608T", 0, true},
 		{"Whitespace", "  32G  ", 32 * 1024 * 1024 * 1024, false},
 	}
 

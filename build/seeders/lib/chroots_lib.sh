@@ -411,20 +411,32 @@ chroots_lib.try_get_cgroup_memory_max() {
 chroots_lib._try_get_procs() {
     # Prefer cpuset (reflects pinned cores via nproc) over cpu.max
     # (bandwidth throttling).  Fall back to nproc if neither is set.
+    # When SEEDER_MAX_PROCS is set (Go only exports it when no per-worker
+    # cgroup is active), cap the detected CPU count so an unconstrained host
+    # /sys/fs/cgroup/cpuset.cpus.effective cannot bypass the soft limit.
     local num_procs=
     num_procs=$(chroots_lib.try_get_cgroup_cpuset || true)
     if [ -z "${num_procs}" ]; then
         num_procs=$(chroots_lib.try_get_cgroup_cpu_max || true)
     fi
-    if [ -z "${num_procs}" ]; then
+    if [[ "${SEEDER_MAX_PROCS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        if [ -z "${num_procs}" ] || [ "${SEEDER_MAX_PROCS}" -lt "${num_procs}" ]; then
+            echo "Using SEEDER_MAX_PROCS=${SEEDER_MAX_PROCS} for CPU count." >&2
+            num_procs="${SEEDER_MAX_PROCS}"
+        fi
+    elif [ -z "${num_procs}" ]; then
         echo "No cgroup CPU constraints detected. Using nproc to determine CPU count." >&2
         num_procs=$(nproc 2>/dev/null || true)
     fi
 
     local num_gib=
     num_gib=$(chroots_lib.try_get_cgroup_memory_max || true)
-
-    if [ -z "${num_gib}" ]; then
+    if [[ "${SEEDER_MAX_MEM_GIB:-}" =~ ^[1-9][0-9]*$ ]]; then
+        if [ -z "${num_gib}" ] || [ "${SEEDER_MAX_MEM_GIB}" -lt "${num_gib}" ]; then
+            echo "Using SEEDER_MAX_MEM_GIB=${SEEDER_MAX_MEM_GIB} for memory budget." >&2
+            num_gib="${SEEDER_MAX_MEM_GIB}"
+        fi
+    elif [ -z "${num_gib}" ]; then
         echo "No cgroup memory constraints detected. Using free(1) to determine total memory." >&2
         num_gib=$(free -g | awk '/^Mem:/{print $2}' || true)
     fi
@@ -443,6 +455,9 @@ chroots_lib._try_get_procs() {
         # If num_gib_procs is odd, make it even
         if [ $(( num_gib_procs % 2 )) -ne 0 ]; then
             num_gib_procs=$(( num_gib_procs + 1 ))
+        fi
+        if [ "${num_gib_procs}" -lt 1 ]; then
+            num_gib_procs=1
         fi
         if [ "${num_gib_procs}" -lt "${num_procs}" ]; then
             echo "Limiting emerge jobs to ${num_gib_procs} based on available memory (${num_gib} GiB)." >&2
@@ -495,6 +510,14 @@ chroots_lib.emerge_common_rebuild_args() {
     echo "${args[@]}" "${jobs_flags[@]}"
 }
 
+# chroots_lib._seeder_features returns Portage FEATURES scoped to ephemeral
+# seed chroot merges. Disabling merge-sync avoids per-package syncfs() stalls
+# and unnecessary SSD write amplification while keeping merge-sync enabled
+# in /etc/portage/make.conf for deployed/jailbroken systems.
+chroots_lib._seeder_features() {
+    echo "${FEATURES:+${FEATURES} }-merge-sync"
+}
+
 chroots_lib.generic_build() {
     if [ -z "${NO_ENV_UPDATE:-}" ]; then
         env-update
@@ -505,6 +528,7 @@ chroots_lib.generic_build() {
     read -ra common_args <<< "$(chroots_lib.emerge_common_args "${num_procs}")"
 
     echo ">> emerge" "${common_args[@]}" "${@}"
+    FEATURES="$(chroots_lib._seeder_features)" \
     MAKEOPTS="-j${num_procs} -l${num_procs}" \
     NINJAOPTS="-j${num_procs} -l${num_procs}" \
         emerge "${common_args[@]}" "${@}"
@@ -519,6 +543,7 @@ chroots_lib.generic_forced_rebuild() {
     read -ra common_args <<< "$(chroots_lib.emerge_common_rebuild_args "${num_procs}")"
 
     echo ">> emerge (forcing rebuild)" "${common_args[@]}" "${@}"
+    FEATURES="$(chroots_lib._seeder_features)" \
     MAKEOPTS="-j${num_procs} -l${num_procs}" \
     NINJAOPTS="-j${num_procs} -l${num_procs}" \
         emerge "${common_args[@]}" "${@}"
@@ -545,7 +570,8 @@ chroots_lib.detect_broken_packages() {
     # There are some cases where emerging binary files back, while building other packages, may
     # lead to undetected shared library breakages.
     echo ">> Running revdep-rebuild -i -v -- ${args[*]} ${common_args[*]}"
-    revdep-rebuild -i -v -- "${args[@]}" "${common_args[@]}"
+    FEATURES="$(chroots_lib._seeder_features)" \
+        revdep-rebuild -i -v -- "${args[@]}" "${common_args[@]}"
 }
 
 chroots_lib.clean_old_distfiles() {

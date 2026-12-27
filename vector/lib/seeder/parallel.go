@@ -29,13 +29,10 @@ type ParallelSeedOptions struct {
 	Stage3File string
 
 	// AcquireSysProcAttr returns an owned SysProcAttr (with a duplicated
-	// CgroupFD) and a release function for a given worker index. Preferred
-	// over SysProcAttr so concurrent cgroup pool shutdown cannot close or
-	// reuse the FD while a child process is being spawned.
+	// CgroupFD) and a release function for a given worker index so concurrent
+	// cgroup pool shutdown cannot close or reuse the FD while a child process
+	// is being spawned.
 	AcquireSysProcAttr func(workerIndex int) (*syscall.SysProcAttr, func())
-	// SysProcAttr returns the SysProcAttr for a given worker index,
-	// used for cgroup isolation when AcquireSysProcAttr is nil.
-	SysProcAttr func(workerIndex int) *syscall.SysProcAttr
 	// NewSeeder creates an isolated ISeeder instance for a worker goroutine.
 	NewSeeder func(opts *NewSeederOptions) (ISeeder, error)
 	// NewStdoutWriter creates a labeled stdout writer for a worker.
@@ -55,6 +52,10 @@ type ParallelSeedOptions struct {
 	// UnboostWorker restores a worker's resource limits to the partitioned
 	// share.  May be nil.
 	UnboostWorker func(workerIndex int) error
+
+	// Soft resource limits passed via env vars when cgroups v2 are unavailable.
+	MaxProcsPerWorker  int
+	MaxMemGiBPerWorker int
 }
 
 // ResolveChrootDir returns the chroot directory for a seeder, preferring
@@ -356,9 +357,11 @@ func runOneSeed(
 	info := wp.infoByName[seederName]
 
 	// Create an isolated ISeeder for this worker.
+	label := fmt.Sprintf("seeds:%s", seederName)
+	tail := worker.NewTailBuffer(worker.DefaultTailLines)
 	sopts := &NewSeederOptions{
-		Stdout: wp.opts.NewStdoutWriter(fmt.Sprintf("seeds:%s", seederName)),
-		Stderr: wp.opts.NewStderrWriter(fmt.Sprintf("seeds:%s", seederName)),
+		Stdout: tail.Tee(wp.opts.NewStdoutWriter(label)),
+		Stderr: tail.Tee(wp.opts.NewStderrWriter(label)),
 	}
 	flushWriters := func() {
 		worker.FlushWriters(sopts.Stdout, sopts.Stderr)
@@ -418,7 +421,7 @@ func runOneSeed(
 	)
 
 	if err != nil {
-		setError(fmt.Errorf("seeder %s failed: %w", seederName, err))
+		setError(tail.WrapError(label, fmt.Errorf("seeder %s failed: %w", seederName, err)))
 		return false
 	}
 
@@ -502,6 +505,11 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		)
 	}
 
+	// Refuse to resume or reuse a chroot left dirty by an unclean FsSync=false run.
+	if err := sd.CheckNoSyncDirty(info.Name, chrootDir); err != nil {
+		return err
+	}
+
 	flagFile, err := sd.SeederDoneFlagFile(info.Name, chrootDir)
 	if err != nil {
 		return err
@@ -575,15 +583,13 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		if release != nil {
 			defer release()
 		}
-	} else if opts.SysProcAttr != nil {
-		sysProcAttr = opts.SysProcAttr(sw.workerIdx)
 	}
 	// Re-check cancellation after acquiring the cgroup FD and refuse to
 	// spawn unconfined if a configured cgroup callback returned nil.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if (opts.AcquireSysProcAttr != nil || opts.SysProcAttr != nil) && sysProcAttr == nil {
+	if opts.AcquireSysProcAttr != nil && sysProcAttr == nil {
 		return fmt.Errorf("[%s] worker cgroup unavailable for worker %d", info.Name, sw.workerIdx)
 	}
 	sd.Print(
@@ -594,6 +600,10 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		ChrootDir:   chrootDir,
 		Info:        info,
 		SysProcAttr: sysProcAttr,
+	}
+	if sysProcAttr == nil {
+		seedOpts.MaxProcs = opts.MaxProcsPerWorker
+		seedOpts.MaxMemGiB = opts.MaxMemGiBPerWorker
 	}
 	if err := sd.Seed(seedOpts); err != nil {
 		return fmt.Errorf(

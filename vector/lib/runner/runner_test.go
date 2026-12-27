@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -89,6 +90,10 @@ func TestOutput_WithEnv(t *testing.T) {
 }
 
 func TestChrootRun_PassesEnv(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	origRun := Run
 	defer func() { Run = origRun }()
 
@@ -116,34 +121,15 @@ func TestChrootRun_PassesEnv(t *testing.T) {
 	}
 }
 
-func TestChrootOutput_PassesEnv(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	var capturedEnv []string
-	Output = func(c *Cmd) ([]byte, error) {
-		capturedEnv = c.Env
-		return nil, nil
-	}
-
-	env := []string{"CHROOT_VAR=output_env"}
-	_, err := ChrootOutput(&ChrootCmd{
-		Cmd:       Cmd{Name: "/bin/sh", Env: env},
-		ChrootDir: "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if len(capturedEnv) != 1 || capturedEnv[0] != "CHROOT_VAR=output_env" {
-		t.Errorf("env not passed through ChrootOutput: got %v", capturedEnv)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // chrootArgs
 // ---------------------------------------------------------------------------
 
 func TestChrootArgs_Valid(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	c := &ChrootCmd{
 		Cmd:       Cmd{Name: "/bin/bash", Args: []string{"-c", "ls"}},
 		ChrootDir: "/mnt/root",
@@ -157,6 +143,7 @@ func TestChrootArgs_Valid(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"chroot", "/mnt/root", "/bin/bash",
 		"-c", "ls",
 	}
@@ -171,6 +158,10 @@ func TestChrootArgs_Valid(t *testing.T) {
 }
 
 func TestChrootArgs_WithDir(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	c := &ChrootCmd{
 		Cmd:       Cmd{Name: "/bin/bash", Args: []string{"-c", "ls"}, Dir: "/work"},
 		ChrootDir: "/mnt/root",
@@ -184,6 +175,7 @@ func TestChrootArgs_WithDir(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"--wd", "/work",
 		"chroot", "/mnt/root", "/bin/bash",
 		"-c", "ls",
@@ -215,6 +207,10 @@ func TestChrootArgs_WithoutDir(t *testing.T) {
 }
 
 func TestChrootArgs_CustomChrootExec(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	c := &ChrootCmd{
 		Cmd:        Cmd{Name: "/bin/bash", Args: []string{"-c", "ls"}},
 		ChrootExec: "/usr/local/bin/my-chroot",
@@ -229,6 +225,7 @@ func TestChrootArgs_CustomChrootExec(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"/usr/local/bin/my-chroot", "/mnt/root", "/bin/bash",
 		"-c", "ls",
 	}
@@ -243,6 +240,10 @@ func TestChrootArgs_CustomChrootExec(t *testing.T) {
 }
 
 func TestChrootArgs_CustomChrootExecWithDir(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	c := &ChrootCmd{
 		Cmd:        Cmd{Name: "/bin/bash", Args: []string{"-c", "ls"}, Dir: "/work"},
 		ChrootExec: "/opt/chroot-init",
@@ -257,6 +258,7 @@ func TestChrootArgs_CustomChrootExecWithDir(t *testing.T) {
 		"--pid", "--fork", "--kill-child",
 		"--mount", "--uts", "--ipc",
 		"--mount-proc=/mnt/root/proc",
+		"--cgroup",
 		"--wd", "/work",
 		"/opt/chroot-init", "/mnt/root", "/bin/bash",
 		"-c", "ls",
@@ -300,7 +302,7 @@ func TestChrootArgs_EmptyExec(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ChrootRun / ChrootOutput – with mocked Run/Output
+// ChrootRun – with mocked Run
 // ---------------------------------------------------------------------------
 
 func TestChrootRun_DelegatesToRun(t *testing.T) {
@@ -382,75 +384,12 @@ func TestChrootRun_CustomChrootExec(t *testing.T) {
 	}
 }
 
-func TestChrootOutput_CustomChrootExec(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	var capturedArgs []string
-	Output = func(c *Cmd) ([]byte, error) {
-		capturedArgs = c.Args
-		return []byte("ok"), nil
-	}
-
-	out, err := ChrootOutput(&ChrootCmd{
-		Cmd:        Cmd{Name: "/bin/echo"},
-		ChrootExec: "/custom/chroot-exec",
-		ChrootDir:  "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if string(out) != "ok" {
-		t.Errorf("output = %q, want %q", string(out), "ok")
-	}
-	// Verify custom ChrootExec appears in args instead of default "chroot"
-	found := false
-	for _, a := range capturedArgs {
-		if a == "/custom/chroot-exec" {
-			found = true
-		}
-		if a == "chroot" {
-			t.Error("default 'chroot' should not appear when ChrootExec is set")
-		}
-	}
-	if !found {
-		t.Errorf("custom ChrootExec not found in args: %v", capturedArgs)
-	}
-}
-
 func TestChrootRun_ErrorOnEmptyDir(t *testing.T) {
 	err := ChrootRun(&ChrootCmd{
 		Cmd: Cmd{Name: "/bin/bash", Stdout: io.Discard, Stderr: io.Discard},
 	})
 	if err == nil {
 		t.Fatal("expected error for empty chrootDir")
-	}
-}
-
-func TestChrootOutput_DelegatesToOutput(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
-
-	Output = func(c *Cmd) ([]byte, error) {
-		return []byte("mocked"), nil
-	}
-
-	out, err := ChrootOutput(&ChrootCmd{
-		Cmd:       Cmd{Name: "/bin/echo"},
-		ChrootDir: "/mnt",
-	})
-	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
-	}
-	if string(out) != "mocked" {
-		t.Errorf("output = %q, want %q", string(out), "mocked")
-	}
-}
-
-func TestChrootOutput_ErrorOnEmptyName(t *testing.T) {
-	_, err := ChrootOutput(&ChrootCmd{ChrootDir: "/mnt"})
-	if err == nil {
-		t.Fatal("expected error for empty Name")
 	}
 }
 
@@ -495,6 +434,10 @@ func TestMockRunner_FailOnCall(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestChrootArgs_WithUseCgroupFD(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	c := &ChrootCmd{
 		Cmd: Cmd{
 			Name:        "/bin/bash",
@@ -527,6 +470,10 @@ func TestChrootArgs_WithUseCgroupFD(t *testing.T) {
 }
 
 func TestChrootArgs_WithUseCgroupFDAndDir(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 0 }
+	defer func() { getEuid = origEuid }()
+
 	c := &ChrootCmd{
 		Cmd: Cmd{
 			Name:        "/bin/bash",
@@ -573,10 +520,15 @@ func TestChrootArgs_WithoutUseCgroupFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chrootArgs: unexpected error: %v", err)
 	}
+	var found bool
 	for _, a := range args {
 		if a == "--cgroup" {
-			t.Fatal("--cgroup should not be present when UseCgroupFD is false")
+			found = true
+			break
 		}
+	}
+	if !found {
+		t.Fatalf("--cgroup should always be present so init.sh can mount cgroup2, got: %v", args)
 	}
 }
 
@@ -589,10 +541,15 @@ func TestChrootArgs_NilSysProcAttr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chrootArgs: unexpected error: %v", err)
 	}
+	var found bool
 	for _, a := range args {
 		if a == "--cgroup" {
-			t.Fatal("--cgroup should not be present when SysProcAttr is nil")
+			found = true
+			break
 		}
+	}
+	if !found {
+		t.Fatalf("--cgroup should always be present so init.sh can mount cgroup2, got: %v", args)
 	}
 }
 
@@ -626,29 +583,355 @@ func TestChrootRun_ForwardsSysProcAttr(t *testing.T) {
 	}
 }
 
-func TestChrootOutput_ForwardsSysProcAttr(t *testing.T) {
-	origOutput := Output
-	defer func() { Output = origOutput }()
+// ---------------------------------------------------------------------------
+// Rootless user namespace support
+// ---------------------------------------------------------------------------
 
-	var capturedAttr *syscall.SysProcAttr
-	Output = func(c *Cmd) ([]byte, error) {
-		capturedAttr = c.SysProcAttr
-		return nil, nil
+func TestNeedsAndInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+	}()
+
+	cases := []struct {
+		name      string
+		euid      int
+		inUserNS  string
+		wantNeeds bool
+		wantIn    bool
+	}{
+		{"host_root", 0, "", false, false},
+		{"in_userns", 0, "1", false, true},
+		{"in_userns_other_val", 0, "0", false, false},
+		{"non_root", 1000, "", true, false},
+		{"non_root_loop_flag", 1000, "1", true, true},
 	}
 
-	spa := &syscall.SysProcAttr{UseCgroupFD: true}
-	_, err := ChrootOutput(&ChrootCmd{
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getEuid = func() int { return tc.euid }
+			getEnv = func(k string) string {
+				if k == InUserNSEnvVar {
+					return tc.inUserNS
+				}
+				return ""
+			}
+			if got := NeedsUserNS(); got != tc.wantNeeds {
+				t.Errorf("NeedsUserNS() = %v, want %v", got, tc.wantNeeds)
+			}
+			if got := InUserNS(); got != tc.wantIn {
+				t.Errorf("InUserNS() = %v, want %v", got, tc.wantIn)
+			}
+		})
+	}
+}
+
+func TestUserNSArgs(t *testing.T) {
+	args := UserNSArgs("rm", []string{"-rf", "--", "/tmp/seed"})
+	want := []string{
+		"--user", "--map-auto", "--map-root-user", "--setgroups=allow",
+		"--", "rm", "-rf", "--", "/tmp/seed",
+	}
+	if len(args) != len(want) {
+		t.Fatalf("len(args) = %d, want %d: %v", len(args), len(want), args)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Errorf("args[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+}
+
+func TestUserNSRun_RootAndRootless(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origRun := Run
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		Run = origRun
+	}()
+	getEnv = func(string) string { return "" }
+
+	var captured *Cmd
+	Run = func(c *Cmd) error {
+		captured = c
+		return nil
+	}
+
+	getEuid = func() int { return 0 }
+	if err := UserNSRun(&Cmd{Name: "tar", Args: []string{"-xf", "a.tar"}}); err != nil {
+		t.Fatalf("root UserNSRun: %v", err)
+	}
+	if captured.Name != "tar" {
+		t.Errorf("root mode: Name = %q, want tar", captured.Name)
+	}
+
+	getEuid = func() int { return 1000 }
+	if err := UserNSRun(&Cmd{Name: "tar", Args: []string{"-xf", "a.tar"}}); err != nil {
+		t.Fatalf("rootless UserNSRun: %v", err)
+	}
+	if captured.Name != "unshare" {
+		t.Errorf("rootless mode: Name = %q, want unshare", captured.Name)
+	}
+	if len(captured.Args) < 6 || captured.Args[3] != "--setgroups=allow" || captured.Args[4] != "--" || captured.Args[5] != "tar" {
+		t.Errorf("rootless mode: unexpected Args = %v", captured.Args)
+	}
+	if err := UserNSRun(&Cmd{}); err == nil {
+		t.Error("expected error for empty Name in rootless mode")
+	}
+}
+
+func TestChrootRun_RootlessArgsAndEnvNoMutation(t *testing.T) {
+	origEuid := getEuid
+	origRun := Run
+	defer func() {
+		getEuid = origEuid
+		Run = origRun
+	}()
+	getEuid = func() int { return 1000 }
+
+	var captured *Cmd
+	Run = func(c *Cmd) error {
+		captured = c
+		return nil
+	}
+
+	origEnv := []string{"FOO=bar"}
+	err := ChrootRun(&ChrootCmd{
 		Cmd: Cmd{
-			Name:        "/bin/echo",
-			SysProcAttr: spa,
+			Name:        "/bin/sh",
+			Args:        []string{"-c", "true"},
+			Env:         origEnv,
+			SysProcAttr: &syscall.SysProcAttr{UseCgroupFD: true},
 		},
-		ChrootDir: "/mnt",
+		ChrootDir: "/mnt/root",
 	})
 	if err != nil {
-		t.Fatalf("ChrootOutput: unexpected error: %v", err)
+		t.Fatalf("ChrootRun: %v", err)
 	}
-	if capturedAttr != spa {
-		t.Errorf("SysProcAttr not forwarded through ChrootOutput: got %v, want %v",
-			capturedAttr, spa)
+	if captured.Args[0] != "--user" || captured.Args[1] != "--map-auto" ||
+		captured.Args[2] != "--map-root-user" || captured.Args[3] != "--setgroups=allow" {
+		t.Errorf("missing rootless userns flags in args: %v", captured.Args)
 	}
+	if len(captured.Env) != 1 || captured.Env[0] != "FOO=bar" {
+		t.Errorf("expected caller env forwarded unchanged, got %v", captured.Env)
+	}
+}
+
+func TestUserNSRun_AlreadyInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origRun := Run
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		Run = origRun
+	}()
+	getEuid = func() int { return 0 }
+	getEnv = func(k string) string {
+		if k == InUserNSEnvVar {
+			return "1"
+		}
+		return ""
+	}
+
+	var captured *Cmd
+	Run = func(c *Cmd) error {
+		captured = c
+		return nil
+	}
+	if err := UserNSRun(&Cmd{Name: "rm", Args: []string{"-rf", "/seed"}}); err != nil {
+		t.Fatalf("UserNSRun in userns: %v", err)
+	}
+	if captured.Name != "rm" {
+		t.Errorf("expected direct execution of rm inside userns, got %q", captured.Name)
+	}
+}
+
+func TestChrootRun_AlreadyInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origRun := Run
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		Run = origRun
+	}()
+	getEuid = func() int { return 0 }
+	getEnv = func(k string) string {
+		if k == InUserNSEnvVar {
+			return "1"
+		}
+		return ""
+	}
+
+	var captured *Cmd
+	Run = func(c *Cmd) error {
+		captured = c
+		return nil
+	}
+
+	minimalEnv := []string{"MATRIXOS_DEV_DIR=/repo", "RUNNER_TYPE=releaser"}
+	if err := ChrootRun(&ChrootCmd{
+		Cmd: Cmd{
+			Name: "/bin/bash",
+			Args: []string{"-c", "true"},
+			Env:  minimalEnv,
+		},
+		ChrootDir: "/mnt/image",
+	}); err != nil {
+		t.Fatalf("ChrootRun in userns: %v", err)
+	}
+	for _, arg := range captured.Args {
+		if arg == "--user" || arg == "--map-auto" {
+			t.Errorf("unexpected nested userns flag %q in args: %v", arg, captured.Args)
+		}
+	}
+	if len(captured.Env) != 2 || captured.Env[0] != "MATRIXOS_DEV_DIR=/repo" || captured.Env[1] != "RUNNER_TYPE=releaser" {
+		t.Errorf("expected minimal env forwarded unchanged, got %v", captured.Env)
+	}
+}
+
+func TestReexecInUserNS(t *testing.T) {
+	origEuid := getEuid
+	origEnv := getEnv
+	origExe := executablePath
+	origLook := lookPath
+	origExec := execSyscall
+	origArgs := processArgs
+	origEnviron := processEnviron
+	defer func() {
+		getEuid = origEuid
+		getEnv = origEnv
+		executablePath = origExe
+		lookPath = origLook
+		execSyscall = origExec
+		processArgs = origArgs
+		processEnviron = origEnviron
+	}()
+
+	t.Run("RootNoOp", func(t *testing.T) {
+		getEuid = func() int { return 0 }
+		called := false
+		execSyscall = func(string, []string, []string) error {
+			called = true
+			return nil
+		}
+		if err := ReexecInUserNS(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if called {
+			t.Error("execSyscall should not be called when euid is 0")
+		}
+	})
+
+	t.Run("LoopGuard", func(t *testing.T) {
+		getEuid = func() int { return 1000 }
+		getEnv = func(k string) string {
+			if k == InUserNSEnvVar {
+				return "1"
+			}
+			return ""
+		}
+		called := false
+		execSyscall = func(string, []string, []string) error {
+			called = true
+			return nil
+		}
+		err := ReexecInUserNS()
+		if err == nil || !strings.Contains(err.Error(), InUserNSEnvVar) {
+			t.Fatalf("expected loop guard error mentioning %s, got %v", InUserNSEnvVar, err)
+		}
+		if called {
+			t.Error("execSyscall should not be called on loop guard failure")
+		}
+	})
+
+	t.Run("ExecArgsAndEnv", func(t *testing.T) {
+		getEuid = func() int { return 1000 }
+		getEnv = func(string) string { return "" }
+		executablePath = func() (string, error) { return "/opt/matrixos/vector", nil }
+		lookPath = func(name string) (string, error) {
+			if name != "unshare" {
+				t.Errorf("lookPath(%q), want unshare", name)
+			}
+			return "/usr/bin/unshare", nil
+		}
+		processArgs = func() []string { return []string{"vector", "build", "releases", "--verbose"} }
+		baseEnv := make([]string, 2, 4)
+		baseEnv[0] = "PATH=/usr/bin"
+		baseEnv[1] = "MATRIXOS_IN_USERNS=0"
+		processEnviron = func() []string { return baseEnv }
+
+		var gotPath string
+		var gotArgv, gotEnv []string
+		execSyscall = func(argv0 string, argv, envv []string) error {
+			gotPath = argv0
+			gotArgv = argv
+			gotEnv = envv
+			return nil
+		}
+
+		if err := ReexecInUserNS(); err != nil {
+			t.Fatalf("ReexecInUserNS: %v", err)
+		}
+		if gotPath != "/usr/bin/unshare" {
+			t.Errorf("argv0 = %q, want /usr/bin/unshare", gotPath)
+		}
+		wantArgv := []string{
+			"/usr/bin/unshare",
+			"--user", "--map-auto", "--map-root-user", "--setgroups=allow",
+			"--", "/opt/matrixos/vector", "build", "releases", "--verbose",
+		}
+		if len(gotArgv) != len(wantArgv) {
+			t.Fatalf("argv = %v, want %v", gotArgv, wantArgv)
+		}
+		for i := range wantArgv {
+			if gotArgv[i] != wantArgv[i] {
+				t.Errorf("argv[%d] = %q, want %q", i, gotArgv[i], wantArgv[i])
+			}
+		}
+		inCount := 0
+		for _, e := range gotEnv {
+			switch e {
+			case "MATRIXOS_IN_USERNS=1":
+				inCount++
+			case "MATRIXOS_IN_USERNS=0":
+				t.Errorf("stale env entry leaked: %q", e)
+			}
+		}
+		if inCount != 1 {
+			t.Errorf("expected exactly one MATRIXOS_IN_USERNS=1, got %d in %v", inCount, gotEnv)
+		}
+		if baseEnv[1] != "MATRIXOS_IN_USERNS=0" {
+			t.Errorf("caller environ slice was mutated: %v", baseEnv)
+		}
+	})
+
+	t.Run("ErrorPaths", func(t *testing.T) {
+		getEuid = func() int { return 1000 }
+		getEnv = func(string) string { return "" }
+		processArgs = func() []string { return []string{"vector"} }
+		processEnviron = func() []string { return nil }
+
+		executablePath = func() (string, error) { return "", fmt.Errorf("exe boom") }
+		if err := ReexecInUserNS(); err == nil || !strings.Contains(err.Error(), "exe boom") {
+			t.Errorf("expected executablePath error, got %v", err)
+		}
+
+		executablePath = func() (string, error) { return "/bin/vector", nil }
+		lookPath = func(string) (string, error) { return "", fmt.Errorf("no unshare") }
+		if err := ReexecInUserNS(); err == nil || !strings.Contains(err.Error(), "no unshare") {
+			t.Errorf("expected lookPath error, got %v", err)
+		}
+
+		lookPath = func(string) (string, error) { return "/usr/bin/unshare", nil }
+		execSyscall = func(string, []string, []string) error { return fmt.Errorf("exec boom") }
+		if err := ReexecInUserNS(); err == nil || !strings.Contains(err.Error(), "exec boom") {
+			t.Errorf("expected execSyscall error, got %v", err)
+		}
+	})
 }

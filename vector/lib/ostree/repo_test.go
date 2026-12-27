@@ -170,20 +170,22 @@ func TestAddRemoteToRootfs(t *testing.T) {
 		return nil
 	}
 
-	if err := o.AddRemoteToRootfs("/sysroot"); err != nil {
+	sysroot := t.TempDir()
+	if err := o.AddRemoteToRootfs(sysroot); err != nil {
 		t.Fatalf("AddRemoteToRootfs failed: %v", err)
 	}
 
-	// Expected: remote add --sysroot=/sysroot --force --no-gpg-verify origin http://url
+	// Expected: remote add --sysroot=<sysroot> --force --no-gpg-verify origin http://url
+	wantArg := "--sysroot=" + sysroot
 	foundSysroot := false
 	for _, arg := range lastArgs {
-		if arg == "--sysroot=/sysroot" {
+		if arg == wantArg {
 			foundSysroot = true
 			break
 		}
 	}
 	if !foundSysroot {
-		t.Errorf("AddRemoteToRootfs args missing sysroot: %v", lastArgs)
+		t.Errorf("AddRemoteToRootfs args missing %q: %v", wantArg, lastArgs)
 	}
 }
 

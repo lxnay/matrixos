@@ -1,0 +1,795 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"matrixos/vector/lib/config"
+	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/imager"
+	"matrixos/vector/lib/seeder"
+)
+
+const (
+	minDiskSizeGiB     = 20
+	defaultDiskSizeGiB = 300
+	maxDiskSizeGiB     = 2048
+	bytesPerGiB        = int64(1024 * 1024 * 1024)
+
+	minVMMemoryGiB             = 2
+	defaultFallbackVMMemoryGiB = 8
+	maxVMMemoryGiB             = 256
+
+	defaultFallbackBootMemoryGiB = 4
+	defaultMaxBootMemoryGiB      = 8
+
+	minVMCPUs             = 1
+	defaultFallbackVMCPUs = 4
+	maxVMCPUs             = 128
+
+	defaultMaxBootCPUs = 8
+
+	defaultDiskCacheMode = "writeback"
+	diskCacheModeUnsafe  = "unsafe"
+)
+
+func normalizeDiskCacheMode(mode string) (string, error) {
+	switch strings.TrimSpace(mode) {
+	case "", defaultDiskCacheMode:
+		return defaultDiskCacheMode, nil
+	case diskCacheModeUnsafe:
+		return diskCacheModeUnsafe, nil
+	default:
+		return "", fmt.Errorf("invalid diskCacheMode %q (want %s or %s)", mode, defaultDiskCacheMode, diskCacheModeUnsafe)
+	}
+}
+
+var (
+	flavorRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	branchRe  = regexp.MustCompile(`^([a-zA-Z0-9._/][a-zA-Z0-9._/-]*)?$`)
+	gitRepoRe = regexp.MustCompile(`^(https?|git|ssh|file)://\S+$`)
+)
+
+// BuilderConfig holds both matrixOS INI overrides and AppImage Stage 0 VM
+// settings. It loads/saves standard INI files compatible with conf/matrixos.conf.
+type BuilderConfig struct {
+	// Pipeline selection
+	Subcommand   string   `json:"subcommand"` // all, seeds, releases, images
+	Flavors      []string `json:"flavors"`
+	Resume       bool     `json:"resume"`
+	ForceRelease bool     `json:"forceRelease"`
+	ForceImages  bool     `json:"forceImages"`
+	SkipImages   bool     `json:"skipImages"`
+	Verbose      bool     `json:"verbose"`
+	SeederFsSync bool     `json:"seederFsSync"`
+
+	// Repository & signing keys
+	GitRepo        string `json:"gitRepo"`
+	GitBranch      string `json:"gitBranch"`
+	LocalRepoPath  string `json:"localRepoPath"`
+	PrivateKeysDir string `json:"privateKeysDir"`
+	EnableGpg      bool   `json:"enableGpg"`
+
+	// Image & encryption
+	Bootloader         string `json:"bootloader"`         // systemd-boot, grub
+	BootFilesystemType string `json:"bootFilesystemType"` // vfat, btrfs
+	ImageSize          string `json:"imageSize"`
+	CreateQcow2        bool   `json:"createQcow2"`
+	ImageTests         bool   `json:"imageTests"`
+	Encryption         bool   `json:"encryption"`
+	EncryptionKey      string `json:"encryptionKey"`
+
+	// Stage 0 VM, Boot & Test VM, and host storage
+	VMMemoryGiB   int      `json:"vmMemoryGiB"`
+	VMCPUs        int      `json:"vmCPUs"`
+	BootMemoryGiB int      `json:"bootMemoryGiB"`
+	BootCPUs      int      `json:"bootCPUs"`
+	DiskSizeGiB   int      `json:"diskSizeGiB"`
+	DiskCacheMode string   `json:"diskCacheMode"`
+	UseKVM        bool     `json:"useKVM"`
+	CacheDir      string   `json:"cacheDir"`
+	OutputDir     string   `json:"outputDir"`
+	CleanTargets  []string `json:"cleanTargets,omitempty"` // ephemeral for action="clean"; not saved to INI
+	CleanChroots  []string `json:"cleanChroots,omitempty"` // ephemeral for action="clean"; not saved to INI
+	CleanImages   []string `json:"cleanImages,omitempty"`  // ephemeral for action="clean"; not saved to INI
+	EnterTarget   string   `json:"-"`                      // ephemeral for action="enter"
+	EnterTerm     string   `json:"-"`                      // ephemeral for action="enter"|"shell"
+	EnterRows     int      `json:"-"`                      // ephemeral for action="enter"|"shell"
+	EnterCols     int      `json:"-"`                      // ephemeral for action="enter"|"shell"
+}
+
+// loadBaseMatrixConfig discovers conf/matrixos.conf via the .matrixos marker
+// starting from CWD, APPIMAGE dir, or the executable dir, falling back to the
+// repo snapshot bundled inside the AppImage.
+func loadBaseMatrixConfig() (ini *config.IniConfig, root string, isLocal bool) {
+	localCandidates := []string{""}
+	if appImage := os.Getenv("APPIMAGE"); appImage != "" {
+		localCandidates = append(localCandidates, filepath.Dir(appImage))
+	}
+	if exe, err := os.Executable(); err == nil {
+		localCandidates = append(localCandidates, filepath.Dir(exe))
+	}
+	for _, dir := range localCandidates {
+		if ini, root := loadMatrixConfigFromDir(dir); ini != nil {
+			return ini, root, true
+		}
+	}
+	if bundled := ResolveAssets().RepoDir; bundled != "" {
+		if ini, root := loadMatrixConfigFromDir(bundled); ini != nil {
+			return ini, root, false
+		}
+	}
+	return nil, "", false
+}
+
+func loadMatrixConfigFromDir(dir string) (*config.IniConfig, string) {
+	markerDir, err := config.FindMarkerDir(dir)
+	if err != nil || markerDir == "" {
+		return nil, ""
+	}
+	ini, err := config.NewIniConfigFromDir(config.BaseConfigFileName, markerDir)
+	if err != nil {
+		return nil, ""
+	}
+	if err := ini.Load(); err != nil {
+		return nil, ""
+	}
+	return ini, markerDir
+}
+
+func detectFlavorsFromConfig(ini *config.IniConfig) []string {
+	det, err := seeder.NewSeederDetector(ini)
+	if err != nil {
+		return nil
+	}
+	det.SetStderr(io.Discard)
+	infos, err := det.Detect(nil, nil)
+	if err != nil || len(infos) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if isValidFlavor(info.Name) {
+			names = append(names, info.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return names
+}
+
+// DiscoverFlavors returns sorted seeder names from localRepoPath, a detected
+// host checkout, or the bundled AppImage repo snapshot (nil if none is found).
+func DiscoverFlavors(localRepoPath string) []string {
+	if trimmed := strings.TrimSpace(localRepoPath); trimmed != "" {
+		if ini, _ := loadMatrixConfigFromDir(trimmed); ini != nil {
+			if flavors := detectFlavorsFromConfig(ini); len(flavors) > 0 {
+				return flavors
+			}
+		}
+	}
+	if ini, _, _ := loadBaseMatrixConfig(); ini != nil {
+		if flavors := detectFlavorsFromConfig(ini); len(flavors) > 0 {
+			return flavors
+		}
+	}
+	return nil
+}
+
+func detectLocalPrivateKeysDir(base *config.IniConfig, root string) string {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	absRoot = filepath.Clean(absRoot)
+	privPath := filepath.Join(absRoot, "private")
+	if v, err := base.GetItem("matrixOS.PrivateGitRepoPath"); err == nil && v != "" {
+		privPath = v
+	}
+	clean, err := validateInRepoPath("matrixOS.PrivateGitRepoPath", privPath, absRoot, false)
+	if err != nil || !filesystems.DirectoryExists(clean) {
+		return ""
+	}
+	if empty, err := filesystems.DirEmpty(clean); err == nil && !empty {
+		return clean
+	}
+	return ""
+}
+
+func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root string, applyPaths bool) {
+	if applyPaths {
+		artifactsRoot := filepath.Join(root, "out")
+		if v, err := base.GetItem("matrixOS.ArtifactsRoot"); err == nil && v != "" {
+			artifactsRoot = v
+		}
+		cfg.CacheDir = filepath.Join(artifactsRoot, "appimage", "cache")
+		cfg.OutputDir = filepath.Join(artifactsRoot, "images")
+		if v, err := base.GetItem("Imager.ImagesDir"); err == nil && v != "" {
+			cfg.OutputDir = v
+		}
+		if privDir := detectLocalPrivateKeysDir(base, root); privDir != "" {
+			cfg.PrivateKeysDir = privDir
+		}
+	}
+	if flavors := detectFlavorsFromConfig(base); len(flavors) > 0 {
+		cfg.Flavors = flavors
+	}
+
+	if b, err := seeder.NewSeederConfig(base).FsSync(); err == nil {
+		cfg.SeederFsSync = b
+	} else {
+		cfg.SeederFsSync = true
+	}
+	if v, err := base.GetItem("matrixOS.GitRepo"); err == nil && v != "" {
+		cfg.GitRepo = v
+	}
+	if v, err := base.GetItem("Imager.Bootloader"); err == nil && v != "" {
+		cfg.Bootloader = v
+	}
+	if v, err := base.GetItem("Imager.BootFilesystemType"); err == nil && v != "" {
+		cfg.BootFilesystemType = v
+	}
+	if v, err := base.GetItem("Imager.ImageSize"); err == nil && v != "" {
+		cfg.ImageSize = v
+	}
+	if b, err := base.GetBool("Imager.CreateQcow2"); err == nil {
+		cfg.CreateQcow2 = b
+	}
+	if b, err := base.GetBool("Imager.ImageTests"); err == nil {
+		cfg.ImageTests = b
+	}
+	if b, err := base.GetBool("Imager.Encryption"); err == nil {
+		cfg.Encryption = b
+		if b {
+			if k, err := base.GetItem("Imager.EncryptionKey"); err == nil {
+				cfg.EncryptionKey = k
+			}
+		}
+	}
+	// Enable GPG signing by default only when a non-empty local private/ repo was detected.
+	if cfg.PrivateKeysDir != "" {
+		if b, err := base.GetBool("Ostree.Gpg"); err == nil {
+			cfg.EnableGpg = b
+		}
+	}
+}
+
+func validateVMMemoryGiB(memGiB int) error {
+	if memGiB < minVMMemoryGiB || memGiB > maxVMMemoryGiB {
+		return fmt.Errorf("memoryGiB must be between %d and %d (got %d)", minVMMemoryGiB, maxVMMemoryGiB, memGiB)
+	}
+	return nil
+}
+
+func validateVMCPUs(cpus int) error {
+	if cpus < minVMCPUs || cpus > maxVMCPUs {
+		return fmt.Errorf("CPUs must be between %d and %d (got %d)", minVMCPUs, maxVMCPUs, cpus)
+	}
+	return nil
+}
+
+func validateVMResources(memGiB, cpus int) error {
+	if err := validateVMMemoryGiB(memGiB); err != nil {
+		return err
+	}
+	return validateVMCPUs(cpus)
+}
+
+func defaultVMMemoryGiB(availGiB int, hasAvail bool, totalGiB int) int {
+	var basis int
+	switch {
+	case hasAvail:
+		basis = availGiB
+	case totalGiB > 0:
+		basis = totalGiB
+	default:
+		return defaultFallbackVMMemoryGiB
+	}
+	return min(max(basis/2, minVMMemoryGiB), maxVMMemoryGiB)
+}
+
+func defaultVMCPUs(hostCPUs int) int {
+	if hostCPUs <= 0 {
+		return defaultFallbackVMCPUs
+	}
+	return min(max(hostCPUs/2, minVMCPUs), maxVMCPUs)
+}
+
+func defaultBootMemoryGiB(availGiB int, hasAvail bool, totalGiB int) int {
+	if !hasAvail && totalGiB <= 0 {
+		return defaultFallbackBootMemoryGiB
+	}
+	return min(defaultVMMemoryGiB(availGiB, hasAvail, totalGiB), defaultMaxBootMemoryGiB)
+}
+
+func defaultBootCPUs(hostCPUs int) int {
+	return min(defaultVMCPUs(hostCPUs), defaultMaxBootCPUs)
+}
+
+// DefaultConfig returns defaults derived from the detected matrixOS root (or
+// the embedded repo snapshot) and conf/matrixos.conf.
+func DefaultConfig() BuilderConfig {
+	totalRAM, availRAM, hasAvail := hostMemoryGiB()
+	hostCPUs := runtime.NumCPU()
+	cfg := BuilderConfig{
+		Subcommand:    "all",
+		SeederFsSync:  false,
+		VMMemoryGiB:   defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
+		VMCPUs:        defaultVMCPUs(hostCPUs),
+		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
+		BootCPUs:      defaultBootCPUs(hostCPUs),
+		DiskSizeGiB:   defaultDiskSizeGiB,
+		DiskCacheMode: defaultDiskCacheMode,
+		UseKVM:        true,
+	}
+
+	if base, root, isLocal := loadBaseMatrixConfig(); base != nil {
+		applyBaseMatrixDefaults(&cfg, base, root, isLocal)
+		if isLocal {
+			return cfg
+		}
+	}
+
+	root, err := os.UserHomeDir()
+	if err != nil || root == "" {
+		root, _ = os.Getwd()
+	} else {
+		root = filepath.Join(root, "matrixos")
+	}
+	artifactsRoot := filepath.Join(root, "out")
+	cfg.CacheDir = filepath.Join(artifactsRoot, "appimage", "cache")
+	cfg.OutputDir = filepath.Join(artifactsRoot, "images")
+	return cfg
+}
+
+func hasControlChars(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
+
+func isValidFlavor(f string) bool {
+	return f != "" && flavorRe.MatchString(f) && !strings.Contains(f, "..")
+}
+
+func validateTermOptions(term string, rows, cols int) error {
+	if term != "" && (len(term) > 64 || !shellTermRe.MatchString(term)) {
+		return fmt.Errorf("invalid terminal type %q", term)
+	}
+	if rows < 0 || rows > maxTermSize || cols < 0 || cols > maxTermSize {
+		return fmt.Errorf("invalid terminal size %dx%d", rows, cols)
+	}
+	return nil
+}
+
+func resolveEffectiveBootloader(localRepoPath string) string {
+	var ini *config.IniConfig
+	if trimmed := strings.TrimSpace(localRepoPath); trimmed != "" {
+		ini, _ = loadMatrixConfigFromDir(trimmed)
+	}
+	if ini == nil {
+		ini, _, _ = loadBaseMatrixConfig()
+	}
+	if ini != nil {
+		if v, err := imager.NewImagerConfig(ini).Bootloader(); err == nil {
+			return v
+		}
+	}
+	return imager.SupportedBootloaders()[0]
+}
+
+// Validate checks all fields before serializing to run.env or 99-appimage.conf.
+func (c BuilderConfig) Validate(action string) error {
+	switch action {
+	case "build", "check", "clean-chroots", "list-chroots", "grow-workspace":
+	case "clean":
+		s0, err := validateStage0CleanTargets(c.CleanTargets)
+		if err != nil {
+			return err
+		}
+		if _, err := normalizeAndValidateCleanChroots(s0, c.CleanChroots); err != nil {
+			return err
+		}
+		if _, err := normalizeAndValidateCleanImages(s0, c.CleanImages); err != nil {
+			return err
+		}
+	case "enter":
+		if !isValidChrootTarget(c.EnterTarget) {
+			return fmt.Errorf("invalid enter target %q", c.EnterTarget)
+		}
+		if err := validateTermOptions(c.EnterTerm, c.EnterRows, c.EnterCols); err != nil {
+			return err
+		}
+	case "shell":
+		if c.EnterTarget != "" {
+			return errors.New("enter target is not valid for shell action")
+		}
+		if err := validateTermOptions(c.EnterTerm, c.EnterRows, c.EnterCols); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("invalid action %q", action)
+	}
+	if action != "clean" && len(c.CleanChroots) > 0 {
+		return errors.New("cleanChroots is only valid for clean action")
+	}
+	if action != "clean" && len(c.CleanImages) > 0 {
+		return errors.New("cleanImages is only valid for clean action")
+	}
+	switch c.Subcommand {
+	case "all", "seeds", "releases", "images":
+	default:
+		return fmt.Errorf("invalid subcommand %q (want all|seeds|releases|images)", c.Subcommand)
+	}
+	effectiveBL := c.Bootloader
+	if effectiveBL == "" {
+		effectiveBL = resolveEffectiveBootloader(c.LocalRepoPath)
+	}
+	if err := imager.ValidateBootloaderAndFilesystem(effectiveBL, c.BootFilesystemType); err != nil {
+		return err
+	}
+	if c.ImageSize != "" {
+		if hasControlChars(c.ImageSize) || strings.TrimSpace(c.ImageSize) != c.ImageSize ||
+			strings.HasPrefix(c.ImageSize, "+") || strings.HasPrefix(c.ImageSize, "-") {
+			return fmt.Errorf("invalid image size %q", c.ImageSize)
+		}
+		if sz, err := filesystems.ParseHumanSize(c.ImageSize); err != nil || sz <= 0 {
+			return fmt.Errorf("invalid image size %q", c.ImageSize)
+		}
+	}
+	for _, f := range c.Flavors {
+		if !isValidFlavor(f) {
+			return fmt.Errorf("invalid flavor %q", f)
+		}
+	}
+	if !branchRe.MatchString(c.GitBranch) || strings.Contains(c.GitBranch, "..") {
+		return fmt.Errorf("invalid gitBranch value %q", c.GitBranch)
+	}
+	if c.GitRepo != "" && !gitRepoRe.MatchString(c.GitRepo) {
+		return fmt.Errorf("invalid gitRepo URL %q (must start with https://, http://, git://, ssh://, or file://)", c.GitRepo)
+	}
+	if strings.TrimSpace(c.CacheDir) == "" {
+		return fmt.Errorf("cacheDir cannot be empty")
+	}
+	if strings.TrimSpace(c.OutputDir) == "" {
+		return fmt.Errorf("outputDir cannot be empty")
+	}
+	for _, s := range []string{
+		c.GitRepo, c.GitBranch, c.LocalRepoPath, c.PrivateKeysDir,
+		c.EncryptionKey, c.CacheDir, c.OutputDir,
+	} {
+		if hasControlChars(s) {
+			return fmt.Errorf("config value contains forbidden control character")
+		}
+	}
+	if c.Encryption && strings.TrimSpace(c.EncryptionKey) == "" {
+		return fmt.Errorf("encryption is enabled but encryptionKey is empty")
+	}
+	if err := validateVMResources(c.VMMemoryGiB, c.VMCPUs); err != nil {
+		return err
+	}
+	if c.BootMemoryGiB != 0 {
+		if err := validateVMMemoryGiB(c.BootMemoryGiB); err != nil {
+			return fmt.Errorf("boot %w", err)
+		}
+	}
+	if c.BootCPUs != 0 {
+		if err := validateVMCPUs(c.BootCPUs); err != nil {
+			return fmt.Errorf("boot %w", err)
+		}
+	}
+	if _, err := validateDiskSizeGiB(c.DiskSizeGiB); err != nil {
+		return err
+	}
+	if _, err := normalizeDiskCacheMode(c.DiskCacheMode); err != nil {
+		return err
+	}
+	return nil
+}
+
+// onlySeedersCSV returns comma-separated deduplicated flavors when a strict subset is selected.
+func (c BuilderConfig) onlySeedersCSV() string {
+	seen := make(map[string]bool, len(c.Flavors))
+	unique := make([]string, 0, len(c.Flavors))
+	for _, f := range c.Flavors {
+		if !seen[f] {
+			seen[f] = true
+			unique = append(unique, f)
+		}
+	}
+	all := DiscoverFlavors(c.LocalRepoPath)
+	if len(unique) == 0 {
+		return ""
+	}
+	if len(all) > 0 && len(unique) == len(all) {
+		allMatch := true
+		for _, f := range all {
+			if !seen[f] {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return ""
+		}
+	}
+	return strings.Join(unique, ",")
+}
+
+// RenderRunEnv renders a strict KEY=VALUE file parsed safely by stage0-init.sh.
+func RenderRunEnv(action string, c BuilderConfig) (string, error) {
+	if err := c.Validate(action); err != nil {
+		return "", err
+	}
+	// When a local repo share is attached, skip remote GIT_REPO unless set.
+	gitRepo := c.GitRepo
+	if c.LocalRepoPath != "" {
+		gitRepo = ""
+	}
+	lines := []string{
+		"ACTION=" + action,
+		"SUBCMD=" + c.Subcommand,
+		"ONLY_SEEDERS=" + c.onlySeedersCSV(),
+		"RESUME=" + strconv.FormatBool(c.Resume),
+		"FORCE_RELEASE=" + strconv.FormatBool(c.ForceRelease),
+		"FORCE_IMAGES=" + strconv.FormatBool(c.ForceImages),
+		"SKIP_IMAGES=" + strconv.FormatBool(c.SkipImages),
+		"VERBOSE=" + strconv.FormatBool(c.Verbose),
+		"GIT_REPO=" + gitRepo,
+		"GIT_BRANCH=" + c.GitBranch,
+	}
+	if action == "clean" {
+		s0, err := validateStage0CleanTargets(c.CleanTargets)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, "CLEAN_TARGETS="+strings.Join(s0, ","))
+		if cleanChroots, err := normalizeAndValidateCleanChroots(s0, c.CleanChroots); err != nil {
+			return "", err
+		} else if len(cleanChroots) > 0 {
+			lines = append(lines, "CLEAN_CHROOTS="+strings.Join(cleanChroots, ","))
+		}
+		if cleanImages, err := normalizeAndValidateCleanImages(s0, c.CleanImages); err != nil {
+			return "", err
+		} else if len(cleanImages) > 0 {
+			lines = append(lines, "CLEAN_IMAGES="+strings.Join(cleanImages, ","))
+		}
+	}
+	if action == "enter" || action == "shell" {
+		rows, cols := clampTermSize(c.EnterRows, c.EnterCols)
+		if action == "enter" {
+			lines = append(lines, "ENTER_TARGET="+c.EnterTarget)
+		}
+		lines = append(lines,
+			"ENTER_TERM="+sanitizeTerm(c.EnterTerm),
+			"ENTER_ROWS="+strconv.Itoa(rows),
+			"ENTER_COLS="+strconv.Itoa(cols),
+		)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// RenderDropInConf renders a conf/matrixos.conf.d/99-appimage.conf overlay.
+func RenderDropInConf(c BuilderConfig) (string, error) {
+	if err := c.Validate("build"); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("# Generated by matrixOS Builder AppImage.\n")
+	if c.GitRepo != "" && c.LocalRepoPath == "" {
+		fmt.Fprintf(&b, "\n[matrixOS]\nGitRepo=%s\n", c.GitRepo)
+	}
+	b.WriteString("\n[Seeder]\n")
+	if c.LocalRepoPath != "" {
+		b.WriteString("UseLocalGitRepoInsideChroot=true\n")
+	}
+	fmt.Fprintf(&b, "FsSync=%t\n", c.SeederFsSync)
+	b.WriteString("\n[Imager]\n")
+	if c.Bootloader != "" {
+		fmt.Fprintf(&b, "Bootloader=%s\n", c.Bootloader)
+	}
+	if c.BootFilesystemType != "" {
+		fmt.Fprintf(&b, "BootFilesystemType=%s\n", c.BootFilesystemType)
+	}
+	if c.ImageSize != "" {
+		fmt.Fprintf(&b, "ImageSize=%s\n", c.ImageSize)
+	}
+	fmt.Fprintf(&b, "CreateQcow2=%t\n", c.CreateQcow2)
+	fmt.Fprintf(&b, "ImageTests=%t\n", c.ImageTests)
+	fmt.Fprintf(&b, "Encryption=%t\n", c.Encryption)
+	if c.Encryption {
+		fmt.Fprintf(&b, "EncryptionKey=%s\n", c.EncryptionKey)
+	}
+	b.WriteString("\n[Ostree]\n")
+	fmt.Fprintf(&b, "Gpg=%t\n", c.EnableGpg)
+	return b.String(), nil
+}
+
+// LoadConfig loads a matrixOS INI config (via matrixos/vector/lib/config)
+// plus an optional [AppImage] section onto DefaultConfig().
+func LoadConfig(path string) (BuilderConfig, error) {
+	cfg := DefaultConfig()
+	raw, err := config.LoadConfig(path)
+	if err != nil {
+		return cfg, fmt.Errorf("failed to read config %s: %w", path, err)
+	}
+	if err := applyRawMatrixSections(&cfg, raw); err != nil {
+		return cfg, fmt.Errorf("failed to parse config %s: %w", path, err)
+	}
+	applyAppImageSection(&cfg, raw["AppImage"])
+	return cfg, nil
+}
+
+func setStr(dst *string, sec map[string]string, key string, allowEmpty bool) {
+	if v, ok := sec[key]; ok && (allowEmpty || v != "") {
+		*dst = v
+	}
+}
+
+func setBool(dst *bool, sec map[string]string, key string) {
+	if v := sec[key]; v != "" {
+		*dst = v == "true"
+	}
+}
+
+func setPosInt(dst *int, sec map[string]string, key string) {
+	if n, err := strconv.Atoi(sec[key]); err == nil && n > 0 {
+		*dst = n
+	}
+}
+
+func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string) error {
+	if m := raw["matrixOS"]; m != nil {
+		setStr(&cfg.GitRepo, m, "GitRepo", false)
+	}
+	if sd := raw["Seeder"]; sd != nil {
+		if v, ok := sd["FsSync"]; ok && strings.TrimSpace(v) != "" {
+			b, err := seeder.ParseFsSync(v)
+			if err != nil {
+				return err
+			}
+			cfg.SeederFsSync = b
+		}
+	}
+	if im := raw["Imager"]; im != nil {
+		setStr(&cfg.Bootloader, im, "Bootloader", false)
+		setStr(&cfg.BootFilesystemType, im, "BootFilesystemType", false)
+		setStr(&cfg.ImageSize, im, "ImageSize", false)
+		setBool(&cfg.CreateQcow2, im, "CreateQcow2")
+		setBool(&cfg.ImageTests, im, "ImageTests")
+		setBool(&cfg.Encryption, im, "Encryption")
+		if cfg.Encryption {
+			setStr(&cfg.EncryptionKey, im, "EncryptionKey", false)
+		} else {
+			cfg.EncryptionKey = ""
+		}
+	}
+	if ot := raw["Ostree"]; ot != nil {
+		setBool(&cfg.EnableGpg, ot, "Gpg")
+	}
+	return nil
+}
+
+func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
+	if sec == nil {
+		return
+	}
+	setStr(&cfg.Subcommand, sec, "Subcommand", false)
+	if v := sec["Flavors"]; v != "" {
+		var list []string
+		for _, part := range strings.Split(v, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				list = append(list, p)
+			}
+		}
+		if len(list) > 0 {
+			cfg.Flavors = list
+		}
+	}
+	setBool(&cfg.Resume, sec, "Resume")
+	setBool(&cfg.ForceRelease, sec, "ForceRelease")
+	setBool(&cfg.ForceImages, sec, "ForceImages")
+	setBool(&cfg.SkipImages, sec, "SkipImages")
+	setBool(&cfg.Verbose, sec, "Verbose")
+	setStr(&cfg.GitBranch, sec, "GitBranch", true)
+	setStr(&cfg.LocalRepoPath, sec, "LocalRepoPath", true)
+	setStr(&cfg.PrivateKeysDir, sec, "PrivateKeysDir", true)
+	setPosInt(&cfg.VMMemoryGiB, sec, "VMMemoryGiB")
+	setPosInt(&cfg.VMCPUs, sec, "VMCPUs")
+	setPosInt(&cfg.BootMemoryGiB, sec, "BootMemoryGiB")
+	setPosInt(&cfg.BootCPUs, sec, "BootCPUs")
+	setPosInt(&cfg.DiskSizeGiB, sec, "DiskSizeGiB")
+	setStr(&cfg.DiskCacheMode, sec, "DiskCacheMode", false)
+	setBool(&cfg.UseKVM, sec, "UseKVM")
+	setStr(&cfg.CacheDir, sec, "CacheDir", false)
+	setStr(&cfg.OutputDir, sec, "OutputDir", false)
+}
+
+// SaveConfig writes a portable INI profile (0600 when EncryptionKey is set).
+func SaveConfig(path string, cfg BuilderConfig) error {
+	if err := cfg.Validate("build"); err != nil {
+		return err
+	}
+	dropIn, err := RenderDropInConf(cfg)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString(dropIn)
+	b.WriteString("\n[AppImage]\n")
+	fmt.Fprintf(&b, "Subcommand=%s\n", cfg.Subcommand)
+	fmt.Fprintf(&b, "Flavors=%s\n", strings.Join(cfg.Flavors, ","))
+	fmt.Fprintf(&b, "Resume=%t\n", cfg.Resume)
+	fmt.Fprintf(&b, "ForceRelease=%t\n", cfg.ForceRelease)
+	fmt.Fprintf(&b, "ForceImages=%t\n", cfg.ForceImages)
+	fmt.Fprintf(&b, "SkipImages=%t\n", cfg.SkipImages)
+	fmt.Fprintf(&b, "Verbose=%t\n", cfg.Verbose)
+	fmt.Fprintf(&b, "GitBranch=%s\n", cfg.GitBranch)
+	fmt.Fprintf(&b, "LocalRepoPath=%s\n", cfg.LocalRepoPath)
+	fmt.Fprintf(&b, "PrivateKeysDir=%s\n", cfg.PrivateKeysDir)
+	fmt.Fprintf(&b, "VMMemoryGiB=%d\n", cfg.VMMemoryGiB)
+	fmt.Fprintf(&b, "VMCPUs=%d\n", cfg.VMCPUs)
+	if cfg.BootMemoryGiB > 0 {
+		fmt.Fprintf(&b, "BootMemoryGiB=%d\n", cfg.BootMemoryGiB)
+	}
+	if cfg.BootCPUs > 0 {
+		fmt.Fprintf(&b, "BootCPUs=%d\n", cfg.BootCPUs)
+	}
+	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(&b, "DiskSizeGiB=%d\n", cfg.DiskSizeGiB)
+	fmt.Fprintf(&b, "DiskCacheMode=%s\n", cacheMode)
+	fmt.Fprintf(&b, "UseKVM=%t\n", cfg.UseKVM)
+	fmt.Fprintf(&b, "CacheDir=%s\n", cfg.CacheDir)
+	fmt.Fprintf(&b, "OutputDir=%s\n", cfg.OutputDir)
+
+	mode := os.FileMode(0o644)
+	if cfg.EncryptionKey != "" {
+		mode = 0o600
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// Write atomically via a 0600 temp file so overwriting an existing 0644
+	// file never leaves EncryptionKey world-readable.
+	tmp, err := os.CreateTemp(dir, ".matrixos-cfg-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if mode != 0o600 {
+		if err := tmp.Chmod(mode); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}

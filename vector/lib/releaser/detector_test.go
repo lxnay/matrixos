@@ -94,19 +94,11 @@ func TestNewReleaseDetector_HappyPath(t *testing.T) {
 	}
 }
 
-func TestNewReleaseDetector_ImplementsIReleaseDetector(t *testing.T) {
-	d, err := NewReleaseDetector(&ostree.MockOstree{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	var _ IReleaseDetector = d
-}
-
 func TestReleaseDetector_SetStderr(t *testing.T) {
 	d, _ := NewReleaseDetector(&ostree.MockOstree{})
 	var buf bytes.Buffer
 	d.SetStderr(&buf)
-	if d.Stderr() != &buf {
+	if d.stderr != &buf {
 		t.Error("SetStderr did not update the writer")
 	}
 }
