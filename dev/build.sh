@@ -94,7 +94,9 @@ main() {
 
     if ! _is_help_in_args "${@}"; then
         _check_prerequisites
-        _print_build_warning
+        if [ "${MATRIXOS_SKIP_BUILD_WARNING:-}" != "1" ]; then
+            _print_build_warning
+        fi
     fi
 
     cd "${MATRIXOS_DEV_DIR}"
@@ -103,7 +105,11 @@ main() {
     if [ "${subcmd}" != "all" ]; then
         exec "${VECTOR_EXEC}" build "${subcmd}" "${@}"
     fi
-    exec "${VECTOR_EXEC}" build all --on-build-server --disable-send-mail "${@}"
+    local all_args=(--on-build-server)
+    if [ "${MATRIXOS_ENABLE_SEND_MAIL:-}" != "1" ]; then
+        all_args+=(--disable-send-mail)
+    fi
+    exec "${VECTOR_EXEC}" build all "${all_args[@]}" "${@}"
 }
 
 main "${@}"

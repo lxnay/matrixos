@@ -36,6 +36,8 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backp
         udev \
         cryptsetup-bin \
         ostree \
+        mutt \
+        msmtp-mta \
         qemu-utils \
         qemu-system-x86 \
     && apt-get install -y --no-install-recommends -t trixie-backports \

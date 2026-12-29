@@ -249,6 +249,47 @@ EOF
     [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
 }
 
+_setup_root_mock_vector() {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "0"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+}
+
+@test "main skips build warning when MATRIXOS_SKIP_BUILD_WARNING=1" {
+    _setup_root_mock_vector
+
+    MATRIXOS_SKIP_BUILD_WARNING=1 run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"ATTENTION PLEASE"* ]]
+    [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
+}
+
+@test "main omits --disable-send-mail when MATRIXOS_ENABLE_SEND_MAIL=1" {
+    _setup_root_mock_vector
+
+    MATRIXOS_ENABLE_SEND_MAIL=1 run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build all --on-build-server --resume"* ]]
+    [[ "$output" != *"--disable-send-mail"* ]]
+}
+
+@test "main keeps warning and --disable-send-mail for non-1 env values" {
+    _setup_root_mock_vector
+
+    MATRIXOS_SKIP_BUILD_WARNING=0 MATRIXOS_ENABLE_SEND_MAIL=0 run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ATTENTION PLEASE"* ]]
+    [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
+}
+
 # --- _ensure_sbin_in_path ---
 
 @test "_ensure_sbin_in_path appends /usr/sbin and /sbin when missing" {
