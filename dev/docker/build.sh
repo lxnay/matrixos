@@ -13,8 +13,25 @@ _is_config_validation_error() {
     grep -qE 'invalid Seeder\.(MaxMemoryGiB|MaxCores)' "${err_file}" 2>/dev/null
 }
 
-_query_matrixos_cfg() {
+_build_compose_args() {
     local compose_file="${1}"
+    local -n _out_compose_args="${2}"
+    _out_compose_args=(-f "${compose_file}")
+    if [ -n "${MATRIXOS_DOCKER_COMPOSE_EXTRA:-}" ]; then
+        if [ ! -f "${MATRIXOS_DOCKER_COMPOSE_EXTRA}" ]; then
+            echo "ERROR: MATRIXOS_DOCKER_COMPOSE_EXTRA is not a regular file: ${MATRIXOS_DOCKER_COMPOSE_EXTRA}" >&2
+            return 1
+        fi
+        if [ ! -r "${MATRIXOS_DOCKER_COMPOSE_EXTRA}" ]; then
+            echo "ERROR: MATRIXOS_DOCKER_COMPOSE_EXTRA is not readable: ${MATRIXOS_DOCKER_COMPOSE_EXTRA}" >&2
+            return 1
+        fi
+        _out_compose_args+=(-f "${MATRIXOS_DOCKER_COMPOSE_EXTRA}")
+    fi
+}
+
+_query_matrixos_cfg() {
+    local -n _cfg_compose_args="${1}"
     local repo_root="${2}"
     shift 2
 
@@ -54,7 +71,7 @@ _query_matrixos_cfg() {
         fi
     fi
 
-    if out="$(_run_cfg_capture "${err_file}" docker compose -f "${compose_file}" run --rm -T --no-deps --pull never matrixos-builder ./vector/vector cfg get "${@}")"; then
+    if out="$(_run_cfg_capture "${err_file}" docker compose "${_cfg_compose_args[@]}" run --rm -T --no-deps --pull never matrixos-builder ./vector/vector cfg get "${@}")"; then
         rm -f "${err_file}"
         printf '%s\n' "${out}"
         return 0
@@ -85,7 +102,7 @@ _validate_canonical_limit() {
 }
 
 _resolve_docker_resource_limits() {
-    local compose_file="${1}"
+    local compose_args_ref="${1}"
     local repo_root="${2}"
     local need_mem=true
     local need_cpus=true
@@ -107,7 +124,7 @@ _resolve_docker_resource_limits() {
 
     local cfg_out=""
     local rc=0
-    cfg_out="$(_query_matrixos_cfg "${compose_file}" "${repo_root}" "${keys[@]}")" || rc=$?
+    cfg_out="$(_query_matrixos_cfg "${compose_args_ref}" "${repo_root}" "${keys[@]}")" || rc=$?
     if [ "${rc}" -eq 2 ]; then
         return 1
     elif [ "${rc}" -ne 0 ]; then
@@ -163,8 +180,25 @@ main() {
     local repo_root=""
     repo_root="$(realpath "${script_dir}/../..")"
 
-    _resolve_docker_resource_limits "${compose_file}" "${repo_root}"
-    exec docker compose -f "${compose_file}" run --rm matrixos-builder ./dev/build.sh "${@}"
+    local compose_args=()
+    _build_compose_args "${compose_file}" compose_args
+
+    _resolve_docker_resource_limits compose_args "${repo_root}"
+
+    local env_args=()
+    if [ -n "${MATRIXOS_SKIP_BUILD_WARNING:-}" ]; then
+        env_args+=(-e "MATRIXOS_SKIP_BUILD_WARNING=${MATRIXOS_SKIP_BUILD_WARNING}")
+    fi
+    if [ -n "${MATRIXOS_ENABLE_SEND_MAIL:-}" ]; then
+        env_args+=(-e "MATRIXOS_ENABLE_SEND_MAIL=${MATRIXOS_ENABLE_SEND_MAIL}")
+    fi
+
+    local run_args=(compose "${compose_args[@]}" run --rm)
+    if [ "${#env_args[@]}" -gt 0 ]; then
+        run_args+=("${env_args[@]}")
+    fi
+    run_args+=(matrixos-builder ./dev/build.sh "${@}")
+    exec docker "${run_args[@]}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

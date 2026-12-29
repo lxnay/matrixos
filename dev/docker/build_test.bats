@@ -152,6 +152,17 @@ EOF
     [ "$(cat "${DOCKER_LOG}")" = "mem=<unset> cpus=<unset> args=compose -f ${EXPECTED_COMPOSE} run --rm matrixos-builder ./dev/build.sh seeds" ]
 }
 
+_setup_no_go_bin() {
+    local no_go_bin="${TEST_TMPDIR}/no-go-bin"
+    mkdir -p "${no_go_bin}"
+    local tool=""
+    for tool in bash dirname realpath mktemp rm cat grep; do
+        ln -sf "$(command -v "${tool}")" "${no_go_bin}/${tool}"
+    done
+    ln -sf "${STUB_BIN}/docker" "${no_go_bin}/docker"
+    printf '%s\n' "${no_go_bin}"
+}
+
 @test "docker/build.sh falls back to container vector cfg get with --pull never without host go" {
     cat > "${STUB_BIN}/docker" << EOF
 #!/bin/bash
@@ -166,14 +177,8 @@ printf '%s\n' "\$*"
 EOF
     chmod 0755 "${STUB_BIN}/docker"
 
-    # Build a PATH that has standard utilities and docker, but no `go`.
-    local no_go_bin="${TEST_TMPDIR}/no-go-bin"
-    mkdir -p "${no_go_bin}"
-    local tool=""
-    for tool in bash dirname realpath mktemp rm cat grep; do
-        ln -s "$(command -v "${tool}")" "${no_go_bin}/${tool}"
-    done
-    ln -s "${STUB_BIN}/docker" "${no_go_bin}/docker"
+    local no_go_bin=""
+    no_go_bin="$(_setup_no_go_bin)"
 
     run env -u MATRIXOS_DOCKER_MEMORY -u MATRIXOS_DOCKER_CPUS -u VECTOR_CMD \
         PATH="${no_go_bin}" "${no_go_bin}/bash" "${BATS_TEST_DIRNAME}/build.sh" seeds
@@ -190,4 +195,80 @@ EOF
 @test "docker/compose.yml wires MATRIXOS_DOCKER_MEMORY and MATRIXOS_DOCKER_CPUS" {
     grep -qE '^[[:space:]]*mem_limit:[[:space:]]*\$\{MATRIXOS_DOCKER_MEMORY:-0\}[[:space:]]*$' "${BATS_TEST_DIRNAME}/compose.yml"
     grep -qE '^[[:space:]]*cpus:[[:space:]]*\$\{MATRIXOS_DOCKER_CPUS:-0\}[[:space:]]*$' "${BATS_TEST_DIRNAME}/compose.yml"
+}
+
+@test "docker/build.sh appends MATRIXOS_DOCKER_COMPOSE_EXTRA when file exists" {
+    local extra="${TEST_TMPDIR}/compose.extra.yml"
+    touch "${extra}"
+
+    run env -u MATRIXOS_DOCKER_MEMORY -u MATRIXOS_DOCKER_CPUS \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        MATRIXOS_DOCKER_COMPOSE_EXTRA="${extra}" \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all --resume
+    [ "$status" -eq 0 ]
+    [ "$output" = "compose -f ${EXPECTED_COMPOSE} -f ${extra} run --rm matrixos-builder ./dev/build.sh all --resume" ]
+}
+
+@test "docker/build.sh passes MATRIXOS_DOCKER_COMPOSE_EXTRA to fallback container cfg get" {
+    local extra="${TEST_TMPDIR}/compose.extra.yml"
+    touch "${extra}"
+
+    cat > "${STUB_BIN}/docker" << EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${DOCKER_LOG}"
+if [[ "\$*" == *"./vector/vector cfg get"* ]]; then
+    printf 'Seeder.MaxMemoryGiB=0\nSeeder.MaxCores=0\n'
+    exit 0
+fi
+printf '%s\n' "\$*"
+EOF
+    chmod 0755 "${STUB_BIN}/docker"
+
+    local no_go_bin=""
+    no_go_bin="$(_setup_no_go_bin)"
+
+    run env -u MATRIXOS_DOCKER_MEMORY -u MATRIXOS_DOCKER_CPUS -u VECTOR_CMD \
+        MATRIXOS_DOCKER_COMPOSE_EXTRA="${extra}" \
+        PATH="${no_go_bin}" "${no_go_bin}/bash" "${BATS_TEST_DIRNAME}/build.sh" seeds
+    [ "$status" -eq 0 ]
+    [ "$(sed -n '1p' "${DOCKER_LOG}")" = "compose -f ${EXPECTED_COMPOSE} -f ${extra} run --rm -T --no-deps --pull never matrixos-builder ./vector/vector cfg get Seeder.MaxMemoryGiB Seeder.MaxCores" ]
+    [ "$(sed -n '2p' "${DOCKER_LOG}")" = "compose -f ${EXPECTED_COMPOSE} -f ${extra} run --rm matrixos-builder ./dev/build.sh seeds" ]
+}
+
+@test "docker/build.sh fails closed when MATRIXOS_DOCKER_COMPOSE_EXTRA is missing or a directory" {
+    local missing="${TEST_TMPDIR}/does-not-exist.yml"
+
+    run env MATRIXOS_DOCKER_MEMORY=0 MATRIXOS_DOCKER_CPUS=0 \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        MATRIXOS_DOCKER_COMPOSE_EXTRA="${missing}" \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"MATRIXOS_DOCKER_COMPOSE_EXTRA is not a regular file: ${missing}"* ]]
+    [ ! -e "${DOCKER_LOG}" ]
+
+    local extra_dir="${TEST_TMPDIR}/compose.extra.dir"
+    mkdir -p "${extra_dir}"
+    run env MATRIXOS_DOCKER_MEMORY=0 MATRIXOS_DOCKER_CPUS=0 \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        MATRIXOS_DOCKER_COMPOSE_EXTRA="${extra_dir}" \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"MATRIXOS_DOCKER_COMPOSE_EXTRA is not a regular file: ${extra_dir}"* ]]
+    [ ! -e "${DOCKER_LOG}" ]
+}
+
+@test "docker/build.sh forwards MATRIXOS_SKIP_BUILD_WARNING and MATRIXOS_ENABLE_SEND_MAIL when non-empty" {
+    run env -u MATRIXOS_DOCKER_MEMORY -u MATRIXOS_DOCKER_CPUS \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        MATRIXOS_SKIP_BUILD_WARNING=1 MATRIXOS_ENABLE_SEND_MAIL=1 \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all
+    [ "$status" -eq 0 ]
+    [ "$output" = "compose -f ${EXPECTED_COMPOSE} run --rm -e MATRIXOS_SKIP_BUILD_WARNING=1 -e MATRIXOS_ENABLE_SEND_MAIL=1 matrixos-builder ./dev/build.sh all" ]
+
+    run env -u MATRIXOS_DOCKER_MEMORY -u MATRIXOS_DOCKER_CPUS \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        MATRIXOS_SKIP_BUILD_WARNING="" MATRIXOS_ENABLE_SEND_MAIL="" \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all
+    [ "$status" -eq 0 ]
+    [ "$output" = "compose -f ${EXPECTED_COMPOSE} run --rm matrixos-builder ./dev/build.sh all" ]
 }
