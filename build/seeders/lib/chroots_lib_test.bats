@@ -247,7 +247,7 @@ exit 0' > "${STUB_BIN}/env-update"
     [ "$status" -eq 1 ]
 }
 
-@test "default_build_everything passes --with-bdeps=y and packages from packages.conf" {
+@test "default_build_everything passes --changed-deps, --with-bdeps=y and packages from packages.conf" {
     mkdir -p "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome"
     cat > "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome/packages.conf" << 'EOF'
 # comment line
@@ -271,7 +271,7 @@ EOF
     run chroots_lib.default_build_everything "20-gnome"
     [ "$status" -eq 0 ]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
-    [[ "$output" == *"--update --newuse --deep --with-bdeps=y -v"* ]]
+    [[ "$output" == *"--update --newuse --deep --changed-deps --with-bdeps=y -v"* ]]
     [[ "$output" == *"media-libs/mesa media-video/pipewire"* ]]
 }
 

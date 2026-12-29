@@ -242,7 +242,10 @@ chroots_lib.default_build_everything() {
     # Include BDEPENDs even when emerging cached binpkgs so -full branches
     # remain deterministic and ready for local source builds (PostCleanShrink
     # still strips build deps for non-full branches via --depclean --with-bdeps=n).
-    chroots_lib.generic_build --update --newuse --deep --with-bdeps=y -v "${packages[@]}"
+    # Pass --changed-deps so un-bumped upstream/overlay dependency edits rebuild
+    # both installed packages and binpkgs during seeding instead of failing later
+    # in releaser's --depclean.
+    chroots_lib.generic_build --update --newuse --deep --changed-deps --with-bdeps=y -v "${packages[@]}"
 }
 
 chroots_lib.default_clean_temporary_artifacts() {
