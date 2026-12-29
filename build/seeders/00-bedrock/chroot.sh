@@ -135,10 +135,11 @@ bedrock.build_kernel() {
 }
 
 bedrock.build_system() {
-    # Rebuild for new use flags pulling in dependencies and build deps.
+    # Rebuild for new use flags and changed deps pulling in dependencies and build deps.
     local flags=(
         --newuse
         --deep
+        --changed-deps
         --with-bdeps=y
     )
     local packages=(

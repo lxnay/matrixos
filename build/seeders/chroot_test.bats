@@ -108,6 +108,23 @@ _phase_line_in_main() {
     [[ "${UPSTREAM_PORTAGE_REPOS[*]}" == *"matrixos"* ]]
 }
 
+@test "bedrock chroot: bedrock.build_system passes --changed-deps and @system" {
+    export EMERGE_ARGS_FILE="${TEST_TMPDIR}/emerge.args"
+    cat > "${STUB_BIN}/emerge" << 'EOF'
+#!/bin/bash
+printf '%s\n' "$@" > "${EMERGE_ARGS_FILE}"
+EOF
+    chmod +x "${STUB_BIN}/emerge"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/00-bedrock/chroot.sh"
+
+    bedrock.build_system
+    local flag
+    for flag in --newuse --deep --changed-deps --with-bdeps=y @system; do
+        grep -Fxq -- "${flag}" "${EMERGE_ARGS_FILE}"
+    done
+}
+
 # ===========================================================================
 # 10-server/chroot.sh
 # ===========================================================================
