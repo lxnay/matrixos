@@ -215,6 +215,24 @@ teardown() {
     [ -n "${SEEDER_CHROOTS_DIR}" ]
 }
 
+# ===== 22-kde/params.sh =====
+
+@test "kde params: SEEDER_DEPENDS lists 00-bedrock" {
+    source "${BATS_TEST_DIRNAME}/22-kde/params.sh"
+    [ "${SEEDER_DEPENDS}" = "00-bedrock" ]
+}
+
+@test "kde params: SEEDER_CHROOT_NAME has correct format" {
+    source "${BATS_TEST_DIRNAME}/22-kde/params.sh"
+    [[ "${SEEDER_CHROOT_NAME}" =~ ^kde-[0-9]{8}$ ]]
+    [ "${SEEDER_CHROOT_NAME}" = "kde-20250609" ]
+}
+
+@test "kde params: SEEDER_CHROOTS_DIR is set" {
+    source "${BATS_TEST_DIRNAME}/22-kde/params.sh"
+    [ -n "${SEEDER_CHROOTS_DIR}" ]
+}
+
 # ===== find_partial_chroot_dirs tests =====
 
 @test "bedrock params: find_partial_chroot_dirs returns only incomplete dirs" {
@@ -340,6 +358,29 @@ teardown() {
     [[ "${result}" != *"cosmic-20250608"* ]]
 }
 
+@test "bedrock params: _find_select find_partial for kde prefix" {
+    source "${BATS_TEST_DIRNAME}/00-bedrock/params.sh"
+
+    SEEDER_CHROOTS_DIR="${TEST_TMPDIR}/chroots"
+    mkdir -p "${SEEDER_CHROOTS_DIR}/kde-20250601"
+    mkdir -p "${SEEDER_CHROOTS_DIR}/kde-20250608"
+
+    local flag_dir="${SEEDER_CHROOTS_DIR}/kde-20250601/phases"
+    mkdir -p "${flag_dir}"
+    touch "${flag_dir}/done-prefix_myseeder"
+
+    local result
+    result=$(bedrock_params._find_select_chroot_dirs_for_derived_seeder \
+        "myseeder" "kde" "1" "1" 2>/dev/null)
+    [[ "${result}" == *"kde-20250608"* ]]
+    [[ "${result}" != *"kde-20250601"* ]]
+
+    result=$(bedrock_params._find_select_chroot_dirs_for_derived_seeder \
+        "myseeder" "kde" "1" "" 2>/dev/null)
+    [[ "${result}" == *"kde-20250601"* ]]
+    [[ "${result}" != *"kde-20250608"* ]]
+}
+
 @test "bedrock params: trailing slash in MATRIXOS_DEV_DIR and SEEDER_CHROOTS_DIR does not produce double slashes" {
     export MATRIXOS_DEV_DIR="${REPO_ROOT}/"
     source "${BATS_TEST_DIRNAME}/00-bedrock/params.sh"
@@ -362,7 +403,7 @@ teardown() {
 
 @test "derived params: trailing slash in MATRIXOS_DEV_DIR does not produce double slashes" {
     export MATRIXOS_DEV_DIR="${REPO_ROOT}/"
-    for entry in "10-server:server" "20-gnome:gnome" "21-cosmic:cosmic"; do
+    for entry in "10-server:server" "20-gnome:gnome" "21-cosmic:cosmic" "22-kde:kde"; do
         local dir="${entry%%:*}"
         local prefix="${entry##*:}"
         (

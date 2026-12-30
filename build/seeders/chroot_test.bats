@@ -290,6 +290,75 @@ EOF
 }
 
 # ===========================================================================
+# 22-kde/chroot.sh
+# ===========================================================================
+
+@test "kde chroot: all phase functions are declared" {
+    _load_chroot_script "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
+
+    local expected_phases=(
+        kde.buildenv_bootstrap
+        kde.portage_bootstrap
+        kde.build_everything
+        kde.tweak_nsswitch
+        kde.tweak_resolved
+        kde.update_dconf
+        kde.clean_temporary_artifacts
+    )
+
+    for phase in "${expected_phases[@]}"; do
+        declare -F "${phase}" >/dev/null 2>&1
+    done
+}
+
+@test "kde chroot: main schedules kde.update_dconf after kde.build_everything" {
+    local build_line update_line clean_line
+    build_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/22-kde/chroot.sh" "kde.build_everything")"
+    update_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/22-kde/chroot.sh" "kde.update_dconf")"
+    clean_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/22-kde/chroot.sh" "kde.clean_temporary_artifacts")"
+
+    [ -n "${build_line}" ]
+    [ -n "${update_line}" ]
+    [ -n "${clean_line}" ]
+    [ "${update_line}" -gt "${build_line}" ]
+    [ "${update_line}" -lt "${clean_line}" ]
+}
+
+@test "kde chroot: kde.update_dconf runs dconf update" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+printf '%s' "\$*" > "${TEST_TMPDIR}/dconf.args"
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
+
+    kde.update_dconf
+    [ "$(cat "${TEST_TMPDIR}/dconf.args")" = "update" ]
+}
+
+@test "kde chroot: kde.update_dconf fails when dconf fails" {
+    cat > "${STUB_BIN}/dconf" << EOF
+#!/bin/bash
+touch "${TEST_TMPDIR}/dconf.called"
+exit 1
+EOF
+    chmod +x "${STUB_BIN}/dconf"
+
+    _load_chroot_script "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
+
+    run kde.update_dconf
+    [ -f "${TEST_TMPDIR}/dconf.called" ]
+    [ "$status" -ne 0 ]
+}
+
+@test "kde chroot: UPSTREAM_PORTAGE_REPOS includes steam-overlay and guru" {
+    _load_chroot_script "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
+    [[ "${UPSTREAM_PORTAGE_REPOS[*]}" == *"steam-overlay"* ]]
+    [[ "${UPSTREAM_PORTAGE_REPOS[*]}" == *"guru"* ]]
+}
+
+# ===========================================================================
 # Phase tracking integration (uses real chroots_lib sourced by the scripts)
 # ===========================================================================
 
@@ -322,4 +391,8 @@ EOF
 
 @test "cosmic chroot: main calls chroots_lib.setup" {
     grep -q 'chroots_lib\.setup' "${BATS_TEST_DIRNAME}/21-cosmic/chroot.sh"
+}
+
+@test "kde chroot: main calls chroots_lib.setup" {
+    grep -q 'chroots_lib\.setup' "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
 }

@@ -174,25 +174,41 @@ EOF
 }
 
 # ===========================================================================
+# 22-kde/prepper.sh
+# ===========================================================================
+
+@test "kde prepper: all prep phase functions are declared" {
+    _load_prepper_script "${BATS_TEST_DIRNAME}/22-kde/prepper.sh"
+
+    local expected_phases=(
+        kde_prepper.sync_from_bedrock
+    )
+
+    for phase in "${expected_phases[@]}"; do
+        declare -F "${phase}" >/dev/null 2>&1
+    done
+}
+
+# ===========================================================================
 # Structural consistency across all seeders
 # ===========================================================================
 
 @test "all preppers source preppers_lib.sh" {
-    for seeder in 00-bedrock 10-server 20-gnome 21-cosmic; do
+    for seeder in 00-bedrock 10-server 20-gnome 21-cosmic 22-kde; do
         local script="${BATS_TEST_DIRNAME}/${seeder}/prepper.sh"
         grep -q 'source.*preppers_lib.sh' "${script}"
     done
 }
 
 @test "all preppers call sanity_check_chroot_dir in main" {
-    for seeder in 00-bedrock 10-server 20-gnome 21-cosmic; do
+    for seeder in 00-bedrock 10-server 20-gnome 21-cosmic 22-kde; do
         local script="${BATS_TEST_DIRNAME}/${seeder}/prepper.sh"
         grep -q 'preppers_lib.sanity_check_chroot_dir' "${script}"
     done
 }
 
 @test "all preppers use phase tracking pattern" {
-    for seeder in 00-bedrock 10-server 20-gnome 21-cosmic; do
+    for seeder in 00-bedrock 10-server 20-gnome 21-cosmic 22-kde; do
         local script="${BATS_TEST_DIRNAME}/${seeder}/prepper.sh"
         grep -q 'preppers_lib.is_prep_phase_done' "${script}"
         grep -q 'preppers_lib.touch_done_prep_phase' "${script}"

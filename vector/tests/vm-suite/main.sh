@@ -26,6 +26,10 @@ _is_cosmic() {
     _is_seed "cosmic"
 }
 
+_is_kde() {
+    _is_seed "kde"
+}
+
 _journalctl_boot() {
     # Pass -m (--merge) with an explicit _BOOT_ID filter instead of -b:
     # test.setupOS runs systemd-firstboot --reset which removes /etc/machine-id
@@ -188,7 +192,7 @@ test.systemctl_status() {
             return 1
         fi
     fi
-    if _is_gnome || _is_cosmic; then
+    if _is_gnome || _is_cosmic || _is_kde; then
         if ! systemctl is-active --quiet NetworkManager; then
             echo "NetworkManager service is not active"
             return 1
@@ -201,6 +205,12 @@ test.systemctl_status() {
     if _is_gnome; then
         if ! systemctl is-active --quiet gdm; then
             echo "gdm service is not active"
+            return 1
+        fi
+    fi
+    if _is_kde; then
+        if ! systemctl is-active --quiet sddm; then
+            echo "sddm service is not active"
             return 1
         fi
     fi
@@ -357,7 +367,7 @@ test.fs_preservation() {
 }
 
 test.flatpak() {
-    if _is_gnome || _is_cosmic; then
+    if _is_gnome || _is_cosmic || _is_kde; then
         if ! flatpak remotes -d | grep ^flathub; then
             echo "flatpak remotes command failed"
             return 1

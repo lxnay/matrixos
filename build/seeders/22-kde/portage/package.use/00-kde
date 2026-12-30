@@ -1,0 +1,7 @@
+kde-plasma/plasma-meta bluetooth cups discover display-manager flatpak gtk kwallet networkmanager pulseaudio sddm systemd -elogind -webengine
+gui-apps/sddm systemd -elogind
+kde-plasma/kwin lock
+kde-plasma/discover firmware flatpak snap -telemetry -webengine
+
+# Required by firefox with USE=system-libvpx
+media-libs/libvpx postproc
