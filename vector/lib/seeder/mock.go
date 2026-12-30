@@ -29,6 +29,7 @@ type MockSeeder struct {
 	ExecutePrepperErr             error
 	SetupChrootDNSErr             error
 	SetupChrootDirsErr            error
+	RemoveChrootDirErr            error
 	SeedErr                       error
 	PostBuildErr                  error
 	ExecuteWithSeederLockErr      error
@@ -41,6 +42,8 @@ type MockSeeder struct {
 	CleanupCalled                    bool
 	SetupChrootDNSCalled             bool
 	SetupChrootDirsCalled            bool
+	RemoveChrootDirCalled            bool
+	RemovedChrootDirs                []string
 	SeedCalled                       bool
 	SeedOpts                         []*SeedOptions
 	PostBuildCalled                  bool
@@ -105,6 +108,12 @@ func (m *MockSeeder) ExecutePrepper(
 
 func (m *MockSeeder) Cleanup() {
 	m.CleanupCalled = true
+}
+
+func (m *MockSeeder) RemoveChrootDir(chrootDir string) error {
+	m.RemoveChrootDirCalled = true
+	m.RemovedChrootDirs = append(m.RemovedChrootDirs, chrootDir)
+	return m.RemoveChrootDirErr
 }
 
 func (m *MockSeeder) SetupChrootDNS(chrootDir string) error {

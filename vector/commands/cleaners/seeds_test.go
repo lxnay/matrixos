@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"matrixos/vector/lib/config"
-	"matrixos/vector/lib/runner"
+	"matrixos/vector/lib/filesystems"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -548,27 +548,21 @@ func TestSeedsCleaner_Run_Integration_NoSeeders(t *testing.T) {
 	}
 }
 
-func TestSeedsCleaner_RemoveSeedDir_UserNSPath(t *testing.T) {
-	origNeeds := seedsNeedsUserNS
-	origRun := seedsUserNSRun
-	defer func() {
-		seedsNeedsUserNS = origNeeds
-		seedsUserNSRun = origRun
-	}()
-	seedsNeedsUserNS = func() bool { return true }
-	var got *runner.Cmd
-	seedsUserNSRun = func(cmd *runner.Cmd) error {
-		got = cmd
+func TestSeedsCleaner_RemoveSeedDir_DelegatesToRemoveDirUserNS(t *testing.T) {
+	orig := seedsRemoveDirUserNS
+	t.Cleanup(func() { seedsRemoveDirUserNS = orig })
+	var got string
+	seedsRemoveDirUserNS = func(target string, _ filesystems.RemoveDirOptions) error {
+		got = target
 		return nil
 	}
-
 	c := &SeedsCleaner{}
-	target := "/tmp/seed-to-remove"
+	target := filepath.Join(t.TempDir(), "seed-to-remove")
 	if err := c.removeSeedDir(target); err != nil {
 		t.Fatalf("removeSeedDir: %v", err)
 	}
-	if got == nil || got.Name != "rm" || len(got.Args) != 3 || got.Args[0] != "-rf" || got.Args[1] != "--" || got.Args[2] != target {
-		t.Fatalf("unexpected UserNSRun command: %+v", got)
+	if got != target {
+		t.Fatalf("delegated target = %q, want %q", got, target)
 	}
 }
 

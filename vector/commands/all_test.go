@@ -518,3 +518,29 @@ func TestAllParseArgsRejectsPositionalArgs(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestAllParseArgsForceSeedsFlag(t *testing.T) {
+	cmd := NewAllCommand()
+	if err := cmd.parseArgs([]string{"--force-seeds", "--only-seeders=22-kde"}); err != nil {
+		t.Fatalf("parseArgs(--force-seeds): %v", err)
+	}
+	if !cmd.forceSeeds {
+		t.Fatal("expected forceSeeds=true")
+	}
+	cmd2 := NewAllCommand()
+	err := cmd2.parseArgs([]string{"--force-seeds", "--resume"})
+	if err == nil || !strings.Contains(err.Error(), "cannot be used together") {
+		t.Fatalf("expected mutual exclusion error for --force-seeds --resume, got: %v", err)
+	}
+}
+
+func TestAllBuildSeedsForwardsForceFlag(t *testing.T) {
+	cmd := NewAllCommand()
+	cmd.forceSeeds = true
+	cmd.resumeSeeders = true // triggers SeedsCommand.parseArgs error proving --force was forwarded alongside --resume
+	cmd.StartUI()
+	_, _, err := cmd.buildSeeds()
+	if err == nil || !strings.Contains(err.Error(), "--force and --resume cannot be used together") {
+		t.Fatalf("expected forwarded --force to trigger SeedsCommand mutual-exclusion error, got: %v", err)
+	}
+}

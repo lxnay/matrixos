@@ -107,6 +107,9 @@ type ISeeder interface {
 	// Cleanup releases any resources held by this Seeder instance.
 	// It is safe to call multiple times.
 	Cleanup()
+	// RemoveChrootDir removes an existing chroot directory tree safely
+	// (handling rootless subuid-owned files via user namespace when needed).
+	RemoveChrootDir(chrootDir string) error
 	// SetupChrootDNS copies /etc/resolv.conf into the chroot.
 	SetupChrootDNS(chrootDir string) error
 	// SetupChrootDirs creates phase dirs and clones the dev toolkit.

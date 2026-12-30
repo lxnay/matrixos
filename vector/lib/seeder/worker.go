@@ -81,6 +81,15 @@ func (s *Seeder) SeederDoneFlagFile(name, chrootDir string) (string, error) {
 	return filepath.Join(base, prefix+"_"+name), nil
 }
 
+// RemoveChrootDir removes an existing chroot directory tree safely,
+// handling rootless subuid-owned files via user namespace when needed.
+func (s *Seeder) RemoveChrootDir(chrootDir string) error {
+	return filesystems.RemoveDirUserNS(chrootDir, filesystems.RemoveDirOptions{
+		Stdout: s.Stdout(),
+		Stderr: s.Stderr(),
+	})
+}
+
 // IsSeederDone checks whether the done-flag file exists for the seeder.
 func (s *Seeder) IsSeederDone(name, chrootDir string) (bool, error) {
 	flagFile, err := s.SeederDoneFlagFile(name, chrootDir)

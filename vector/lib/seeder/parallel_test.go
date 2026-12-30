@@ -996,3 +996,167 @@ func TestParallelSeedFailureIncludesWorkerTailOnly(t *testing.T) {
 		}
 	}
 }
+
+type forceTestSeeder struct {
+	*MockSeeder
+	params *SeederParams
+}
+
+func (f *forceTestSeeder) ParseSeederParams(SeederInfo) (*SeederParams, error) {
+	return f.params, nil
+}
+
+func (f *forceTestSeeder) RemoveChrootDir(chrootDir string) error {
+	f.IsSeederDone_ = false
+	f.CheckNoSyncDirtyErr = nil
+	return f.MockSeeder.RemoveChrootDir(chrootDir)
+}
+
+func TestParallelSeed_ForceAndResumeRejected(t *testing.T) {
+	err := ParallelSeed(context.Background(), &ParallelSeedOptions{
+		Parallelism: 1,
+		Force:       true,
+		Resume:      true,
+	})
+	if err == nil || !contains(err.Error(), "cannot be used together") {
+		t.Fatalf("expected mutual exclusion error, got: %v", err)
+	}
+}
+
+func TestParallelSeed_ForceRemovesExistingChrootAndRebuilds(t *testing.T) {
+	infos, chrootDirs := setupParallelSeeders(t, []string{"22-kde"})
+	paramsByName := map[string]*SeederParams{
+		"22-kde": {PreferredChrootDir: chrootDirs["22-kde"]},
+	}
+	mock := &MockSeeder{
+		IsSeederDone_:       true,
+		CheckNoSyncDirtyErr: errors.New("dirty marker"),
+	}
+	fs := &forceTestSeeder{MockSeeder: mock, params: paramsByName["22-kde"]}
+	err := ParallelSeed(context.Background(), &ParallelSeedOptions{
+		Seeders:         infos,
+		ParamsByName:    paramsByName,
+		Parallelism:     1,
+		Force:           true,
+		NewSeeder:       func(*NewSeederOptions) (ISeeder, error) { return fs, nil },
+		NewStdoutWriter: noopWriter,
+		NewStderrWriter: noopWriter,
+		PushCleanup:     noopCleanup,
+	})
+	if err != nil {
+		t.Fatalf("ParallelSeed(Force=true) failed: %v", err)
+	}
+	if !mock.RemoveChrootDirCalled || len(mock.RemovedChrootDirs) != 1 || mock.RemovedChrootDirs[0] != chrootDirs["22-kde"] {
+		t.Fatalf("RemoveChrootDir calls = (%v, %v), want [%s]", mock.RemoveChrootDirCalled, mock.RemovedChrootDirs, chrootDirs["22-kde"])
+	}
+	if !mock.ExecutePrepperCalled || !mock.SeedCalled || !mock.MarkSeederDoneCalled {
+		t.Fatalf("expected full rebuild after force remove: prepper=%v seed=%v markDone=%v",
+			mock.ExecutePrepperCalled, mock.SeedCalled, mock.MarkSeederDoneCalled)
+	}
+}
+
+func TestParallelSeed_ForcePropagatesRemoveError(t *testing.T) {
+	infos, chrootDirs := setupParallelSeeders(t, []string{"22-kde"})
+	paramsByName := map[string]*SeederParams{
+		"22-kde": {PreferredChrootDir: chrootDirs["22-kde"]},
+	}
+	sentinel := errors.New("rm failed")
+	mock := &MockSeeder{RemoveChrootDirErr: sentinel}
+	err := ParallelSeed(context.Background(), &ParallelSeedOptions{
+		Seeders:         infos,
+		ParamsByName:    paramsByName,
+		Parallelism:     1,
+		Force:           true,
+		NewSeeder:       func(*NewSeederOptions) (ISeeder, error) { return mock, nil },
+		NewStdoutWriter: noopWriter,
+		NewStderrWriter: noopWriter,
+		PushCleanup:     noopCleanup,
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error, got: %v", err)
+	}
+	if mock.ExecutePrepperCalled || mock.SeedCalled {
+		t.Fatal("must not proceed with prepper/seed when RemoveChrootDir fails")
+	}
+}
+
+func TestParallelSeed_ForceWithChrootDirMultipleSeedersRejected(t *testing.T) {
+	infos, _ := setupParallelSeeders(t, []string{"00-bedrock", "22-kde"})
+	err := ParallelSeed(context.Background(), &ParallelSeedOptions{
+		Seeders:     infos,
+		Parallelism: 1,
+		ChrootDir:   t.TempDir(),
+		Force:       true,
+	})
+	if err == nil || !contains(err.Error(), "cannot be used with multiple seeders") {
+		t.Fatalf("expected multi-seeder --force --chroot-dir error, got: %v", err)
+	}
+}
+
+func TestParallelSeed_ForceRespectsDAGOrder(t *testing.T) {
+	infos, chrootDirs := setupParallelSeeders(t, []string{"00-bedrock", "22-kde"})
+	paramsByName := map[string]*SeederParams{
+		"00-bedrock": {PreferredChrootDir: chrootDirs["00-bedrock"]},
+		"22-kde":     {PreferredChrootDir: chrootDirs["22-kde"], Depends: []string{"00-bedrock"}},
+	}
+	var mu sync.Mutex
+	var events []string
+	err := ParallelSeed(context.Background(), &ParallelSeedOptions{
+		Seeders:      infos,
+		ParamsByName: paramsByName,
+		Parallelism:  2,
+		Force:        true,
+		NewSeeder: func(*NewSeederOptions) (ISeeder, error) {
+			return &dagForceTestSeeder{
+				MockSeeder: &MockSeeder{},
+				params:     paramsByName,
+				mu:         &mu,
+				events:     &events,
+			}, nil
+		},
+		NewStdoutWriter: noopWriter,
+		NewStderrWriter: noopWriter,
+		PushCleanup:     noopCleanup,
+	})
+	if err != nil {
+		t.Fatalf("ParallelSeed DAG Force failed: %v", err)
+	}
+	want := []string{"rm:00-bedrock", "seed:00-bedrock", "rm:22-kde", "seed:22-kde"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	}
+}
+
+type dagForceTestSeeder struct {
+	*MockSeeder
+	params map[string]*SeederParams
+	mu     *sync.Mutex
+	events *[]string
+}
+
+func (d *dagForceTestSeeder) ParseSeederParams(info SeederInfo) (*SeederParams, error) {
+	return d.params[info.Name], nil
+}
+
+func (d *dagForceTestSeeder) RemoveChrootDir(chrootDir string) error {
+	d.mu.Lock()
+	for name, p := range d.params {
+		if p.PreferredChrootDir == chrootDir {
+			*d.events = append(*d.events, "rm:"+name)
+		}
+	}
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *dagForceTestSeeder) Seed(opts *SeedOptions) error {
+	d.mu.Lock()
+	*d.events = append(*d.events, "seed:"+opts.Info.Name)
+	d.mu.Unlock()
+	return nil
+}

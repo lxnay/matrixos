@@ -45,6 +45,7 @@ type SeedsCommand struct {
 	skipSeedersRaw   string
 	onlySeedersRaw   string
 	resume           bool
+	force            bool
 	builtRootfsFile  string
 	builtSeedersFile string
 	stage3File       string
@@ -111,6 +112,8 @@ func (c *SeedsCommand) parseArgs(args []string) error {
 		"Comma-separated allow-list of seeders to accept")
 	c.fs.BoolVar(&c.resume, "resume", false,
 		"Try resuming seeder work inside chroot")
+	c.fs.BoolVar(&c.force, "force", false,
+		"Force fresh rebuild by deleting existing chroot dir before seeding (cannot be combined with --resume)")
 	c.fs.StringVar(
 		&c.builtRootfsFile, "built-rootfs-file", "",
 		"Path to write successfully built chroot dirs")
@@ -134,6 +137,9 @@ func (c *SeedsCommand) parseArgs(args []string) error {
 	}
 	if err := rejectExtraArgs(c.fs); err != nil {
 		return err
+	}
+	if c.force && c.resume {
+		return fmt.Errorf("--force and --resume cannot be used together")
 	}
 
 	c.skipSeeders = SplitCSV(c.skipSeedersRaw)
@@ -276,6 +282,7 @@ func (c *SeedsCommand) runSeeds() error {
 		Parallelism:  parallelism,
 		ChrootDir:    c.chrootDir,
 		Resume:       c.resume,
+		Force:        c.force,
 		Stage3File:   c.stage3File,
 		NewSeeder: func(opts *seeder.NewSeederOptions) (seeder.ISeeder, error) {
 			return newSeeder(c.cfg, opts)

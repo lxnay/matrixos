@@ -42,6 +42,7 @@ type AllCommand struct {
 	fs *flag.FlagSet
 
 	// Flags
+	forceSeeds     bool
 	forceRelease   bool
 	onlyImages     bool
 	forceImages    bool
@@ -115,6 +116,8 @@ func (c *AllCommand) Init(args []string) error {
 func (c *AllCommand) parseArgs(args []string) error {
 	c.fs = flag.NewFlagSet("all", flag.ContinueOnError)
 
+	c.fs.BoolVar(&c.forceSeeds, "force-seeds", false,
+		"Force fresh rebuild of targeted seed chroots (cannot be combined with --resume)")
 	c.fs.BoolVar(&c.forceRelease, "force-release", false,
 		"Force the re-release of the latest built seeds")
 	c.fs.BoolVar(&c.onlyImages, "only-images", false,
@@ -161,6 +164,9 @@ func (c *AllCommand) parseArgs(args []string) error {
 
 	if c.buildID == "" {
 		return fmt.Errorf("build ID cannot be empty")
+	}
+	if c.forceSeeds && c.resumeSeeders {
+		return fmt.Errorf("--force-seeds and --resume cannot be used together")
 	}
 
 	if _, err := verifyCndPusher(c.cdnPusher); err != nil {
@@ -511,6 +517,10 @@ func (c *AllCommand) buildSeeds() ([]string, bool, error) {
 	args = append(args, c.seederFilterArgs()...)
 	if c.resumeSeeders {
 		args = append(args, "--resume")
+	}
+	if c.forceSeeds {
+		c.Printf("Forcing fresh seeds via --force-seeds.\n")
+		args = append(args, "--force")
 	}
 
 	cmd := NewSeedsCommand()

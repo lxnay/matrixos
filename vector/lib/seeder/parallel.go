@@ -25,6 +25,9 @@ type ParallelSeedOptions struct {
 	ChrootDir string
 	// Resume enables resume mode for prepper scripts.
 	Resume bool
+	// Force deletes any existing chroot dir before seeding fresh.
+	// Mutually exclusive with Resume.
+	Force bool
 	// Stage3File is the path to a pre-downloaded stage3 tarball.
 	Stage3File string
 
@@ -80,6 +83,12 @@ func ResolveChrootDir(name string, params *SeederParams, overrideDir string) (st
 func ParallelSeed(ctx context.Context, opts *ParallelSeedOptions) error {
 	if opts.Parallelism < 1 {
 		return fmt.Errorf("parallelism must be >= 1, got %d", opts.Parallelism)
+	}
+	if opts.Force && opts.Resume {
+		return fmt.Errorf("--force and --resume cannot be used together")
+	}
+	if opts.Force && opts.ChrootDir != "" && len(opts.Seeders) > 1 {
+		return fmt.Errorf("--force with --chroot-dir cannot be used with multiple seeders")
 	}
 
 	infoByName := make(map[string]SeederInfo, len(opts.Seeders))
@@ -503,6 +512,22 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 			info.Name,
 			opts.ChrootDir,
 		)
+	}
+
+	if opts.Force {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		sd.Print(
+			"[%s] Forcing fresh seed: removing existing chroot %s ...\n",
+			info.Name, chrootDir,
+		)
+		if err := sd.RemoveChrootDir(chrootDir); err != nil {
+			return fmt.Errorf(
+				"[%s] failed to remove existing chroot %s: %w",
+				info.Name, chrootDir, err,
+			)
+		}
 	}
 
 	// Refuse to resume or reuse a chroot left dirty by an unclean FsSync=false run.

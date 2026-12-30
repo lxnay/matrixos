@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"matrixos/vector/lib/filesystems"
-	"matrixos/vector/lib/runner"
 	"matrixos/vector/lib/seeder"
 	"os"
 	"path/filepath"
@@ -44,21 +43,13 @@ type SeedsCleaner struct {
 	removeDirFn func(path string) error
 }
 
-var (
-	seedsNeedsUserNS = runner.NeedsUserNS
-	seedsUserNSRun   = runner.UserNSRun
-)
+var seedsRemoveDirUserNS = filesystems.RemoveDirUserNS
 
 func (c *SeedsCleaner) removeSeedDir(path string) error {
 	if c.removeDirFn != nil {
 		return c.removeDirFn(path)
 	}
-	if !seedsNeedsUserNS() {
-		return os.RemoveAll(path)
-	}
-	return seedsUserNSRun(&runner.Cmd{
-		Name:   "rm",
-		Args:   []string{"-rf", "--", path},
+	return seedsRemoveDirUserNS(path, filesystems.RemoveDirOptions{
 		Stdout: c.stdout,
 		Stderr: c.stderr,
 	})
@@ -195,10 +186,17 @@ func (c *SeedsCleaner) Run() error {
 	var errors []error
 
 	for _, path := range markedForRemoval {
-		stat, err := os.Stat(path)
+		path = filepath.Clean(path)
+		stat, err := os.Lstat(path)
 		if err != nil {
 			errors = append(errors, err)
 			fmt.Fprintf(c.stderr, "Failed to stat path %s: %v\n", path, err)
+			continue
+		}
+		if stat.Mode()&os.ModeSymlink != 0 {
+			err := fmt.Errorf("refusing to remove symlink %s", path)
+			errors = append(errors, err)
+			fmt.Fprintf(c.stderr, "%v\n", err)
 			continue
 		}
 		if stat.Mode().IsRegular() {

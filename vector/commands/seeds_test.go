@@ -1225,3 +1225,18 @@ func TestSeedsParseArgsRejectsPositionalArgs(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestSeedsParseArgsForceFlag(t *testing.T) {
+	cmd := NewSeedsCommand()
+	if err := cmd.parseArgs([]string{"--force", "--only-seeders=22-kde"}); err != nil {
+		t.Fatalf("parseArgs(--force): %v", err)
+	}
+	if !cmd.force {
+		t.Fatal("expected force=true")
+	}
+	cmd2 := NewSeedsCommand()
+	err := cmd2.parseArgs([]string{"--force", "--resume"})
+	if err == nil || !strings.Contains(err.Error(), "cannot be used together") {
+		t.Fatalf("expected mutual exclusion error for --force --resume, got: %v", err)
+	}
+}

@@ -376,6 +376,110 @@ func TestTempDirAndFileOperations(t *testing.T) {
 	}
 }
 
+func TestRemoveDirUserNS(t *testing.T) {
+	origNeeds := needsUserNS
+	origRun := userNSRun
+	t.Cleanup(func() {
+		needsUserNS = origNeeds
+		userNSRun = origRun
+	})
+
+	t.Run("EmptyTarget", func(t *testing.T) {
+		if err := RemoveDirUserNS("", RemoveDirOptions{}); err == nil {
+			t.Fatal("expected error for empty target")
+		}
+	})
+
+	t.Run("NonExistentIsNoop", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "does-not-exist")
+		if err := RemoveDirUserNS(missing, RemoveDirOptions{}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("RefusesSymlink", func(t *testing.T) {
+		dir := t.TempDir()
+		realDir := filepath.Join(dir, "real")
+		if err := os.Mkdir(realDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveDirUserNS(link, RemoveDirOptions{}); err == nil {
+			t.Fatal("expected error refusing symlink")
+		}
+	})
+
+	t.Run("RefusesSymlinkWithTrailingSlash", func(t *testing.T) {
+		dir := t.TempDir()
+		realDir := filepath.Join(dir, "real")
+		if err := os.Mkdir(realDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveDirUserNS(link+"/", RemoveDirOptions{}); err == nil {
+			t.Fatal("expected error refusing symlink with trailing slash")
+		}
+		if _, err := os.Stat(realDir); err != nil {
+			t.Fatalf("symlink target was damaged: %v", err)
+		}
+	})
+
+	t.Run("RefusesRegularFile", func(t *testing.T) {
+		f := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(f, []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveDirUserNS(f, RemoveDirOptions{}); err == nil {
+			t.Fatal("expected error refusing regular file")
+		}
+	})
+
+	t.Run("RefusesRoot", func(t *testing.T) {
+		if err := RemoveDirUserNS("/", RemoveDirOptions{}); err == nil {
+			t.Fatal("expected error refusing /")
+		}
+	})
+
+	t.Run("DirectRemoveAllWhenNotUserNS", func(t *testing.T) {
+		needsUserNS = func() bool { return false }
+		target := filepath.Join(t.TempDir(), "seed")
+		if err := os.MkdirAll(filepath.Join(target, "sub"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveDirUserNS(target, RemoveDirOptions{}); err != nil {
+			t.Fatalf("RemoveDirUserNS: %v", err)
+		}
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatalf("expected target removed, stat err=%v", err)
+		}
+	})
+
+	t.Run("UserNSRunWhenNeedsUserNS", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		var got *runner.Cmd
+		userNSRun = func(cmd *runner.Cmd) error {
+			got = cmd
+			return nil
+		}
+		target := filepath.Join(t.TempDir(), "seed")
+		if err := os.Mkdir(target, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveDirUserNS(target, RemoveDirOptions{}); err != nil {
+			t.Fatalf("RemoveDirUserNS: %v", err)
+		}
+		if got == nil || got.Name != "rm" || len(got.Args) != 4 || got.Args[0] != "-rf" || got.Args[1] != "--one-file-system" || got.Args[2] != "--" || got.Args[3] != target {
+			t.Fatalf("unexpected UserNSRun command: %+v", got)
+		}
+	})
+}
+
 func TestCheckDirIsRoot(t *testing.T) {
 	err := CheckDirIsRoot("/")
 	if err == nil {

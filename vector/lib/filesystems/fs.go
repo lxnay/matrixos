@@ -21,6 +21,8 @@ import (
 
 var (
 	execRun         runner.Func = runner.Run
+	needsUserNS                 = runner.NeedsUserNS
+	userNSRun                   = runner.UserNSRun
 	devMapperPrefix             = "/dev/mapper"
 	sysIoctl                    = unix.Syscall
 	sysLsetxattr                = unix.Lsetxattr
@@ -377,6 +379,53 @@ func RemoveDir(target string, opts RemoveDirOptions) error {
 	}
 	fmt.Fprintf(stdout, "Removing %s\n", target)
 	return os.RemoveAll(target)
+}
+
+// RemoveDirUserNS removes a directory tree safely, using a user namespace
+// (`unshare --user --map-auto --map-root-user rm -rf -- <target>`) when
+// running rootless so subuid-owned files inside chroots can be deleted.
+// Symlinks, non-directories, root `/`, and dirs with active mounts are refused.
+func RemoveDirUserNS(target string, opts RemoveDirOptions) error {
+	if target == "" {
+		return fmt.Errorf("missing target parameter")
+	}
+	target = filepath.Clean(target)
+	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to remove symlink %s", target)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("path %s is not a directory", target)
+	}
+	if err := CheckDirIsRoot(target); err != nil {
+		return err
+	}
+	if err := CheckActiveMounts(target); err != nil {
+		return fmt.Errorf("directory %s has active mounts: %w", target, err)
+	}
+	if !needsUserNS() {
+		return os.RemoveAll(target)
+	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	return userNSRun(&runner.Cmd{
+		Name:   "rm",
+		Args:   []string{"-rf", "--one-file-system", "--", target},
+		Stdout: stdout,
+		Stderr: stderr,
+	})
 }
 
 // EmptyDirOptions holds options for EmptyDir.
