@@ -202,6 +202,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .three-col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.repo-branch-row { display: grid; grid-template-columns: 1fr 116px; gap: 8px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {

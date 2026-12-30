@@ -334,7 +334,7 @@ func main() {
 	err = wails.Run(&options.App{
 		Title:                    "matrixOS Builder",
 		Width:                    1280,
-		Height:                   960,
+		Height:                   1000,
 		MinWidth:                 980,
 		MinHeight:                680,
 		EnableDefaultContextMenu: true,
