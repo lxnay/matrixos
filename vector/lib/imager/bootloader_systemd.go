@@ -1,6 +1,7 @@
 package imager
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -66,49 +67,60 @@ func (s *SystemdBootBootloader) Install() error {
 		return err
 	}
 
-	im.Print("Installing systemd-boot ...\n")
+	im.Print("Installing systemd-boot files directly into ESP/boot ...\n")
 
-	err = im.chroot(
-		info.chrootEnv,
-		"/usr/bin/bootctl",
-		[]string{
-			"install",
-			"--esp-path=" + info.efiRoot,
-			"--boot-path=" + info.bootRoot,
-			"--variables=no",
-			"--all-architectures",
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("bootctl install failed: %w", err)
-	}
-
-	// Verify BOOTX64.EFI was created.
-	bootx64efi, err := verifyEfiExecutable(info.efibootDir, info.efiExe, "bootctl install")
-	if err != nil {
-		return err
-	}
-
-	// Replace the unsigned systemd-boot EFI binary with the signed one.
-	signedBin := filepath.Join(im.rootfs, "usr", "lib", "systemd", "boot", "efi", "systemd-bootx64.efi.signed")
-	if filesystems.FileExists(signedBin) {
-		// bootctl installs the EFI binary at <esp>/EFI/systemd/systemd-bootx64.efi;
-		// the fallback BOOTX64.EFI is a copy. Replace both with the signed binary.
-		systemdEfiDir := filepath.Join(im.efifsMount, "EFI", "systemd")
-		installedBin := filepath.Join(systemdEfiDir, "systemd-bootx64.efi")
-		im.Print("Replacing %s with signed binary %s\n", installedBin, signedBin)
-		if err := filesystems.CopyFile(signedBin, installedBin); err != nil {
-			return fmt.Errorf("failed to copy signed systemd-boot binary: %w", err)
+	systemdEfiDir := filepath.Join(im.efifsMount, "EFI", "systemd")
+	for _, dir := range []string{
+		systemdEfiDir,
+		info.efibootDir,
+		filepath.Join(im.efifsMount, "EFI", "Linux"),
+		filepath.Join(im.efifsMount, "loader", "entries"),
+		filepath.Join(im.bootfsMount, "EFI", "Linux"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("failed to create %s: %w", dir, err)
 		}
-		im.Print("Replacing %s with signed binary %s\n", bootx64efi, signedBin)
-		if err := filesystems.CopyFile(signedBin, bootx64efi); err != nil {
-			return fmt.Errorf("failed to copy signed systemd-boot fallback binary: %w", err)
-		}
-	} else {
-		im.PrintWarning("signed systemd-boot binary not found at %s, skipping replacement\n", signedBin)
 	}
 
-	return nil
+	efiSrcDir := filepath.Join(im.rootfs, "usr", "lib", "systemd", "boot", "efi")
+	srcX64 := filepath.Join(efiSrcDir, "systemd-bootx64.efi.signed")
+	if !filesystems.FileExists(srcX64) {
+		im.PrintWarning("signed systemd-boot binary not found at %s, falling back to unsigned\n", srcX64)
+		srcX64 = filepath.Join(efiSrcDir, "systemd-bootx64.efi")
+	}
+	dstSystemdX64 := filepath.Join(systemdEfiDir, "systemd-bootx64.efi")
+	dstFallbackX64 := filepath.Join(info.efibootDir, info.efiExe)
+	if err := filesystems.CopyFile(srcX64, dstSystemdX64); err != nil {
+		return fmt.Errorf("failed to copy systemd-boot x64 binary: %w", err)
+	}
+	if err := filesystems.CopyFile(srcX64, dstFallbackX64); err != nil {
+		return fmt.Errorf("failed to copy systemd-boot fallback binary: %w", err)
+	}
+
+	srcIA32 := filepath.Join(efiSrcDir, "systemd-bootia32.efi.signed")
+	if !filesystems.FileExists(srcIA32) {
+		srcIA32 = filepath.Join(efiSrcDir, "systemd-bootia32.efi")
+	}
+	if filesystems.FileExists(srcIA32) {
+		if err := filesystems.CopyFile(srcIA32, filepath.Join(systemdEfiDir, "systemd-bootia32.efi")); err != nil {
+			return fmt.Errorf("failed to copy systemd-boot ia32 binary: %w", err)
+		}
+		if err := filesystems.CopyFile(srcIA32, filepath.Join(info.efibootDir, "BOOTIA32.EFI")); err != nil {
+			return fmt.Errorf("failed to copy systemd-boot ia32 fallback binary: %w", err)
+		}
+	}
+
+	seed := make([]byte, 32)
+	if _, err := rand.Read(seed); err != nil {
+		return fmt.Errorf("failed to generate systemd-boot random seed: %w", err)
+	}
+	seedPath := filepath.Join(im.efifsMount, "loader", "random-seed")
+	if err := os.WriteFile(seedPath, seed, 0o600); err != nil {
+		return fmt.Errorf("failed to write systemd-boot random seed: %w", err)
+	}
+
+	_, err = verifyEfiExecutable(info.efibootDir, info.efiExe, "systemd-boot install")
+	return err
 }
 
 // ConfigureMemtest writes a systemd-boot Type-1 loader entry for the

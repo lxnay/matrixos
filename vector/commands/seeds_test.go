@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"matrixos/vector/lib/config"
@@ -49,6 +51,14 @@ func fakeMissingTools(t *testing.T) {
 	t.Setenv("PATH", binDir+":"+origPath)
 }
 
+type mockSeederEnvVerifier struct {
+	err error
+}
+
+func (m *mockSeederEnvVerifier) VerifySeederEnvironmentSetup(string) error {
+	return m.err
+}
+
 // newTestSeedsCommand creates a SeedsCommand with injected mocks,
 // bypassing Init() which requires real config files and root.
 // sd may be nil, in which case a DefaultMockSeeder is used.
@@ -68,13 +78,7 @@ func newTestSeedsCommand(sd *seeder.MockSeeder, det *seeder.MockSeederDetector,
 	cmd := NewSeedsCommand()
 	cmd.det = det
 	cmd.cfg = cfg
-
-	qa, err := validation.New(cfg)
-	if err != nil {
-		newSeeder = origNewSeeder
-		return nil, nil, err
-	}
-	cmd.qa = qa
+	cmd.qa = &mockSeederEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -150,19 +154,114 @@ func TestNewSeedsCommand(t *testing.T) {
 	}
 }
 
-func TestSeedsParseArgsNotRoot(t *testing.T) {
+func TestSeedsParseArgsAllowsNonRoot(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewSeedsCommand()
 	cmd.StartUI()
-	err := cmd.parseArgs([]string{})
-	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+	if err := cmd.parseArgs([]string{}); err != nil {
+		t.Fatalf("Expected non-root parseArgs to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("Unexpected error: %v", err)
+}
+
+func TestSeedsCreateWorkerCgroups_FallbackWhenUnavailable(t *testing.T) {
+	cmd := NewSeedsCommand()
+	cmd.StartUI()
+	// Point to a nonexistent cgroup root with rootless euid? createWorkerCgroups
+	// only treats CgroupRoot=="" && euid!=0 as rootless fallback; test direct
+	// non-root default behavior when host lacks delegation.
+	if os.Geteuid() == 0 {
+		t.Skip("rootless fallback test requires non-root euid")
+	}
+	pool, limits, err := cmd.createWorkerCgroups(&cgroupOpts{}, 2)
+	if err != nil {
+		t.Fatalf("expected graceful fallback or working pool, got error: %v", err)
+	}
+	if pool != nil {
+		pool.Close()
+		if limits != nil {
+			t.Errorf("expected nil soft limits when cgroup pool succeeded, got %+v", limits)
+		}
+		return
+	}
+	if limits == nil || limits.maxProcs < 1 || limits.maxMemGiB < 1 {
+		t.Errorf("expected positive soft limits on fallback, got %+v", limits)
+	}
+}
+
+func TestSeedsCreateWorkerCgroups_RespectsContainerLimits(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+	root := t.TempDir()
+	// Simulate a cgroup v2 root (like Docker cgroup: private) with 4 GiB and 4 CPUs.
+	if err := os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte("cpu memory\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "memory.max"), []byte("4294967296\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cpu.max"), []byte("400000 100000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := NewSeedsCommand()
+	cmd.StartUI()
+	cmd.cgroupRoot = root
+	pool, limits, err := cmd.createWorkerCgroups(&cgroupOpts{}, 2)
+	if err != nil {
+		t.Fatalf("createWorkerCgroups: %v", err)
+	}
+	if limits != nil {
+		t.Fatalf("expected hard cgroup pool, got soft limits %+v", limits)
+	}
+	if pool == nil {
+		t.Fatal("expected non-nil worker pool")
+	}
+	defer pool.Close()
+
+	// Each of the 2 workers should get 4 GiB / 2 = 2 GiB (unless host RAM < 4 GiB).
+	var si syscall.Sysinfo_t
+	if err := syscall.Sysinfo(&si); err != nil {
+		t.Fatal(err)
+	}
+	wantTotal := min(4*gib, si.Totalram*uint64(si.Unit))
+	wantWorkerMem := fmt.Sprintf("%d", wantTotal/2)
+	memFiles, err := filepath.Glob(filepath.Join(root, "vector-seeds-*", "worker-*", "memory.max"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(memFiles) != 2 {
+		t.Fatalf("expected 2 worker memory.max files, got %v", memFiles)
+	}
+	for _, f := range memFiles {
+		gotMem, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if strings.TrimSpace(string(gotMem)) != wantWorkerMem {
+			t.Errorf("%s = %q, want %q", f, string(gotMem), wantWorkerMem)
+		}
+	}
+	// Verify CPU limit (cpuset.cpus or cpu.max fallback) respects 4 CPUs / 2 workers.
+	wantCPUs := max(min(4, runtime.NumCPU())/2, 1)
+	if cpuFiles, _ := filepath.Glob(filepath.Join(root, "vector-seeds-*", "worker-*", "cpu.max")); len(cpuFiles) == 2 {
+		wantQuota := fmt.Sprintf("%d 100000", wantCPUs*100000)
+		for _, f := range cpuFiles {
+			got, _ := os.ReadFile(f)
+			if strings.TrimSpace(string(got)) != wantQuota {
+				t.Errorf("%s = %q, want %q", f, string(got), wantQuota)
+			}
+		}
+	} else if cpusetFiles, _ := filepath.Glob(filepath.Join(root, "vector-seeds-*", "worker-*", "cpuset.cpus")); len(cpusetFiles) == 2 {
+		for _, f := range cpusetFiles {
+			got, _ := os.ReadFile(f)
+			if strings.TrimSpace(string(got)) == "" {
+				t.Errorf("%s is empty", f)
+			}
+		}
+	} else {
+		t.Fatalf("expected 2 worker cpu.max or cpuset.cpus files under %s", root)
 	}
 }
 
@@ -873,6 +972,12 @@ func TestSeedsRunSeedsEnvironmentError(t *testing.T) {
 	}
 	defer cleanup()
 
+	qa, err := validation.New(cfg)
+	if err != nil {
+		t.Fatalf("validation.New: %v", err)
+	}
+	cmd.qa = qa
+
 	err = cmd.runSeeds()
 	if err == nil || !strings.Contains(err.Error(), "environment verification failed") {
 		t.Fatalf("Expected environment error, got: %v", err)
@@ -1074,8 +1179,7 @@ func TestSeedsParallelUsedWhenConfigured(t *testing.T) {
 	cmd.det = det
 	cmd.cfg = cfg
 	cmd.cgroupRoot = fakeCgroupRoot(t)
-	qa, _ := validation.New(cfg)
-	cmd.qa = qa
+	cmd.qa = &mockSeederEnvVerifier{}
 	cmd.StartUI()
 	if err := cmd.parseArgs([]string{}); err != nil {
 		t.Fatalf("parseArgs: %v", err)
@@ -1108,5 +1212,16 @@ func TestSeedsParallelUsedWhenConfigured(t *testing.T) {
 				t.Errorf("runSeeds() leaked open cgroup FD %s -> %s", e.Name(), target)
 			}
 		}
+	}
+}
+
+func TestSeedsParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewSeedsCommand()
+	err := cmd.parseArgs([]string{"seeds", "--only-seeders=00-bedrock"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

@@ -3,6 +3,8 @@ package commands
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 )
 
@@ -32,8 +35,9 @@ func qemuSystemBinary() string {
 }
 
 const (
-	rootPassword     = "matrix"
-	vmMaxBufferedOut = 1 << 20 // 1 MiB rolling buffer cap
+	rootPassword       = "matrix"
+	vmMaxBufferedOut   = 1 << 20 // 1 MiB rolling buffer cap
+	maxSmbiosCredBytes = 64000   // well below the 64 KiB SMBIOS structure limit
 )
 
 type VMDriver struct {
@@ -355,6 +359,9 @@ type VMCommand struct {
 	cpus          string
 	extraDisk     bool
 	extraDiskSize string
+	luksKey       string
+	snapshot      bool
+	snapshotDir   string
 }
 
 // NewVMCommand creates a new VMCommand
@@ -379,6 +386,8 @@ func NewVMCommand() *VMCommand {
 	c.fs.StringVar(&c.display, "display", "sdl", "Display type for the VM (e.g., 'sdl', 'gtk', default: 'sdl')")
 	c.fs.BoolVar(&c.extraDisk, "extra_disk", false, "Attach an additional empty block device to the VM")
 	c.fs.StringVar(&c.extraDiskSize, "extra_disk_size", "64G", "Size of the extra block device (default '64G')")
+	c.fs.StringVar(&c.luksKey, "luks_key", "", "LUKS passphrase or path to key file for automated unlock in non-interactive mode (defaults to Imager.EncryptionKey when Imager.Encryption=true)")
+	c.fs.BoolVar(&c.snapshot, "snapshot", false, "Discard all disk writes on VM exit using QEMU -snapshot (prefers RAM tmpfs)")
 	return c
 }
 
@@ -525,6 +534,20 @@ func (c *VMCommand) run() error {
 		// Override SMBIOS manufacturer so grub.cfg enables serial console.
 		// See image/boot/*/*/*/grub.cfg
 		qemuArgs = append(qemuArgs, "-smbios", "type=1,manufacturer=matrixos-testmode-serial")
+
+		luksKey, hasLuks, err := c.resolveLuksPassphrase()
+		if err != nil {
+			return fmt.Errorf("failed to resolve LUKS unlock key: %w", err)
+		}
+		if hasLuks {
+			credPath, err := writeLuksCredentialFile(tempDir, luksKey)
+			if err != nil {
+				return fmt.Errorf("failed to write LUKS credential file: %w", err)
+			}
+			escapedPath := strings.ReplaceAll(credPath, ",", ",,")
+			qemuArgs = append(qemuArgs, "-smbios", "type=11,path="+escapedPath)
+			c.Println("Passing LUKS unlock credential to VM via SMBIOS type 11")
+		}
 	}
 
 	if c.audio {
@@ -535,12 +558,106 @@ func (c *VMCommand) run() error {
 		)
 	}
 
+	var snapCleanup func()
+	c.snapshotDir, snapCleanup = snapshotOverlayDir(c.snapshot, tempDir)
+	defer snapCleanup()
+	if c.snapshot {
+		qemuArgs = append(qemuArgs, "-snapshot")
+		if c.snapshotDir != "" {
+			c.Printf("Snapshot mode enabled (RAM tmpfs overlay: %s); original image will not be modified\n", c.snapshotDir)
+		} else {
+			c.Println("Snapshot mode enabled (temporary overlay in QEMU default dir); original image will not be modified")
+		}
+	}
+
 	c.Printf("QEMU args: %v\n", qemuArgs)
 	if c.interactive {
 		return c.runInteractive(qemuArgs)
 	} else {
 		return c.runTests(qemuArgs)
 	}
+}
+
+func snapshotOverlayDir(snapshot bool, fallbackSubdir string) (string, func()) {
+	if !snapshot {
+		return "", func() {}
+	}
+	return filesystems.QemuSnapshotTmpDir(1<<30, fallbackSubdir)
+}
+
+func qemuSnapshotEnv(snapshotDir string) []string {
+	if snapshotDir == "" {
+		return nil
+	}
+	return append(config.FilterEnvKey(os.Environ(), "TMPDIR"), "TMPDIR="+snapshotDir)
+}
+
+func resolveLuksKeyBytes(keySpec string) ([]byte, error) {
+	if keySpec == "" {
+		return nil, errors.New("LUKS encryption key is empty")
+	}
+	info, err := os.Stat(keySpec)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("LUKS key path %s is not a regular file", keySpec)
+		}
+		if info.Size() == 0 {
+			return nil, fmt.Errorf("LUKS key file %s is empty", keySpec)
+		}
+		if info.Size() > maxSmbiosCredBytes {
+			return nil, fmt.Errorf("LUKS key file %s (%d bytes) exceeds SMBIOS limit", keySpec, info.Size())
+		}
+		data, rErr := os.ReadFile(keySpec)
+		if rErr != nil {
+			return nil, fmt.Errorf("failed to read LUKS key file %s: %w", keySpec, rErr)
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("LUKS key file %s is empty", keySpec)
+		}
+		return data, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to stat LUKS key path %s: %w", keySpec, err)
+	}
+	return []byte(keySpec), nil
+}
+
+func (c *VMCommand) resolveLuksPassphrase() ([]byte, bool, error) {
+	if c.interactive {
+		return nil, false, nil
+	}
+	if c.luksKey != "" {
+		b, err := resolveLuksKeyBytes(c.luksKey)
+		return b, err == nil, err
+	}
+	if c.cfg == nil {
+		return nil, false, nil
+	}
+	enc, err := c.cfg.GetBool("Imager.Encryption")
+	if err != nil || !enc {
+		return nil, false, nil
+	}
+	keySpec, err := c.cfg.GetItem("Imager.EncryptionKey")
+	if err != nil {
+		return nil, false, fmt.Errorf("Imager.Encryption=true but failed to read Imager.EncryptionKey: %w", err)
+	}
+	b, err := resolveLuksKeyBytes(keySpec)
+	return b, err == nil, err
+}
+
+func writeLuksCredentialFile(dir string, passphrase []byte) (string, error) {
+	if len(passphrase) == 0 {
+		return "", errors.New("LUKS passphrase is empty")
+	}
+	payload := "io.systemd.credential.binary:cryptsetup.passphrase=" + base64.StdEncoding.EncodeToString(passphrase)
+	if len(payload) > maxSmbiosCredBytes {
+		return "", fmt.Errorf("LUKS credential payload (%d bytes) exceeds SMBIOS limit", len(payload))
+	}
+	credPath := filepath.Join(dir, "luks-cred.txt")
+	if err := os.WriteFile(credPath, []byte(payload), 0o600); err != nil {
+		return "", err
+	}
+	return credPath, nil
 }
 
 func (c *VMCommand) displayArgs() []string {
@@ -605,6 +722,9 @@ func (c *VMCommand) runInteractive(qemuArgs []string) error {
 	// Wire QEMU directly to stdio so interactive input works and large serial
 	// output never deadlocks on an unread pipe.
 	cmd := exec.CommandContext(ctx, qemuSystemBinary(), qemuArgs...)
+	if env := qemuSnapshotEnv(c.snapshotDir); env != nil {
+		cmd.Env = env
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -647,6 +767,9 @@ func (c *VMCommand) runTests(qemuArgs []string) error {
 	vm, err := NewVMDriver(ctx, qemuArgs)
 	if err != nil {
 		return fmt.Errorf("failed to init VM: %w", err)
+	}
+	if env := qemuSnapshotEnv(c.snapshotDir); env != nil {
+		vm.cmd.Env = env
 	}
 	vm.display = os.Stdout
 

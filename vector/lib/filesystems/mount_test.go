@@ -245,7 +245,7 @@ func TestCleanupCryptsetupDevices(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer os.Remove(devPath)
-		CleanupCryptsetupDevices([]string{"mycrypt"})
+		cleanupCryptsetupDevices([]string{"mycrypt"}, os.Stdout, os.Stderr)
 	})
 
 	t.Run("CloseFail", func(t *testing.T) {
@@ -265,7 +265,7 @@ func TestCleanupCryptsetupDevices(t *testing.T) {
 		defer os.Remove(devPath)
 
 		// Should not panic or error out, just log
-		CleanupCryptsetupDevices([]string{"mycrypt"})
+		cleanupCryptsetupDevices([]string{"mycrypt"}, os.Stdout, os.Stderr)
 	})
 }
 

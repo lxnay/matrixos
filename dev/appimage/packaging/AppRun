@@ -1,0 +1,9 @@
+#!/bin/bash
+# AppRun - Entrypoint for the matrixOS Builder AppImage.
+set -eu
+
+HERE="$(dirname -- "$(realpath -- "${0}")")"
+export APPDIR="${HERE}"
+export MATRIXOS_APPIMAGE_ASSETS="${APPDIR}/usr/share/matrixos-builder"
+
+exec "${APPDIR}/usr/bin/matrixos-builder-gui" "${@}"

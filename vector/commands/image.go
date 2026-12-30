@@ -3,6 +3,7 @@ package commands
 import (
 	"flag"
 	"fmt"
+	"syscall"
 	"time"
 
 	"matrixos/vector/lib/config"
@@ -22,7 +23,7 @@ type ImageCommand struct {
 	// Library instances
 	im    imager.IImager
 	fsenc filesystems.IFsenc
-	qa    *validation.QA
+	qa    imagerEnvVerifier
 
 	// Flags
 	ref            string
@@ -32,6 +33,9 @@ type ImageCommand struct {
 	bootDevicePath string
 	rootDevicePath string
 	verbose        bool
+
+	// cgroupRoot overrides the cgroup v2 mount point (for testing).
+	cgroupRoot string
 }
 
 // NewImageCommand creates a new ImageCommand
@@ -87,21 +91,36 @@ func (c *ImageCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectExtraArgs(c.fs); err != nil {
+		return err
+	}
 	// Resolve ref.
 	if c.ref == "" {
 		return fmt.Errorf("--ref is required")
 	}
-	if err := requireRoot(); err != nil {
-		return err
+	if c.isDeviceMode() {
+		if err := requireRoot(); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// Run uses the SignalGuard to ensure that all registered cleanup functions
-// (mounts, loop devices, temp dirs, etc.) are executed even when the process
-// is terminated by SIGINT or SIGTERM.
+// isDeviceMode reports whether the command targets physical block devices or
+// existing partitions rather than creating a disk image file.
+func (c *ImageCommand) isDeviceMode() bool {
+	return c.wholeDevice != "" || c.efiDevicePath != "" || c.bootDevicePath != "" || c.rootDevicePath != ""
+}
+
+// Run re-execs into a multi-UID user namespace for unprivileged image-file
+// creation, then executes the build under SignalGuard.
 func (c *ImageCommand) Run() error {
+	if !c.isDeviceMode() {
+		if err := ensureInUserNSFor(c.qa); err != nil {
+			return err
+		}
+	}
 	return c.RunWithGuard(c.runImage)
 }
 
@@ -128,17 +147,25 @@ func failFastChecks(ot ostree.IOstree, icfg *imager.ImagerConfig) error {
 func initImagerRuntime(
 	cfg config.IConfig,
 	ot ostree.IOstree,
-	qa *validation.QA,
+	qa imagerEnvVerifier,
 	ui *UI,
 	envRoot string,
+	imageFileMode bool,
 	existingIm imager.IImager,
+	imOpts *imager.NewImagerOptions,
 ) (filesystems.IFsenc, imager.IImager, error) {
 	ot.SetStdout(ui.StdoutWriter())
 	ot.SetStderr(ui.StderrWriter())
 	ot.SetVerbose(false) // ostree's own verbose flag, separate from ours.
 
-	if err := qa.VerifyImagerEnvironmentSetup(envRoot); err != nil {
-		return nil, nil, fmt.Errorf("environment verification failed: %w", err)
+	var verifyErr error
+	if imageFileMode {
+		verifyErr = qa.VerifyImageFileEnvironmentSetup(envRoot)
+	} else {
+		verifyErr = qa.VerifyImagerEnvironmentSetup(envRoot)
+	}
+	if verifyErr != nil {
+		return nil, nil, fmt.Errorf("environment verification failed: %w", verifyErr)
 	}
 
 	fsenc, err := filesystems.NewFsenc(
@@ -162,7 +189,7 @@ func initImagerRuntime(
 
 	im := existingIm
 	if im == nil {
-		im, err = imager.NewImager(cfg, ot, fsenc, &imager.NewImagerOptions{})
+		im, err = imager.NewImager(cfg, ot, fsenc, imOpts)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to initialize imager: %w", err)
 		}
@@ -229,7 +256,28 @@ func (c *ImageCommand) runImage() error {
 		)
 	}
 
-	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, "/", nil)
+	var imOpts *imager.NewImagerOptions
+	if !c.isDeviceMode() {
+		cgPool, _, err := createWorkerCgroups(&c.UI, &c.SignalGuard, &workerCgroupOpts{
+			poolName:         "vector-images",
+			cgroupRoot:       c.cgroupRoot,
+			parallelism:      1,
+			capEffectiveCPUs: true,
+		})
+		if err != nil {
+			return err
+		}
+		if cgPool != nil {
+			defer cgPool.Close()
+			imOpts = &imager.NewImagerOptions{
+				AcquireSysProcAttr: func() (*syscall.SysProcAttr, func()) {
+					return cgPool.AcquireSysProcAttr(0)
+				},
+			}
+		}
+	}
+
+	fsenc, im, err := initImagerRuntime(c.cfg, c.ot, c.qa, &c.UI, "/", !c.isDeviceMode(), nil, imOpts)
 	if err != nil {
 		return err
 	}
@@ -253,7 +301,7 @@ func (c *ImageCommand) runImage() error {
 
 	// Setup image (the main work) under an exclusive image lock.
 	return c.im.ExecuteWithImageLock(func() error {
-		// Register cleanups in reverse execution order (LIFO): unmount/detach
+		// Register cleanups in reverse execution order (LIFO): clean up
 		// imager resources first, close any remaining LUKS mappers second, and
 		// flush buffered printer output last.
 		c.PushCleanup(c.FlushPrinters)

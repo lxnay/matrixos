@@ -203,8 +203,8 @@ func TestIntegrationFormatAndMountWorkflow(t *testing.T) {
 		t.Errorf("MountEfifs: mount point directory was not created: %s", mountEfi)
 	}
 	// Verify mount point was stored.
-	if im.EfifsMount() != mountEfi {
-		t.Errorf("MountEfifs: expected efifsMount %q, got %q", mountEfi, im.EfifsMount())
+	if im.efifsMount != mountEfi {
+		t.Errorf("MountEfifs: expected efifsMount %q, got %q", mountEfi, im.efifsMount)
 	}
 
 	// --- Mount Boot ---
@@ -220,8 +220,8 @@ func TestIntegrationFormatAndMountWorkflow(t *testing.T) {
 		t.Errorf("MountBootfs: expected mount, got %q", mockRunner.Calls[0].Name)
 	}
 	// Verify mount point was stored.
-	if im.BootfsMount() != mountBoot {
-		t.Errorf("MountBootfs: expected bootfsMount %q, got %q", mountBoot, im.BootfsMount())
+	if im.bootfsMount != mountBoot {
+		t.Errorf("MountBootfs: expected bootfsMount %q, got %q", mountBoot, im.bootfsMount)
 	}
 
 	// --- Mount Root ---
@@ -251,8 +251,8 @@ func TestIntegrationFormatAndMountWorkflow(t *testing.T) {
 		t.Errorf("MountRootfs: expected compress-force option, got %v", mockRunner.Calls[0].Args)
 	}
 	// Verify mount point was stored.
-	if im.RootfsMount() != mountRoot {
-		t.Errorf("MountRootfs: expected rootfsMount %q, got %q", mountRoot, im.RootfsMount())
+	if im.rootfsMount != mountRoot {
+		t.Errorf("MountRootfs: expected rootfsMount %q, got %q", mountRoot, im.rootfsMount)
 	}
 }
 
@@ -569,8 +569,8 @@ func TestIntegrationMountCreatesDirectories(t *testing.T) {
 	if _, err := os.Stat(deepEfi); os.IsNotExist(err) {
 		t.Error("MountEfifs did not create nested mount point directory")
 	}
-	if im.EfifsMount() != deepEfi {
-		t.Errorf("MountEfifs: expected efifsMount %q, got %q", deepEfi, im.EfifsMount())
+	if im.efifsMount != deepEfi {
+		t.Errorf("MountEfifs: expected efifsMount %q, got %q", deepEfi, im.efifsMount)
 	}
 
 	deepBoot := filepath.Join(tmpDir, "x", "y", "boot")
@@ -580,8 +580,8 @@ func TestIntegrationMountCreatesDirectories(t *testing.T) {
 	if _, err := os.Stat(deepBoot); os.IsNotExist(err) {
 		t.Error("MountBootfs did not create nested mount point directory")
 	}
-	if im.BootfsMount() != deepBoot {
-		t.Errorf("MountBootfs: expected bootfsMount %q, got %q", deepBoot, im.BootfsMount())
+	if im.bootfsMount != deepBoot {
+		t.Errorf("MountBootfs: expected bootfsMount %q, got %q", deepBoot, im.bootfsMount)
 	}
 
 	deepRoot := filepath.Join(tmpDir, "r", "o", "rootfs")
@@ -591,8 +591,8 @@ func TestIntegrationMountCreatesDirectories(t *testing.T) {
 	if _, err := os.Stat(deepRoot); os.IsNotExist(err) {
 		t.Error("MountRootfs did not create nested mount point directory")
 	}
-	if im.RootfsMount() != deepRoot {
-		t.Errorf("MountRootfs: expected rootfsMount %q, got %q", deepRoot, im.RootfsMount())
+	if im.rootfsMount != deepRoot {
+		t.Errorf("MountRootfs: expected rootfsMount %q, got %q", deepRoot, im.rootfsMount)
 	}
 }
 

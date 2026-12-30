@@ -15,6 +15,7 @@ import (
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/seeder"
+	"matrixos/vector/lib/worker"
 )
 
 // --- parallel_test.go helpers ---
@@ -160,6 +161,16 @@ func TestParallelRelease_OsNameError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "failed to get OS name") {
 		t.Errorf("unexpected error: %v", err)
+	}
+	var te *worker.TailError
+	if !errors.As(err, &te) {
+		t.Fatalf("expected *worker.TailError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "--- last ") || !strings.Contains(err.Error(), "releases:00-bedrock") {
+		t.Errorf("expected release tail banner, got:\n%v", err)
+	}
+	if !strings.Contains(err.Error(), "Release started") {
+		t.Errorf("expected captured worker output in tail, got:\n%v", err)
 	}
 }
 

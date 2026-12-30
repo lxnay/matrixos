@@ -49,11 +49,21 @@ func (e *MountInfoEntry) String() string {
 }
 
 func defaultReadMountInfo() ([]*MountInfoEntry, error) {
-	return parseMountInfoFile(mountInfoPath)
+	return ParseMountInfoFile(mountInfoPath)
 }
 
-// parseMountInfoFile parses a mountinfo-formatted file.
-func parseMountInfoFile(path string) ([]*MountInfoEntry, error) {
+// ParseMountInfoFile parses a mountinfo-formatted file, skipping malformed lines.
+func ParseMountInfoFile(path string) ([]*MountInfoEntry, error) {
+	return parseMountInfoFile(path, false)
+}
+
+// ParseMountInfoFileStrict parses a mountinfo-formatted file and returns an
+// error if any non-empty line is malformed (for fail-closed safety checks).
+func ParseMountInfoFileStrict(path string) ([]*MountInfoEntry, error) {
+	return parseMountInfoFile(path, true)
+}
+
+func parseMountInfoFile(path string, strict bool) ([]*MountInfoEntry, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -62,13 +72,18 @@ func parseMountInfoFile(path string) ([]*MountInfoEntry, error) {
 
 	var entries []*MountInfoEntry
 	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
+	// Allow long overlayfs lowerdir= lines beyond the default 64 KiB limit.
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for lineNo := 1; scanner.Scan(); lineNo++ {
 		line := scanner.Text()
 		if line == "" {
 			continue
 		}
 		entry, err := parseMountInfoLine(line)
 		if err != nil {
+			if strict {
+				return nil, fmt.Errorf("malformed mountinfo line %d in %s: %w", lineNo, path, err)
+			}
 			continue // skip malformed lines
 		}
 		entries = append(entries, entry)
@@ -147,8 +162,8 @@ func unescapeOctal(s string) string {
 	return b.String()
 }
 
-// isPathUnderMount returns true if path equals mountpoint or is a descendant.
-func isPathUnderMount(path, mountpoint string) bool {
+// IsPathUnderMount returns true if path equals mountpoint or is a descendant.
+func IsPathUnderMount(path, mountpoint string) bool {
 	if mountpoint == "/" {
 		return strings.HasPrefix(path, "/")
 	}
@@ -255,7 +270,7 @@ func bestMountForPath(entries []*MountInfoEntry, resolved string) *MountInfoEntr
 	bestLen := -1
 	for i := range entries {
 		mp := entries[i].Mountpoint
-		if !isPathUnderMount(resolved, mp) {
+		if !IsPathUnderMount(resolved, mp) {
 			continue
 		}
 		switch {
@@ -288,7 +303,7 @@ func listMountsByPrefix(prefix string) ([]*MountInfoEntry, error) {
 	resolved := resolvePath(prefix)
 	var result []*MountInfoEntry
 	for _, e := range entries {
-		if isPathUnderMount(e.Mountpoint, resolved) {
+		if IsPathUnderMount(e.Mountpoint, resolved) {
 			result = append(result, e)
 		}
 	}

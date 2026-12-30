@@ -30,8 +30,8 @@ func TestSetChrootDir_And_ChrootDir(t *testing.T) {
 	r := newTestReleaser()
 
 	r.SetChrootDir("/some/chroot")
-	if got := r.ChrootDir(); got != "/some/chroot" {
-		t.Fatalf("ChrootDir() = %q, want %q", got, "/some/chroot")
+	if got := r.chrootDir; got != "/some/chroot" {
+		t.Fatalf("chrootDir = %q, want %q", got, "/some/chroot")
 	}
 }
 
@@ -42,8 +42,8 @@ func TestSetImageDir_ValidDir(t *testing.T) {
 	if err := r.SetImageDir(dir); err != nil {
 		t.Fatalf("SetImageDir(%q) unexpected error: %v", dir, err)
 	}
-	if got := r.ImageDir(); got != dir {
-		t.Fatalf("ImageDir() = %q, want %q", got, dir)
+	if got := r.imageDir; got != dir {
+		t.Fatalf("imageDir = %q, want %q", got, dir)
 	}
 }
 
@@ -70,8 +70,8 @@ func TestSetImageDir_PreservesOldOnError(t *testing.T) {
 	_ = r.SetImageDir(dir)
 	_ = r.SetImageDir("/nonexistent")
 
-	if got := r.ImageDir(); got != dir {
-		t.Fatalf("ImageDir() = %q after failed SetImageDir, want %q", got, dir)
+	if got := r.imageDir; got != dir {
+		t.Fatalf("imageDir = %q after failed SetImageDir, want %q", got, dir)
 	}
 }
 

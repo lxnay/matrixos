@@ -16,12 +16,16 @@ LATEST_FILE="${LOCAL_IMAGES_DIR}/LATEST"
 
 prepare_latest_file() {
     echo "generating LATEST file..."
-    # Find the latest date (YYYYMMDD) from .img.xz files
-    local latest_date=$(find "${LOCAL_IMAGES_DIR}" -maxdepth 1 -type f -name "*.img.xz" -printf "%f\n" | \
-        grep -oE '[0-9]{8}' | sort -rn | head -n 1)
+    # Find the latest date (YYYYMMDD) from compressed raw image files
+    local latest_date
+    latest_date=$(find "${LOCAL_IMAGES_DIR}" -maxdepth 1 -type f \
+        \( -name "*.img.zst" -o -name "*.img.zstd" -o -name "*.img.xz" \) \
+        -printf "%f\n" | grep -oE '[0-9]{8}' | sort -rn | head -n 1 || true)
 
     if [ -n "${latest_date}" ]; then
-        find "${LOCAL_IMAGES_DIR}" -maxdepth 1 -type f -name "*${latest_date}*.img.xz" -printf "%f\n" | sort > "${LATEST_FILE}"
+        find "${LOCAL_IMAGES_DIR}" -maxdepth 1 -type f \
+            \( -name "*${latest_date}*.img.zst" -o -name "*${latest_date}*.img.zstd" -o -name "*${latest_date}*.img.xz" \) \
+            -printf "%f\n" | sort > "${LATEST_FILE}"
     else
         : > "${LATEST_FILE}"
     fi

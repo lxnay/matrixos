@@ -1,11 +1,49 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 )
+
+// configFromPathParams holds parameters for creating a config from a specific path.
+type configFromPathParams struct {
+	ConfigPath    string
+	DefaultRoot   string
+	ConfRoot      string
+	ArtifactsRoot string
+}
+
+// newIniConfigFromPath creates a new IniConfig instance with the specified file path.
+func newIniConfigFromPath(params *configFromPathParams) (*IniConfig, error) {
+	if params == nil {
+		return nil, fmt.Errorf("params is nil")
+	}
+	if params.ConfigPath == "" {
+		return nil, fmt.Errorf("config path is empty")
+	}
+	if params.DefaultRoot == "" {
+		return nil, fmt.Errorf("default root is empty")
+	}
+	if params.ConfRoot == "" {
+		return nil, fmt.Errorf("conf root is empty")
+	}
+	if params.ArtifactsRoot == "" {
+		return nil, fmt.Errorf("artifacts root is empty")
+	}
+	sp := searchPath{
+		fileName:      filepath.Base(params.ConfigPath),
+		dirPath:       filepath.Dir(params.ConfigPath),
+		defaultRoot:   params.DefaultRoot,
+		confRoot:      params.ConfRoot,
+		artifactsRoot: params.ArtifactsRoot,
+	}
+	return &IniConfig{
+		sp: &sp,
+	}, nil
+}
 
 func TestIniConfig_Load_Expansion(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "matrixos-test-*.conf")
@@ -546,10 +584,9 @@ DownloadsDir=sub-downloads
 	check("Seeder.DistfilesDir", "/chain/root/parent-distfiles")
 
 	// setVal preserves history: parent, main, and sub-config entries are all kept.
-	allDownloads, err := cfg.GetItems("Seeder.DownloadsDir")
-	if err != nil {
-		t.Fatalf("GetItems(Seeder.DownloadsDir) error: %v", err)
-	}
+	cfg.mu.RLock()
+	allDownloads := cfg.cfg["Seeder.DownloadsDir"]
+	cfg.mu.RUnlock()
 	if len(allDownloads) != 3 {
 		t.Errorf("Expected 3 history entries for Seeder.DownloadsDir, got %d: %v",
 			len(allDownloads), allDownloads)
@@ -615,10 +652,9 @@ DownloadsDir=from-main
 	}
 
 	// setVal preserves history: both parent and main entries are kept.
-	allVals, err := cfg.GetItems("Seeder.DownloadsDir")
-	if err != nil {
-		t.Fatalf("GetItems error: %v", err)
-	}
+	cfg.mu.RLock()
+	allVals := cfg.cfg["Seeder.DownloadsDir"]
+	cfg.mu.RUnlock()
 	if len(allVals) != 2 {
 		t.Fatalf("Expected 2 values (parent + main), got %d: %v", len(allVals), allVals)
 	}
@@ -715,7 +751,7 @@ func TestSearchPaths(t *testing.T) {
 }
 
 func TestIniConfig_ConcurrentReadWrite(t *testing.T) {
-	// Verify that concurrent GetItem, GetItems, Clone, and AddOverlay
+	// Verify that concurrent GetItem, Clone, and AddOverlay
 	// calls do not race. Run with -race to catch data races.
 	cfg := &IniConfig{
 		cfg: map[string][]string{
@@ -734,7 +770,7 @@ func TestIniConfig_ConcurrentReadWrite(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 200; j++ {
 				_, _ = cfg.GetItem("A.Key")
-				_, _ = cfg.GetItems("B.Key")
+				_, _ = cfg.GetItem("B.Key")
 				_ = cfg.Clone()
 			}
 		}()
@@ -1163,10 +1199,9 @@ func TestIniConfig_AddOverlay(t *testing.T) {
 	}
 
 	// Full history should contain all three values.
-	all, err := cfg.GetItems("Existing.Key")
-	if err != nil {
-		t.Fatalf("GetItems(Existing.Key) error: %v", err)
-	}
+	cfg.mu.RLock()
+	all := cfg.cfg["Existing.Key"]
+	cfg.mu.RUnlock()
 	if len(all) != 3 {
 		t.Errorf("Expected 3 values, got %d: %v", len(all), all)
 	}
@@ -1220,11 +1255,82 @@ func TestIniConfig_AddOverlay_Multiple(t *testing.T) {
 		t.Errorf("Expected last overlay %q, got %q", "layer2", val)
 	}
 
-	all, err := cfg.GetItems("S.A")
-	if err != nil {
-		t.Fatalf("GetItems(S.A) error: %v", err)
-	}
+	cfg.mu.RLock()
+	all := cfg.cfg["S.A"]
+	cfg.mu.RUnlock()
 	if len(all) != 3 {
 		t.Errorf("Expected 3 history entries, got %d: %v", len(all), all)
+	}
+}
+
+func TestFindMarkerDir(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "dev", "appimage", "gui")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, MarkerFileName), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := FindMarkerDir(nested)
+	if err != nil {
+		t.Fatalf("FindMarkerDir(%s) failed: %v", nested, err)
+	}
+	if got != root {
+		t.Fatalf("FindMarkerDir got %q, want %q", got, root)
+	}
+
+	// File path should walk up from its parent directory rather than fail ENOTDIR.
+	markerFile := filepath.Join(root, MarkerFileName)
+	if gotFile, err := FindMarkerDir(markerFile); err != nil || gotFile != root {
+		t.Fatalf("FindMarkerDir(file) got (%q, %v), want (%q, nil)", gotFile, err, root)
+	}
+
+	empty := t.TempDir()
+	if _, err := FindMarkerDir(empty); err == nil {
+		t.Fatalf("expected error when %s is absent", MarkerFileName)
+	}
+}
+
+func TestNewIniConfigFromDir(t *testing.T) {
+	root := t.TempDir()
+	confDir := filepath.Join(root, "conf")
+	nested := filepath.Join(root, "out", "appimage")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, MarkerFileName), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := "[matrixOS]\nRoot=./\nArtifactsRoot=out/\n\n[Imager]\nImagesDir=images/\n"
+	if err := os.WriteFile(filepath.Join(confDir, BaseConfigFileName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"", ".", "..", "/", "../evil.conf", "sub/a.conf"} {
+		if _, err := NewIniConfigFromDir(bad, nested); err == nil {
+			t.Fatalf("expected error for invalid configName %q", bad)
+		}
+	}
+
+	cfg, err := NewIniConfigFromDir(BaseConfigFileName, nested)
+	if err != nil {
+		t.Fatalf("NewIniConfigFromDir failed: %v", err)
+	}
+	if err := cfg.Load(); err != nil {
+		t.Fatalf("cfg.Load failed: %v", err)
+	}
+
+	wantArtifacts := filepath.Join(root, "out")
+	if got, err := cfg.GetItem("matrixOS.ArtifactsRoot"); err != nil || got != wantArtifacts {
+		t.Fatalf("ArtifactsRoot got (%q, %v), want %q", got, err, wantArtifacts)
+	}
+	wantImages := filepath.Join(root, "out", "images")
+	if got, err := cfg.GetItem("Imager.ImagesDir"); err != nil || got != wantImages {
+		t.Fatalf("ImagesDir got (%q, %v), want %q", got, err, wantImages)
 	}
 }

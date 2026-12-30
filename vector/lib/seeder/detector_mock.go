@@ -25,7 +25,3 @@ func (m *MockSeederDetector) Detect(skip, only SeederFilterFunc) ([]SeederInfo, 
 func (m *MockSeederDetector) SetStderr(w io.Writer) {
 	m.SetStderr_ = w
 }
-
-func (m *MockSeederDetector) Stderr() io.Writer {
-	return m.Stderr_
-}

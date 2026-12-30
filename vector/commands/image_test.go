@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,10 +12,28 @@ import (
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/imager"
 	"matrixos/vector/lib/ostree"
-	"matrixos/vector/lib/validation"
 )
 
 // --- Test helpers ---
+
+type mockImagerEnvVerifier struct {
+	envErr      error
+	rootlessErr error
+	rootlessHit bool
+}
+
+func (m *mockImagerEnvVerifier) VerifyImagerEnvironmentSetup(string) error {
+	return m.envErr
+}
+
+func (m *mockImagerEnvVerifier) VerifyImageFileEnvironmentSetup(string) error {
+	return m.envErr
+}
+
+func (m *mockImagerEnvVerifier) VerifyRootlessSetup() error {
+	m.rootlessHit = true
+	return m.rootlessErr
+}
 
 // defaultMockOstree returns a MockOstree with sensible defaults for image tests.
 func defaultMockOstree() *ostree.MockOstree {
@@ -35,12 +54,7 @@ func newTestImageCommand(
 	cmd.im = im
 	cmd.fsenc = fsenc
 	cmd.cfg = cfg
-
-	qa, err := validation.New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	cmd.qa = qa
+	cmd.qa = &mockImagerEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -152,31 +166,95 @@ func TestImageParseArgsDefaults(t *testing.T) {
 	}
 }
 
-func TestImageParseArgsNotRoot(t *testing.T) {
+func TestImageParseArgsNonRootAllowedForImageFile(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewImageCommand()
 	cmd.StartUI()
-	err := cmd.parseArgs([]string{"--ref", "mybranch"})
+	if err := cmd.parseArgs([]string{"--ref", "mybranch"}); err != nil {
+		t.Fatalf("expected non-root parseArgs for image file to succeed, got: %v", err)
+	}
+}
+
+func TestImageParseArgsNotRootForDeviceMode(t *testing.T) {
+	origEuid := getEuid
+	getEuid = func() int { return 1000 }
+	defer func() { getEuid = origEuid }()
+
+	cmd := NewImageCommand()
+	cmd.StartUI()
+	err := cmd.parseArgs([]string{"--ref", "mybranch", "--install-device", "/dev/sda"})
 	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+		t.Fatal("Expected error for non-root device mode, got nil")
 	}
 	if !strings.Contains(err.Error(), "must be run as root") {
 		t.Errorf("Unexpected error: %v", err)
 	}
 }
 
+func TestImageParseArgsRejectsUserNSForDeviceMode(t *testing.T) {
+	origEuid := getEuid
+	origInUserNS := inUserNS
+	getEuid = func() int { return 0 }
+	inUserNS = func() bool { return true }
+	defer func() {
+		getEuid = origEuid
+		inUserNS = origInUserNS
+	}()
+
+	cmd := NewImageCommand()
+	cmd.StartUI()
+	err := cmd.parseArgs([]string{"--ref", "mybranch", "--install-device", "/dev/sda"})
+	if err == nil {
+		t.Fatal("Expected error for device mode inside userns, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot run inside a user namespace") {
+		t.Errorf("Unexpected error: %v", err)
+	}
+}
+
+func TestImageRunUserNSReexec(t *testing.T) {
+	origNeeds := needsUserNS
+	origIn := inUserNS
+	origReexec := reexecInUserNS
+	defer func() {
+		needsUserNS = origNeeds
+		inUserNS = origIn
+		reexecInUserNS = origReexec
+	}()
+
+	sentinel := errors.New("reexec invoked")
+	needsUserNS = func() bool { return true }
+	inUserNS = func() bool { return false }
+	reexecInUserNS = func() error { return sentinel }
+
+	qa := &mockImagerEnvVerifier{}
+	cmd, err := newTestImageCommand(defaultMockOstree(), imager.DefaultMockImager(), filesystems.DefaultMockFsenc(), defaultImageTestConfig(), []string{"--ref", "matrixos/amd64/dev/bedrock"})
+	if err != nil {
+		t.Fatalf("newTestImageCommand: %v", err)
+	}
+	cmd.qa = qa
+	if err := cmd.Run(); !errors.Is(err, sentinel) || !qa.rootlessHit {
+		t.Fatalf("expected VerifyRootlessSetup + sentinel reexec error, got err=%v rootlessHit=%v", err, qa.rootlessHit)
+	}
+
+	inUserNS = func() bool { return true }
+	if err := cmd.Run(); err == nil || !strings.Contains(err.Error(), "MATRIXOS_IN_USERNS") {
+		t.Fatalf("expected loop guard error, got %v", err)
+	}
+}
+
 // requireImagerTools skips the test if the host does not have
-// the executables that VerifyImagerEnvironmentSetup checks for.
+// the executables that VerifyImageFileEnvironmentSetup checks for.
 func requireImagerTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{
-		"blockdev", "btrfs", "chroot", "cryptsetup", "efibootmgr",
-		"findmnt", "fstrim", "gpg", "grub-install", "losetup",
-		"mkfs.vfat", "mkfs.btrfs", "openssl", "ostree", "partprobe",
-		"qemu-img", "qemu-system-x86_64", "sgdisk", "unshare", "udevadm", "xz",
+		"chroot", "cryptsetup", "findmnt", "fstrim", "gpg", "mcopy",
+		"mkfs.btrfs", "mkfs.ext4", "mkfs.vfat", "openssl", "ostree",
+		"partprobe", "qemu-img", "qemu-system-x86_64", "sfdisk",
+		"sgdisk", "unshare", "udevadm", "xz", "zstd",
 	} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("skipping: required tool %q not found in PATH", tool)
@@ -188,8 +266,13 @@ func TestImageRunLuksValidationFail(t *testing.T) {
 	requireImagerTools(t)
 
 	origEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 0 }
-	defer func() { getEuid = origEuid }()
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origEuid
+		needsUserNS = origNeeds
+	}()
 
 	ot := defaultMockOstree()
 	im := imager.DefaultMockImager()
@@ -394,8 +477,13 @@ func TestInitializeOstreeRemote(t *testing.T) {
 
 func TestImageRunShortNameRefRejected(t *testing.T) {
 	origEuid := getEuid
+	origNeeds := needsUserNS
 	getEuid = func() int { return 0 }
-	defer func() { getEuid = origEuid }()
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origEuid
+		needsUserNS = origNeeds
+	}()
 
 	ot := defaultMockOstree()
 	cfg := defaultImageTestConfig()
@@ -531,5 +619,16 @@ func TestImageDetectRemotedAndPlainRefs_LocalRefsError(t *testing.T) {
 	}
 	if !strings.Contains(combined, "localrefs failed") {
 		t.Errorf("expected warning to contain wrapped error, got: %s", combined)
+	}
+}
+
+func TestImageParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewImageCommand()
+	err := cmd.parseArgs([]string{"--ref", "matrixos/amd64/dev/bedrock", "extra"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

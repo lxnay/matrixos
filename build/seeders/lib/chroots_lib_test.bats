@@ -247,7 +247,7 @@ exit 0' > "${STUB_BIN}/env-update"
     [ "$status" -eq 1 ]
 }
 
-@test "default_build_everything passes --with-bdeps=y and packages from packages.conf" {
+@test "default_build_everything passes --changed-deps, --with-bdeps=y and packages from packages.conf" {
     mkdir -p "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome"
     cat > "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome/packages.conf" << 'EOF'
 # comment line
@@ -271,7 +271,7 @@ EOF
     run chroots_lib.default_build_everything "20-gnome"
     [ "$status" -eq 0 ]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
-    [[ "$output" == *"--update --newuse --deep --with-bdeps=y -v"* ]]
+    [[ "$output" == *"--update --newuse --deep --changed-deps --with-bdeps=y -v"* ]]
     [[ "$output" == *"media-libs/mesa media-video/pipewire"* ]]
 }
 
@@ -282,12 +282,33 @@ EOF
     [ "$status" -eq 1 ]
 }
 
+# --- _seeder_features ---
+
+@test "_seeder_features disables merge-sync and preserves caller FEATURES" {
+    run env -u FEATURES bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "-merge-sync" ]
+
+    run env FEATURES="" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "-merge-sync" ]
+
+    run env FEATURES="keepwork" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "keepwork -merge-sync" ]
+
+    run env FEATURES="merge-sync" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    [ "$status" -eq 0 ]
+    [ "$output" = "merge-sync -merge-sync" ]
+}
+
 # --- generic_build with stubbed emerge ---
 
 @test "generic_build calls emerge with common args" {
-    # Stub emerge to just echo its args.
+    # Stub emerge to just echo its args and FEATURES.
     cat > "${STUB_BIN}/emerge" << 'EOF'
 #!/bin/bash
+echo "FEATURES=${FEATURES:-}"
 echo "EMERGE_CALLED: $*"
 EOF
     chmod +x "${STUB_BIN}/emerge"
@@ -297,12 +318,17 @@ EOF
 exit 0' > "${STUB_BIN}/env-update"
     chmod +x "${STUB_BIN}/env-update"
 
-    run chroots_lib.generic_build --newuse dev-libs/foo
+    run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_build --newuse dev-libs/foo
     [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
     [[ "$output" == *"--buildpkg"* ]]
     [[ "$output" == *"--newuse"* ]]
     [[ "$output" == *"dev-libs/foo"* ]]
+
+    run env FEATURES="keepwork" bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_build dev-libs/foo
+    [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=keepwork -merge-sync"$'\n'* ]]
 }
 
 # --- generic_forced_rebuild with stubbed emerge ---
@@ -310,6 +336,7 @@ exit 0' > "${STUB_BIN}/env-update"
 @test "generic_forced_rebuild calls emerge with rebuild args" {
     cat > "${STUB_BIN}/emerge" << 'EOF'
 #!/bin/bash
+echo "FEATURES=${FEATURES:-}"
 echo "EMERGE_CALLED: $*"
 EOF
     chmod +x "${STUB_BIN}/emerge"
@@ -318,13 +345,34 @@ EOF
 exit 0' > "${STUB_BIN}/env-update"
     chmod +x "${STUB_BIN}/env-update"
 
-    run chroots_lib.generic_forced_rebuild --oneshot dev-libs/bar
+    run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_forced_rebuild --oneshot dev-libs/bar
     [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
     [[ "$output" == *"--oneshot"* ]]
     [[ "$output" == *"dev-libs/bar"* ]]
     # Should NOT contain --buildpkg (rebuild args, not common args).
     [[ "$output" != *"--buildpkg"* ]]
+}
+
+# --- detect_broken_packages with stubbed revdep-rebuild ---
+
+@test "detect_broken_packages disables merge-sync via FEATURES" {
+    cat > "${STUB_BIN}/revdep-rebuild" << 'EOF'
+#!/bin/bash
+echo "FEATURES=${FEATURES:-}"
+echo "REVDEP_CALLED: $*"
+EOF
+    chmod +x "${STUB_BIN}/revdep-rebuild"
+
+    echo '#!/bin/bash
+exit 0' > "${STUB_BIN}/env-update"
+    chmod +x "${STUB_BIN}/env-update"
+
+    run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.detect_broken_packages
+    [ "$status" -eq 0 ]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
+    [[ "$output" == *"REVDEP_CALLED:"* ]]
 }
 
 # --- setup_zombie_reaper ---
@@ -651,4 +699,61 @@ STUB
     [ "$status" -eq 0 ]
     [[ "$output" == *"Sweeping /var/cache/distfiles for distfiles unread in 30 days"* ]]
     [[ "$output" == *"Distfiles cache eviction complete"* ]]
+}
+
+@test "_try_get_procs uses SEEDER_MAX_PROCS and SEEDER_MAX_MEM_GIB when cgroups absent" {
+    chroots_lib.try_get_cgroup_cpuset() { return 1; }
+    chroots_lib.try_get_cgroup_cpu_max() { return 1; }
+    chroots_lib.try_get_cgroup_memory_max() { return 1; }
+
+    export SEEDER_MAX_PROCS=3
+    export SEEDER_MAX_MEM_GIB=8
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using SEEDER_MAX_PROCS=3"* ]]
+    [[ "$output" == *"Using SEEDER_MAX_MEM_GIB=8"* ]]
+    [ "${lines[-1]}" = "3" ]
+}
+
+@test "_try_get_procs caps unconstrained cgroup limits with SEEDER_MAX_PROCS and SEEDER_MAX_MEM_GIB" {
+    chroots_lib.try_get_cgroup_cpuset() { echo "6"; }
+    chroots_lib.try_get_cgroup_memory_max() { echo "32"; }
+
+    export SEEDER_MAX_PROCS=2
+    export SEEDER_MAX_MEM_GIB=4
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using SEEDER_MAX_PROCS=2"* ]]
+    [[ "$output" == *"Using SEEDER_MAX_MEM_GIB=4"* ]]
+    [ "${lines[-1]}" = "2" ]
+}
+
+@test "_try_get_procs clamps num_gib_procs to at least 1 when SEEDER_MAX_MEM_GIB is 1" {
+    chroots_lib.try_get_cgroup_cpuset() { return 1; }
+    chroots_lib.try_get_cgroup_cpu_max() { return 1; }
+    chroots_lib.try_get_cgroup_memory_max() { return 1; }
+
+    export SEEDER_MAX_PROCS=4
+    export SEEDER_MAX_MEM_GIB=1
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [ "${lines[-1]}" = "1" ]
+}
+
+@test "_try_get_procs ignores invalid SEEDER_MAX_PROCS values" {
+    chroots_lib.try_get_cgroup_cpuset() { return 1; }
+    chroots_lib.try_get_cgroup_cpu_max() { return 1; }
+    chroots_lib.try_get_cgroup_memory_max() { echo "32"; }
+
+    cat > "${STUB_BIN}/nproc" << 'STUB'
+#!/bin/bash
+echo "4"
+STUB
+    chmod +x "${STUB_BIN}/nproc"
+
+    export SEEDER_MAX_PROCS="0"
+    run chroots_lib._try_get_procs
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Using SEEDER_MAX_PROCS"* ]]
+    [ "${lines[-1]}" = "4" ]
 }

@@ -17,6 +17,7 @@ func newTestReleaser() *Releaser {
 		ReleaserConfig: &ReleaserConfig{cfg: &config.MockConfig{Items: map[string][]string{
 			"Seeder.ChrootBuildArtifactsDir":      {"/build-artifacts"},
 			"Seeder.ChrootPreppersPhasesStateDir": {"/preppers-state"},
+			"Seeder.ChrootSeedersPhasesStateDir":  {"/build/.seeders_phases"},
 		}, Bools: map[string]bool{}}},
 		ostree:       &ostree.MockOstree{},
 		runner:       runner.Run,
@@ -27,24 +28,16 @@ func newTestReleaser() *Releaser {
 	return r
 }
 
-// mockMountSyscalls replaces filesystems.Mount/Unmount
-// with no-op fakes so tests never perform real bind mounts.
-// Originals are restored via t.Cleanup.
+// mockMountSyscalls replaces filesystems.Unmount with a no-op fake so tests
+// never perform real unmounts. Original is restored via t.Cleanup.
 func mockMountSyscalls(t *testing.T) {
 	t.Helper()
 
-	origMount := filesystems.Mount
 	origUnmount := filesystems.Unmount
-
-	filesystems.Mount = func(source, target, fstype string, flags uintptr, data string) error {
-		return nil
-	}
 	filesystems.Unmount = func(target string, flags int) error {
 		return nil
 	}
-
 	t.Cleanup(func() {
-		filesystems.Mount = origMount
 		filesystems.Unmount = origUnmount
 	})
 }

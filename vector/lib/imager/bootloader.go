@@ -90,11 +90,11 @@ func (im *Imager) prepareBootloaderConfig() (*bootloaderConfigInfo, error) {
 		return nil, fmt.Errorf("failed to determine EFI boot directory: %w", err)
 	}
 
-	efiDeviceUUID, err := filesystems.DeviceUUID(im.efiDevice)
+	efiDeviceUUID, err := im.efiFsUUID()
 	if err != nil {
 		return nil, fmt.Errorf("unable to get UUID for %s: %w", im.efiDevice, err)
 	}
-	bootDeviceUUID, err := filesystems.DeviceUUID(im.bootDevice)
+	bootDeviceUUID, err := im.bootFsUUID()
 	if err != nil {
 		return nil, fmt.Errorf("unable to get UUID for %s: %w", im.bootDevice, err)
 	}
@@ -137,14 +137,11 @@ func (im *Imager) writeBootloaderEnvFile(filename, content string) error {
 
 type bootloaderInstallInfo struct {
 	efibootDir string
-	efiRoot    string
-	bootRoot   string
 	efiExe     string
-	chrootEnv  []string
 }
 
 // prepareBootloaderInstall validates the preconditions shared by bootloader
-// Install() implementations and builds the chroot mount environment.
+// Install() implementations.
 func (im *Imager) prepareBootloaderInstall() (*bootloaderInstallInfo, error) {
 	if im.rootfs == "" {
 		return nil, errors.New("rootfs not set, call SetRootfs first")
@@ -155,21 +152,10 @@ func (im *Imager) prepareBootloaderInstall() (*bootloaderInstallInfo, error) {
 	if im.bootfsMount == "" {
 		return nil, errors.New("missing bootfsMount, call MountBootfs first")
 	}
-	if im.devicePath == "" {
-		return nil, errors.New("missing devicePath, not set in NewImagerOptions")
-	}
 
 	efibootDir, err := im.EfiBootDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to determine EFI boot directory: %w", err)
-	}
-	efiRoot, err := im.EfiRoot()
-	if err != nil {
-		return nil, fmt.Errorf("failed to determine EFI root: %w", err)
-	}
-	bootRoot, err := im.BootRoot()
-	if err != nil {
-		return nil, fmt.Errorf("failed to determine boot root: %w", err)
 	}
 	efiExe, err := im.EfiExecutable()
 	if err != nil {
@@ -178,15 +164,7 @@ func (im *Imager) prepareBootloaderInstall() (*bootloaderInstallInfo, error) {
 
 	return &bootloaderInstallInfo{
 		efibootDir: efibootDir,
-		efiRoot:    efiRoot,
-		bootRoot:   bootRoot,
 		efiExe:     efiExe,
-		chrootEnv: []string{
-			"IMAGER_EFI_MOUNT=" + im.efifsMount,
-			"IMAGER_BOOT_MOUNT=" + im.bootfsMount,
-			"IMAGER_EFI_ROOT=" + efiRoot,
-			"IMAGER_BOOT_ROOT=" + bootRoot,
-		},
 	}, nil
 }
 
@@ -316,15 +294,6 @@ func (im *Imager) GenerateKernelBootArgs() ([]string, error) {
 		return nil, errors.New("missing rootDevice, not set in NewImagerOptions")
 	}
 
-	// if we are encrypting, use the realRootDevice
-	rootDevice := im.rootDevice
-	if im.encrypted {
-		if im.realRootDevice == "" {
-			return nil, errors.New("missing realRootDevice for encrypted image")
-		}
-		rootDevice = im.realRootDevice
-	}
-
 	bootArgs := im.RootfsKernelArgs()
 
 	bootloaderBootArgs, err := im.GenerateBootArgs()
@@ -334,9 +303,9 @@ func (im *Imager) GenerateKernelBootArgs() ([]string, error) {
 	bootArgs = append(bootArgs, bootloaderBootArgs...)
 
 	// Root device UUID for LUKS.
-	rootDeviceUUID, err := filesystems.DeviceUUID(rootDevice)
+	rootDeviceUUID, err := im.realRootFsUUID()
 	if err != nil {
-		return nil, fmt.Errorf("unable to get device UUID for %s: %w", rootDevice, err)
+		return nil, fmt.Errorf("unable to get root device UUID: %w", err)
 	}
 	if im.encrypted {
 		bootArgs = append(bootArgs, fmt.Sprintf("rd.luks.uuid=%s", rootDeviceUUID))

@@ -68,8 +68,8 @@ func (im *Imager) runCmd(name string, args ...string) error {
 
 // runTrackedDeviceOp executes a destructive partitioning or formatting
 // operation while holding an in-flight reservation so Cleanup() waits for it
-// before detaching loop devices or closing LUKS mappers, and refuses to start
-// once Cleanup() has started or completed.
+// before closing LUKS mappers or removing temp dirs, and refuses to start once
+// Cleanup() has started or completed.
 func (im *Imager) runTrackedDeviceOp(opDesc string, fn func() error) error {
 	if !im.beginTrackedOp() {
 		return fmt.Errorf("cleanup already ran; refusing to %s", opDesc)
@@ -252,9 +252,9 @@ func (im *Imager) FormatBootfs() error {
 	if im.bootDevice == "" {
 		return errors.New("missing bootDevice, not set in NewImagerOptions")
 	}
-	fsType, err := im.BootFilesystemType()
+	fsType, err := im.validatedBootFilesystemType()
 	if err != nil {
-		return fmt.Errorf("failed to get boot filesystem type: %w", err)
+		return err
 	}
 	label := "MB" + im.DatedFsLabel()
 	switch fsType {
@@ -280,9 +280,9 @@ func (im *Imager) MountBootfs(mountBootfs string) error {
 	if mountBootfs == "" {
 		return errors.New("missing mountBootfs parameter")
 	}
-	fsType, err := im.BootFilesystemType()
+	fsType, err := im.validatedBootFilesystemType()
 	if err != nil {
-		return fmt.Errorf("failed to get boot filesystem type: %w", err)
+		return err
 	}
 	mountArgs := []string{im.bootDevice, mountBootfs}
 	if fsType == "vfat" {
@@ -365,6 +365,10 @@ func (im *Imager) FinalizeFilesystems() error {
 	}
 	if im.efifsMount == "" {
 		return errors.New("missing efifsMount, call MountEfifs first")
+	}
+
+	if im.imageLayout != nil {
+		return nil
 	}
 
 	// fstrim may fail on USB sticks, so errors are intentionally ignored.

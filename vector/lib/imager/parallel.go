@@ -4,9 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"sync"
-	"sync/atomic"
+	"syscall"
 	"time"
 
 	"matrixos/vector/lib/config"
@@ -14,10 +13,6 @@ import (
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/worker"
 )
-
-// luksMapperSeq generates unique per-worker suffixes for host-side LUKS
-// device-mapper names during parallel encrypted image builds.
-var luksMapperSeq atomic.Uint64
 
 // ParallelImageOptions configures the parallel image creation engine.
 type ParallelImageOptions struct {
@@ -42,6 +37,12 @@ type ParallelImageOptions struct {
 	// successfully.  It receives the ref name.  Serialised
 	// internally — the callback does not need its own locking.
 	OnImageDone func(ref string) error
+
+	// AcquireSysProcAttr returns an owned SysProcAttr (with a duplicated
+	// CgroupFD) and a release callback for a given worker index so concurrent
+	// cgroup pool shutdown cannot close or reuse the FD while a child process
+	// is being spawned.
+	AcquireSysProcAttr func(workerIndex int) (*syscall.SysProcAttr, func())
 
 	// SetupBuild is called inside the image lock before Build.  The
 	// pushCleanup callback can be used to register cleanup functions
@@ -71,14 +72,11 @@ func ParallelImage(ctx context.Context, opts *ParallelImageOptions) error {
 	return worker.RunPool(ctx, worker.PoolOptions[string]{
 		Items:       opts.Refs,
 		Parallelism: opts.Parallelism,
-		Run: func(poolCtx context.Context, ref string) error {
-			if err := imageWorker(poolCtx, opts, ref); err != nil {
-				return fmt.Errorf("ref %s image failed: %w", ref, err)
-			}
-			return nil
+		Run: func(poolCtx context.Context, workerIdx int, ref string) error {
+			return imageWorker(poolCtx, opts, workerIdx, ref)
 		},
 		OnError: func(err error) {
-			fmt.Fprintf(poolStderr, "%v\n", err)
+			fmt.Fprintf(poolStderr, "%v\n", worker.SummaryError(err))
 		},
 		OnSkip: func(ref string) {
 			fmt.Fprintf(poolStderr, "Skipping ref %s due to earlier failure.\n", ref)
@@ -87,11 +85,17 @@ func ParallelImage(ctx context.Context, opts *ParallelImageOptions) error {
 }
 
 // imageWorker processes a single image build.
-func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) error {
+func imageWorker(ctx context.Context, opts *ParallelImageOptions, workerIdx int, ref string) (retErr error) {
+	label := fmt.Sprintf("images:%s", ref)
+	tail := worker.NewTailBuffer(worker.DefaultTailLines)
+	defer func() {
+		if retErr != nil {
+			retErr = tail.WrapError(label, fmt.Errorf("ref %s image failed: %w", ref, retErr))
+		}
+	}()
+
 	// Create per-worker stdout writer.
-	workerStdout := opts.NewStdoutWriter(
-		fmt.Sprintf("images:%s", ref),
-	)
+	workerStdout := tail.Tee(opts.NewStdoutWriter(label))
 	defer worker.FlushWriters(workerStdout)
 	workerPrint := func(format string, args ...any) {
 		fmt.Fprintf(workerStdout, format, args...)
@@ -122,12 +126,12 @@ func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) er
 	if opts.ShortRef != nil {
 		shortRef = opts.ShortRef(ref)
 	}
-	imgStdout := opts.NewStdoutWriter(
+	imgStdout := tail.Tee(opts.NewStdoutWriter(
 		fmt.Sprintf("image:%s", shortRef),
-	)
-	imgStderr := opts.NewStderrWriter(
+	))
+	imgStderr := tail.Tee(opts.NewStderrWriter(
 		fmt.Sprintf("image:%s", shortRef),
-	)
+	))
 	flushWriters := func() {
 		worker.FlushWriters(imgStdout, imgStderr, workerStdout)
 	}
@@ -136,18 +140,6 @@ func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) er
 	// Clone the config so each worker has an isolated copy
 	// (Build mutates Ostree.Sysroot via AddOverlay).
 	workerCfg := opts.Config.Clone()
-
-	// Give each parallel worker a unique host-side LUKS device-mapper name so
-	// concurrent encrypted image builds do not collide on /dev/mapper/<name>.
-	// Guest boot arguments use rd.luks.uuid=<UUID>, not this mapper name.
-	if baseName, err := workerCfg.GetItem("Imager.EncryptedRootFsName"); err == nil && baseName != "" {
-		uniqueName := fmt.Sprintf("%s-%d-%d", baseName, os.Getpid(), luksMapperSeq.Add(1))
-		if err := workerCfg.AddOverlay(map[string][]string{
-			"Imager.EncryptedRootFsName": {uniqueName},
-		}); err != nil {
-			return fmt.Errorf("failed to set unique LUKS mapper name for ref %s: %w", ref, err)
-		}
-	}
 
 	// Create an isolated ostree instance for this worker using the
 	// cloned config.  We cannot use CloneForRef here because it
@@ -193,7 +185,14 @@ func imageWorker(ctx context.Context, opts *ParallelImageOptions, ref string) er
 	}
 
 	// Create the imager instance.
-	imOpts := &NewImagerOptions{}
+	var imOpts *NewImagerOptions
+	if opts.AcquireSysProcAttr != nil {
+		imOpts = &NewImagerOptions{
+			AcquireSysProcAttr: func() (*syscall.SysProcAttr, func()) {
+				return opts.AcquireSysProcAttr(workerIdx)
+			},
+		}
+	}
 	im, err := NewImager(workerCfg, workerOt, fsenc, imOpts)
 	if err != nil {
 		return fmt.Errorf(

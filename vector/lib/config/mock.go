@@ -31,9 +31,6 @@ type MockConfig struct {
 	Bools map[string]bool
 }
 
-// Load is a no-op for the mock.
-func (m *MockConfig) Load() error { return nil }
-
 // Clone returns a deep copy of the mock config.
 func (m *MockConfig) Clone() IConfig {
 	m.mu.RLock()
@@ -121,9 +118,6 @@ func (m *MockConfig) GetBool(key string) (bool, error) {
 //
 //	cfg := &config.ErrConfig{Err: errors.New("broken")}
 type ErrConfig struct{ Err error }
-
-// Load returns the configured error.
-func (e *ErrConfig) Load() error { return e.Err }
 
 // Clone returns a new ErrConfig with the same error.
 func (e *ErrConfig) Clone() IConfig { return &ErrConfig{Err: e.Err} }

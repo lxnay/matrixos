@@ -20,16 +20,16 @@ import (
 )
 
 var (
-	execRun          runner.Func             = runner.Run
-	ExecChrootOutput runner.ChrootOutputFunc = runner.ChrootOutput
-	devMapperPrefix                          = "/dev/mapper"
-	sysIoctl                                 = unix.Syscall
-	sysLsetxattr                             = unix.Lsetxattr
-	sysLgetxattr                             = unix.Lgetxattr
-	sysLlistxattr                            = unix.Llistxattr
+	execRun         runner.Func = runner.Run
+	devMapperPrefix             = "/dev/mapper"
+	sysIoctl                    = unix.Syscall
+	sysLsetxattr                = unix.Lsetxattr
+	sysLgetxattr                = unix.Lgetxattr
+	sysLlistxattr               = unix.Llistxattr
 
 	// Mockable paths for block-device sysfs queries.
 	sysClassBlockPath = "/sys/class/block"
+	readFileBytes     = os.ReadFile
 )
 
 // PathMode represents the mode of a path.
@@ -432,15 +432,6 @@ func DirEmpty(dir string) (bool, error) {
 		return false, err
 	}
 	return false, nil
-}
-
-// ChrootOutput runs a command in a chroot environment using unshare
-// and returns its standard output.
-func ChrootOutput(chrootDir, chrootExec string, args ...string) ([]byte, error) {
-	return ExecChrootOutput(&runner.ChrootCmd{
-		Cmd:       runner.Cmd{Name: chrootExec, Args: args},
-		ChrootDir: chrootDir,
-	})
 }
 
 // BlockDeviceNthPartition returns the device path of the nth partition

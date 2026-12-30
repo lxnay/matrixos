@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,7 +12,6 @@ import (
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/seeder"
-	"matrixos/vector/lib/validation"
 )
 
 // --- Test helpers ---
@@ -30,12 +30,7 @@ func newTestReleasesCommand(
 	cmd.sd = sd
 	cmd.det = det
 	cmd.cfg = cfg
-
-	qa, err := validation.New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	cmd.qa = qa
+	cmd.qa = &mockReleaserEnvVerifier{}
 	cmd.StartUI()
 
 	if err := cmd.parseArgs(args); err != nil {
@@ -99,8 +94,8 @@ func setupReleasesTestDir(t *testing.T) (string, string) {
 func requireReleasesTools(t *testing.T) {
 	t.Helper()
 	tools := []string{
-		"chroot", "find", "findmnt", "gpg",
-		"openssl", "ostree", "unshare",
+		"chroot", "find", "findmnt", "glib-compile-schemas", "gpg",
+		"modinfo", "openssl", "ostree", "systemctl", "unshare",
 	}
 	for _, tool := range tools {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -127,20 +122,137 @@ func TestNewReleasesCommand(t *testing.T) {
 	}
 }
 
-func TestReleasesParseArgsNotRoot(t *testing.T) {
+func TestReleasesParseArgsNonRootAllowed(t *testing.T) {
 	origEuid := getEuid
 	getEuid = func() int { return 1000 }
 	defer func() { getEuid = origEuid }()
 
 	cmd := NewReleasesCommand()
 	cmd.StartUI()
-	err := cmd.parseArgs([]string{})
-	if err == nil {
-		t.Fatal("Expected error for non-root, got nil")
+	if err := cmd.parseArgs([]string{}); err != nil {
+		t.Fatalf("expected non-root parseArgs to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "must be run as root") {
-		t.Errorf("Unexpected error: %v", err)
-	}
+}
+
+func TestReleasesRunUserNSReexec(t *testing.T) {
+	origNeeds := needsUserNS
+	origIn := inUserNS
+	origReexec := reexecInUserNS
+	defer func() {
+		needsUserNS = origNeeds
+		inUserNS = origIn
+		reexecInUserNS = origReexec
+	}()
+
+	sentinel := errors.New("reexec invoked")
+
+	t.Run("VerifyFailureSkipsReexec", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		inUserNS = func() bool { return false }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		qa := &mockReleaserEnvVerifier{rootlessErr: errors.New("missing subgid")}
+		cmd, err := newTestReleasesCommand(
+			&ostree.MockOstree{}, seeder.DefaultMockSeeder(), &seeder.MockSeederDetector{},
+			defaultReleasesTestConfig(t), []string{},
+		)
+		if err != nil {
+			t.Fatalf("newTestReleasesCommand: %v", err)
+		}
+		cmd.qa = qa
+
+		err = cmd.Run()
+		if err == nil || !strings.Contains(err.Error(), "missing subgid") {
+			t.Fatalf("expected rootless verify error, got %v", err)
+		}
+		if reexecCalled {
+			t.Error("reexecInUserNS should not be called when VerifyRootlessSetup fails")
+		}
+	})
+
+	t.Run("NonRootCallsReexecAfterVerify", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		inUserNS = func() bool { return false }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		qa := &mockReleaserEnvVerifier{}
+		cmd, err := newTestReleasesCommand(
+			&ostree.MockOstree{}, seeder.DefaultMockSeeder(), &seeder.MockSeederDetector{},
+			defaultReleasesTestConfig(t), []string{},
+		)
+		if err != nil {
+			t.Fatalf("newTestReleasesCommand: %v", err)
+		}
+		cmd.qa = qa
+
+		err = cmd.Run()
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("expected sentinel reexec error, got %v", err)
+		}
+		if !qa.rootlessHit || !reexecCalled {
+			t.Errorf("expected VerifyRootlessSetup and reexecInUserNS to run, got rootlessHit=%v reexecCalled=%v", qa.rootlessHit, reexecCalled)
+		}
+	})
+
+	t.Run("LoopGuardPreventsReexec", func(t *testing.T) {
+		needsUserNS = func() bool { return true }
+		inUserNS = func() bool { return true }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		cmd, err := newTestReleasesCommand(
+			&ostree.MockOstree{}, seeder.DefaultMockSeeder(), &seeder.MockSeederDetector{},
+			defaultReleasesTestConfig(t), []string{},
+		)
+		if err != nil {
+			t.Fatalf("newTestReleasesCommand: %v", err)
+		}
+
+		err = cmd.Run()
+		if err == nil || !strings.Contains(err.Error(), "MATRIXOS_IN_USERNS") {
+			t.Fatalf("expected loop guard error, got %v", err)
+		}
+		if reexecCalled {
+			t.Error("reexecInUserNS should not be called when already marked in userns")
+		}
+	})
+
+	t.Run("RootSkipsReexec", func(t *testing.T) {
+		needsUserNS = func() bool { return false }
+		inUserNS = func() bool { return false }
+		reexecCalled := false
+		reexecInUserNS = func() error {
+			reexecCalled = true
+			return sentinel
+		}
+
+		cmd, err := newTestReleasesCommand(
+			&ostree.MockOstree{}, seeder.DefaultMockSeeder(), &seeder.MockSeederDetector{},
+			defaultReleasesTestConfig(t), []string{},
+		)
+		if err != nil {
+			t.Fatalf("newTestReleasesCommand: %v", err)
+		}
+
+		err = cmd.Run()
+		if err == nil || !strings.Contains(err.Error(), "no seeders found") {
+			t.Fatalf("expected normal runReleases error, got %v", err)
+		}
+		if reexecCalled {
+			t.Error("reexecInUserNS should not be called when NeedsUserNS is false")
+		}
+	})
 }
 
 func TestReleasesParseArgsDefaults(t *testing.T) {
@@ -397,6 +509,37 @@ func TestReleasesFindChrootDirParamsError(t *testing.T) {
 	}
 }
 
+func TestReleasesFindChrootDirDirtyRefused(t *testing.T) {
+	baseDir, chrootDir := setupReleasesTestDir(t)
+	info := defaultReleasesTestSeeders(baseDir)[0]
+	wantErr := errors.New("did not shut down cleanly")
+
+	sd := seeder.DefaultMockSeeder()
+	sd.ParseSeederParams_ = &seeder.SeederParams{
+		LatestAvailableChrootDir: chrootDir,
+	}
+	sd.CheckNoSyncDirtyErr = wantErr
+
+	cmd, err := newTestReleasesCommand(
+		&ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64"},
+		sd,
+		&seeder.MockSeederDetector{Detect_: []seeder.SeederInfo{info}},
+		defaultReleasesTestConfig(t),
+		[]string{},
+	)
+	if err != nil {
+		t.Fatalf("newTestReleasesCommand: %v", err)
+	}
+
+	got, err := cmd.findChrootDir(info)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("findChrootDir error = %v, want %v", err, wantErr)
+	}
+	if got != "" {
+		t.Fatalf("findChrootDir path = %q, want empty on error", got)
+	}
+}
+
 // --- Built releases file ---
 
 func TestReleasesBuiltReleasesFile(t *testing.T) {
@@ -492,5 +635,16 @@ func TestReleasesBuildSubcommand(t *testing.T) {
 			"Expected 'releases' to be a known subcommand, got: %v",
 			err,
 		)
+	}
+}
+
+func TestReleasesParseArgsRejectsPositionalArgs(t *testing.T) {
+	cmd := NewReleasesCommand()
+	err := cmd.parseArgs([]string{"releases", "--only-seeders=00-bedrock"})
+	if err == nil {
+		t.Fatal("expected error for unexpected positional arguments")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

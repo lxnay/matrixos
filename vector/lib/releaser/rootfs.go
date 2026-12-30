@@ -149,7 +149,7 @@ func (r *Releaser) PostCleanShrink() error {
 		// prevent bash from optimizing the command, making emerge run as PID 1.
 		[]string{
 			"-c",
-			`test -e /etc/profile && source /etc/profile; emerge "$@"; exit $?`,
+			`test -e /etc/profile && source /etc/profile; FEATURES="${FEATURES:+${FEATURES} }-merge-sync" emerge "$@"; exit $?`,
 			"--",
 			"--depclean",
 			"--with-bdeps=n",

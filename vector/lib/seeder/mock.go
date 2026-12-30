@@ -20,6 +20,7 @@ type MockSeeder struct {
 	SeederDoneFlagFileErr error
 	IsSeederDone_         bool
 	IsSeederDoneErr       error
+	CheckNoSyncDirtyErr   error
 	MarkSeederDoneErr     error
 
 	// Lifecycle / execution
@@ -68,6 +69,11 @@ func (m *MockSeeder) IsSeederDone(
 	name, chrootDir string,
 ) (bool, error) {
 	return m.IsSeederDone_, m.IsSeederDoneErr
+}
+func (m *MockSeeder) CheckNoSyncDirty(
+	name, chrootDir string,
+) error {
+	return m.CheckNoSyncDirtyErr
 }
 func (m *MockSeeder) MarkSeederDone(
 	name, chrootDir string,

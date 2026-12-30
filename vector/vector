@@ -5,4 +5,5 @@ cd "$(dirname "$(realpath "${0}")")"
 
 mkdir -p bin
 go build -buildvcs=false -o bin/vector .
+go build -buildvcs=false -o bin/nosync-chroot ./cmd/nosync-chroot
 exec ./bin/vector "${@}"

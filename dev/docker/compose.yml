@@ -1,0 +1,32 @@
+services:
+  matrixos-builder:
+    build:
+      context: ../..
+      dockerfile: dev/docker/Dockerfile
+    image: matrixos-builder:trixie
+    privileged: false
+    cgroup: private
+    mem_limit: ${MATRIXOS_DOCKER_MEMORY:-0}
+    cpus: ${MATRIXOS_DOCKER_CPUS:-0}
+    cap_drop:
+      - ALL
+    cap_add:
+      # Used by setpriv at startup and retained in CapBnd for file-cap newuidmap/newgidmap:
+      - SETUID
+      - SETGID
+      # Startup-only (permanently dropped from CapBnd by entrypoint.sh before exec'ing builder):
+      - CHOWN
+      - SETPCAP
+      # Startup-only: remounts private /sys/fs/cgroup rw for hard worker limits;
+      # remove to run with zero SYS_ADMIN (vector falls back to soft worker limits).
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=./seccomp.json
+      - apparmor=unconfined
+      - systempaths=unconfined
+    # Remove on hosts without KVM and set Imager.ImageTests=false in conf/matrixos.conf.
+    devices:
+      - /dev/kvm:/dev/kvm
+    volumes:
+      - ../..:/matrixos
+    command: ["./dev/build.sh", "all"]

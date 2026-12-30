@@ -22,8 +22,7 @@ import (
 type OstreeObjectType int
 
 const (
-	OstreeObjectTypeFile    OstreeObjectType = 1
-	OstreeObjectTypeDirMeta OstreeObjectType = 3
+	OstreeObjectTypeFile OstreeObjectType = 1
 )
 
 // OstreeChecksumFlags controls checksum behaviour.

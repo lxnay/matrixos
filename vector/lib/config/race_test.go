@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-func TestIniConfig_ConcurrentGetItemsAndAddOverlay(t *testing.T) {
+func TestIniConfig_ConcurrentCloneAndAddOverlay(t *testing.T) {
 	// Pre-allocate slice with spare capacity so append in AddOverlay writes
-	// into the backing array returned earlier by GetItems if uncloned.
+	// into the backing array returned earlier by Clone if uncloned.
 	backing := make([]string, 1, 16)
 	backing[0] = "v0"
 	cfg := &IniConfig{
@@ -23,10 +23,9 @@ func TestIniConfig_ConcurrentGetItemsAndAddOverlay(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 200 {
-			items, err := cfg.GetItems("A.Key")
-			if err == nil && len(items) > 0 {
-				// Simulate caller mutating/reading returned slice.
-				items[0] = "caller-mutated"
+			cloned := cfg.Clone().(*IniConfig)
+			if len(cloned.cfg["A.Key"]) > 0 {
+				cloned.cfg["A.Key"][0] = "caller-mutated"
 			}
 		}
 	}()
@@ -95,10 +94,9 @@ func TestIniConfig_ReloadIsAtomicAndDoesNotDuplicate(t *testing.T) {
 	if err := cfg.Load(); err != nil {
 		t.Fatalf("second Load: %v", err)
 	}
-	items, err := cfg.GetItems("Section.Key")
-	if err != nil {
-		t.Fatalf("GetItems: %v", err)
-	}
+	cfg.mu.RLock()
+	items := cfg.cfg["Section.Key"]
+	cfg.mu.RUnlock()
 	if len(items) != 1 || items[0] != "v1" {
 		t.Errorf("after reload, Section.Key items = %v, want [v1]", items)
 	}

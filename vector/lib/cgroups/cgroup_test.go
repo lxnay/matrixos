@@ -1,6 +1,7 @@
 package cgroups
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,17 +114,19 @@ func TestNewWorkerPool_CloseNilsWorkers(t *testing.T) {
 	if pool.workers != nil {
 		t.Error("workers should be nil after Close")
 	}
-	// SysProcAttr on a closed pool must return nil.
-	if got := pool.SysProcAttr(0); got != nil {
-		t.Error("SysProcAttr should return nil after Close")
+	// AcquireSysProcAttr on a closed pool must return nil.
+	if got, release := pool.AcquireSysProcAttr(0); got != nil {
+		release()
+		t.Error("AcquireSysProcAttr should return nil after Close")
 	}
 }
 
-// --- SysProcAttr ---
+// --- AcquireSysProcAttr ---
 
 func TestSysProcAttr_NilPool(t *testing.T) {
 	var p *WorkerPool
-	if got := p.SysProcAttr(0); got != nil {
+	if got, release := p.AcquireSysProcAttr(0); got != nil {
+		release()
 		t.Error("expected nil for nil pool")
 	}
 }
@@ -138,7 +141,8 @@ func TestSysProcAttr_OutOfBounds(t *testing.T) {
 	}
 	defer pool.Close()
 
-	if got := pool.SysProcAttr(5); got != nil {
+	if got, release := pool.AcquireSysProcAttr(5); got != nil {
+		release()
 		t.Error("expected nil for out-of-bounds index")
 	}
 }
@@ -153,10 +157,11 @@ func TestSysProcAttr_Valid(t *testing.T) {
 	}
 	defer pool.Close()
 
-	attr := pool.SysProcAttr(0)
+	attr, release := pool.AcquireSysProcAttr(0)
 	if attr == nil {
 		t.Fatal("expected non-nil SysProcAttr")
 	}
+	defer release()
 	if !attr.UseCgroupFD {
 		t.Error("UseCgroupFD should be true")
 	}
@@ -469,6 +474,227 @@ func TestEnableControllers_FallsBackToCPU(t *testing.T) {
 	}
 }
 
+func TestCommonAncestorCgroup(t *testing.T) {
+	cases := []struct {
+		a, b, want string
+	}{
+		{"/sys/fs/cgroup/user.slice/user-1000.slice/session-1.scope", "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/vector-1.scope", "/sys/fs/cgroup/user.slice/user-1000.slice"},
+		{"/sys/fs/cgroup/a/b", "/sys/fs/cgroup/a/b", "/sys/fs/cgroup/a/b"},
+		{"/sys/fs/cgroup/a", "/sys/fs/cgroup/a/b/c", "/sys/fs/cgroup/a"},
+	}
+	for _, tc := range cases {
+		if got := commonAncestorCgroup(tc.a, tc.b); got != tc.want {
+			t.Errorf("commonAncestorCgroup(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestIsStrictSubdir(t *testing.T) {
+	if isStrictSubdir("/sys/fs/cgroup", "/sys/fs/cgroup") {
+		t.Error("root itself must not be considered strict subdir")
+	}
+	if isStrictSubdir("/sys/fs/cgroup", "/sys/fs/cgroup/../etc") {
+		t.Error("escaped path must be rejected")
+	}
+	if !isStrictSubdir("/sys/fs/cgroup", "/sys/fs/cgroup/user.slice/user-1000.slice/foo.scope") {
+		t.Error("nested scope dir should be accepted")
+	}
+}
+
+func TestCreateRootlessParentCgroup_UnavailableWhenNoSystemdRun(t *testing.T) {
+	orig := systemdRunBin
+	systemdRunBin = "nonexistent-systemd-run-binary-xyz"
+	defer func() { systemdRunBin = orig }()
+
+	_, _, err := createRootlessParentCgroup(t.TempDir(), "vector-seeds")
+	if err == nil || !errors.Is(err, ErrCgroupUnavailable) {
+		t.Errorf("expected ErrCgroupUnavailable, got %v", err)
+	}
+}
+
+func TestCreateRootlessParentCgroup_DirectDelegatedFastPath(t *testing.T) {
+	origRun := systemdRunBin
+	origSelf := selfCgroupFile
+	systemdRunBin = "nonexistent-systemd-run-binary-xyz"
+	defer func() {
+		systemdRunBin = origRun
+		selfCgroupFile = origSelf
+	}()
+
+	root := t.TempDir()
+	delegated := filepath.Join(root, "builder.slice")
+	caller := filepath.Join(delegated, "session.scope")
+	if err := os.MkdirAll(caller, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		filepath.Join(root, "cgroup.controllers"):          "cpu cpuset io memory pids\n",
+		filepath.Join(delegated, "cgroup.controllers"):     "cpu cpuset io memory pids\n",
+		filepath.Join(delegated, "cgroup.procs"):           "",
+		filepath.Join(delegated, "cgroup.subtree_control"): "",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	procFile := filepath.Join(t.TempDir(), "proc_cgroup")
+	if err := os.WriteFile(procFile, []byte("0::/builder.slice/session.scope\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	selfCgroupFile = procFile
+
+	parentDir, sh, err := createRootlessParentCgroup(root, "vector-seeds")
+	if err != nil {
+		t.Fatalf("expected direct delegated fast-path to succeed without systemd-run, got: %v", err)
+	}
+	if sh != nil {
+		t.Errorf("expected nil scopeHolder on direct delegated path, got %+v", sh)
+	}
+	if filepath.Dir(parentDir) != delegated {
+		t.Errorf("expected parentDir under %s, got %s", delegated, parentDir)
+	}
+	if _, err := os.Stat(parentDir); err != nil {
+		t.Errorf("expected parentDir %s to exist: %v", parentDir, err)
+	}
+}
+
+func TestTryDirectDelegatedParentCgroup_RejectsInvalidLayouts(t *testing.T) {
+	t.Run("DelegatedBaseIsRoot", func(t *testing.T) {
+		root := t.TempDir()
+		caller := filepath.Join(root, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller, "vector-seeds"); ok {
+			t.Error("expected false when delegatedBase == root")
+		}
+	})
+
+	t.Run("MissingCgroupProcs", func(t *testing.T) {
+		root := t.TempDir()
+		delegated := filepath.Join(root, "builder.slice")
+		caller := filepath.Join(delegated, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.controllers"), []byte("memory\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller, "vector-seeds"); ok {
+			t.Error("expected false when cgroup.procs is missing")
+		}
+	})
+
+	t.Run("MissingMemoryController", func(t *testing.T) {
+		root := t.TempDir()
+		delegated := filepath.Join(root, "builder.slice")
+		caller := filepath.Join(delegated, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.procs"), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.controllers"), []byte("cpu pids\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller, "vector-seeds"); ok {
+			t.Error("expected false when memory controller is missing")
+		}
+	})
+
+	t.Run("MissingCPUAndCpusetControllers", func(t *testing.T) {
+		root := t.TempDir()
+		delegated := filepath.Join(root, "builder.slice")
+		caller := filepath.Join(delegated, "session.scope")
+		if err := os.MkdirAll(caller, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.procs"), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(delegated, "cgroup.controllers"), []byte("memory pids\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tryDirectDelegatedParentCgroup(root, caller, "vector-images"); ok {
+			t.Error("expected false when neither cpu nor cpuset controller is present")
+		}
+		if _, err := os.Stat(filepath.Join(delegated, "cgroup.subtree_control")); !os.IsNotExist(err) {
+			t.Error("must not touch cgroup.subtree_control when required controllers are missing")
+		}
+		entries, err := os.ReadDir(delegated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.IsDir() && e.Name() != "session.scope" {
+				t.Errorf("must not create parent dir when required controllers are missing, found %s", e.Name())
+			}
+		}
+	})
+}
+
+func TestScopeHolder_StopIsIdempotent(t *testing.T) {
+	var nilHolder *scopeHolder
+	nilHolder.stop()
+
+	sh := &scopeHolder{}
+	sh.stop()
+	sh.stop()
+}
+
+func TestStartScopeHolder_NoSystemdSpecifierEscapeAndStopsCleanly(t *testing.T) {
+	tmp := t.TempDir()
+	fakeRoot := filepath.Join(tmp, "cgroup")
+	scopeDir := filepath.Join(fakeRoot, "user.slice", "test.scope")
+	if err := os.MkdirAll(scopeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	procFile := filepath.Join(tmp, "proc_cgroup")
+	if err := os.WriteFile(procFile, []byte("0::/user.slice/test.scope\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(tmp, "args.log")
+	fakeBin := filepath.Join(tmp, "systemd-run")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %q
+# Locate holder script after "-- /bin/sh -c" and reject literal "$$".
+prev=""
+holder=""
+for arg in "$@"; do
+    if [ "$prev" = "-c" ]; then
+        holder="$arg"
+        break
+    fi
+    prev="$arg"
+done
+case "$holder" in
+    *'$$'*)
+        echo "holder script contains systemd-escaped \$\$" >&2
+        exit 1
+        ;;
+esac
+exec /bin/sh -c "$holder" _ %q %q
+`, argsLog, fakeRoot, procFile)
+	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	sh, gotDir, err := startScopeHolder(fakeBin, fakeRoot, procFile, "vector-seeds")
+	if err != nil {
+		t.Fatalf("startScopeHolder failed: %v", err)
+	}
+	if gotDir != scopeDir {
+		t.Errorf("got scope dir %q, want %q", gotDir, scopeDir)
+	}
+	if data, err := os.ReadFile(filepath.Join(scopeDir, "init", "cgroup.procs")); err != nil || string(data) != "0\n" {
+		t.Errorf("expected init/cgroup.procs to contain '0\\n', got %q (err=%v)", string(data), err)
+	}
+	sh.stop()
+	sh.stop()
+}
+
 // --- enableRootControllers ---
 
 func TestEnableRootControllers_BestEffort(t *testing.T) {
@@ -544,5 +770,182 @@ func TestNewWorkerPool_CPUQuotaFallback(t *testing.T) {
 		if string(cpuMax) != "100000 100000" {
 			t.Errorf("worker %d: cpu.max = %q, want \"100000 100000\"", i, cpuMax)
 		}
+	}
+}
+
+func TestNewWorkerPool_InUserNSReturnsUnavailable(t *testing.T) {
+	origEuid := getEuid
+	origRoot := defaultCgroupV2Root
+	origSelf := selfCgroupFile
+	getEuid = func() int { return 0 }
+	defer func() {
+		getEuid = origEuid
+		defaultCgroupV2Root = origRoot
+		selfCgroupFile = origSelf
+	}()
+	t.Setenv("MATRIXOS_IN_USERNS", "1")
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte("cpu cpuset memory\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cgroup.controllers"), []byte("cpu cpuset memory\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	procFile := filepath.Join(t.TempDir(), "proc_cgroup")
+	if err := os.WriteFile(procFile, []byte("0::/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	defaultCgroupV2Root = root
+	selfCgroupFile = procFile
+
+	_, err := NewWorkerPool(&WorkerPoolOptions{
+		Parallelism:       2,
+		NumCPUs:           4,
+		MemPerWorkerBytes: 1 << 30,
+		TotalMemBytes:     2 << 30,
+	})
+	if !errors.Is(err, ErrCgroupUnavailable) {
+		t.Fatalf("expected ErrCgroupUnavailable inside userns, got: %v", err)
+	}
+}
+
+func TestNewWorkerPool_InUserNSUsesDirectDelegatedParent(t *testing.T) {
+	origEuid := getEuid
+	origRoot := defaultCgroupV2Root
+	origSelf := selfCgroupFile
+	getEuid = func() int { return 0 }
+	defer func() {
+		getEuid = origEuid
+		defaultCgroupV2Root = origRoot
+		selfCgroupFile = origSelf
+	}()
+	t.Setenv("MATRIXOS_IN_USERNS", "1")
+
+	root := t.TempDir()
+	delegated := filepath.Join(root, "builder.slice")
+	caller := filepath.Join(delegated, "session.scope")
+	if err := os.MkdirAll(caller, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		filepath.Join(root, "cgroup.subtree_control"):      "cpu cpuset memory\n",
+		filepath.Join(root, "cgroup.controllers"):          "cpu cpuset memory\n",
+		filepath.Join(delegated, "cgroup.controllers"):     "cpu cpuset memory\n",
+		filepath.Join(delegated, "cgroup.procs"):           "",
+		filepath.Join(delegated, "cgroup.subtree_control"): "",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	procFile := filepath.Join(t.TempDir(), "proc_cgroup")
+	if err := os.WriteFile(procFile, []byte("0::/builder.slice/session.scope\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	defaultCgroupV2Root = root
+	selfCgroupFile = procFile
+
+	pool, err := NewWorkerPool(&WorkerPoolOptions{
+		PoolName:          "vector-images",
+		Parallelism:       2,
+		NumCPUs:           4,
+		MemPerWorkerBytes: 1 << 30,
+		TotalMemBytes:     2 << 30,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool in userns with delegated parent failed: %v", err)
+	}
+	defer pool.Close()
+	parentDir := pool.parentDir
+	if filepath.Dir(parentDir) != delegated {
+		t.Fatalf("expected parentDir under %s, got %s", delegated, parentDir)
+	}
+	matches, err := filepath.Glob(filepath.Join(delegated, "vector-images-*", "worker-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 worker dirs under vector-images-*, got %v", matches)
+	}
+	attr, release := pool.AcquireSysProcAttr(0)
+	if attr == nil || !attr.UseCgroupFD || attr.CgroupFD < 0 {
+		t.Fatalf("expected valid SysProcAttr with UseCgroupFD, got %+v", attr)
+	}
+	release()
+
+	pool.Close()
+	if pool.workers != nil {
+		t.Fatal("expected workers nil after Close")
+	}
+	if _, err := os.Stat(parentDir); err == nil {
+		// On fake temp dirs (unlike kernel cgroupfs), control files are regular
+		// files so os.Remove returns ENOTEMPTY. Verify the worker fd was closed
+		// and AcquireSysProcAttr refuses new callers.
+		if got, rel := pool.AcquireSysProcAttr(0); got != nil {
+			rel()
+			t.Fatal("expected nil SysProcAttr after Close")
+		}
+	}
+}
+
+func TestNewWorkerPool_RespectsParentCpusetIDs(t *testing.T) {
+	cases := []struct {
+		name      string
+		parentSet string
+		numCPUs   int
+		want0     string
+		want1     string
+		wantBoost string
+	}{
+		{"offset contiguous 4-7", "4-7", 4, "4-5", "6-7", "4-7"},
+		{"non-contiguous 0,2,4,6", "0,2,4,6", 4, "0,2", "4,6", "0,2,4,6"},
+		{"capped subset of 4-11", "4-11", 4, "4-5", "6-7", "4-7"},
+		{"parent narrower than numCPUs", "4-7", 8, "4-5", "6-7", "4-7"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeCgroupRoot(t)
+			if err := os.WriteFile(filepath.Join(root, "cpuset.cpus.effective"), []byte(tc.parentSet+"\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			pool, err := NewWorkerPool(&WorkerPoolOptions{
+				Parallelism:       2,
+				NumCPUs:           tc.numCPUs,
+				MemPerWorkerBytes: 1 << 30,
+				TotalMemBytes:     2 << 30,
+				CgroupRoot:        root,
+			})
+			if err != nil {
+				t.Fatalf("NewWorkerPool: %v", err)
+			}
+			defer pool.Close()
+
+			readSet := func(idx int) string {
+				b, err := os.ReadFile(filepath.Join(pool.workers[idx].dir, "cpuset.cpus"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(b)
+			}
+			if got := readSet(0); got != tc.want0 {
+				t.Errorf("worker 0 cpuset = %q, want %q", got, tc.want0)
+			}
+			if got := readSet(1); got != tc.want1 {
+				t.Errorf("worker 1 cpuset = %q, want %q", got, tc.want1)
+			}
+			if err := pool.BoostWorker(0); err != nil {
+				t.Fatalf("BoostWorker: %v", err)
+			}
+			if got := readSet(0); got != tc.wantBoost {
+				t.Errorf("boosted worker 0 cpuset = %q, want %q", got, tc.wantBoost)
+			}
+			if err := pool.UnboostWorker(0); err != nil {
+				t.Fatalf("UnboostWorker: %v", err)
+			}
+			if got := readSet(0); got != tc.want0 {
+				t.Errorf("unboosted worker 0 cpuset = %q, want %q", got, tc.want0)
+			}
+		})
 	}
 }

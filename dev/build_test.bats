@@ -79,27 +79,50 @@ teardown() {
     [ "$status" -eq 1 ]
 }
 
-# --- _root_privs ---
+# --- _check_prerequisites ---
 
-@test "_root_privs succeeds when uid is 0" {
+@test "_check_prerequisites succeeds when uid is 0" {
     cat > "${STUB_BIN}/id" << 'EOF'
 #!/bin/bash
 echo "0"
 EOF
     chmod +x "${STUB_BIN}/id"
-    run _root_privs
+    run _check_prerequisites
     [ "$status" -eq 0 ]
 }
 
-@test "_root_privs fails when uid is non-zero" {
+@test "_check_prerequisites runs install.sh --check when non-root and succeeds" {
     cat > "${STUB_BIN}/id" << 'EOF'
 #!/bin/bash
 echo "1000"
 EOF
     chmod +x "${STUB_BIN}/id"
-    run _root_privs
+    cat > "${MATRIXOS_DEV_DIR}/dev/install.sh" << 'EOF'
+#!/bin/bash
+[ "$1" = "--check" ]
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/dev/install.sh"
+
+    run _check_prerequisites
+    [ "$status" -eq 0 ]
+}
+
+@test "_check_prerequisites fails when install.sh --check fails" {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "1000"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    cat > "${MATRIXOS_DEV_DIR}/dev/install.sh" << 'EOF'
+#!/bin/bash
+echo "missing subuid" >&2
+exit 1
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/dev/install.sh"
+
+    run _check_prerequisites
     [ "$status" -eq 1 ]
-    [[ "$output" == *"as root"* ]]
+    [[ "$output" == *"missing subuid"* ]]
 }
 
 # --- _print_build_warning ---
@@ -133,6 +156,66 @@ EOF
     [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --foo --bar"* ]]
 }
 
+@test "main dispatches seeds subcommand for non-root user" {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "1000"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    cat > "${MATRIXOS_DEV_DIR}/dev/install.sh" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/dev/install.sh"
+
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+
+    run main seeds --only-seeders=00-bedrock
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build seeds --only-seeders=00-bedrock"* ]]
+}
+
+@test "main dispatches release and releases subcommands for non-root user" {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "1000"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    cat > "${MATRIXOS_DEV_DIR}/dev/install.sh" << 'EOF'
+#!/bin/bash
+exit 0
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/dev/install.sh"
+
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+
+    run main release --ref matrixos/amd64/dev/bedrock
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build release --ref matrixos/amd64/dev/bedrock"* ]]
+
+    run main releases --only-seeders=00-bedrock
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build releases --only-seeders=00-bedrock"* ]]
+
+    run main image --ref matrixos/amd64/dev/bedrock --local-ostree
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build image --ref matrixos/amd64/dev/bedrock --local-ostree"* ]]
+
+    run main images --local-ostree
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build images --local-ostree"* ]]
+}
+
 @test "main skips root check and warning when --help is passed" {
     mkdir -p "${MATRIXOS_DEV_DIR}/vector"
     cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
@@ -146,4 +229,77 @@ EOF
     # Should NOT print the build warning
     [[ "$output" != *"ATTENTION PLEASE"* ]]
     [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --help"* ]]
+}
+
+@test "main shifts explicit all subcommand so trailing flags are preserved" {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "0"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+
+    run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
+}
+
+_setup_root_mock_vector() {
+    cat > "${STUB_BIN}/id" << 'EOF'
+#!/bin/bash
+echo "0"
+EOF
+    chmod +x "${STUB_BIN}/id"
+    mkdir -p "${MATRIXOS_DEV_DIR}/vector"
+    cat > "${MATRIXOS_DEV_DIR}/vector/vector" << 'EOF'
+#!/bin/bash
+echo "ARGS: $@"
+EOF
+    chmod +x "${MATRIXOS_DEV_DIR}/vector/vector"
+}
+
+@test "main skips build warning when MATRIXOS_SKIP_BUILD_WARNING=1" {
+    _setup_root_mock_vector
+
+    MATRIXOS_SKIP_BUILD_WARNING=1 run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"ATTENTION PLEASE"* ]]
+    [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
+}
+
+@test "main omits --disable-send-mail when MATRIXOS_ENABLE_SEND_MAIL=1" {
+    _setup_root_mock_vector
+
+    MATRIXOS_ENABLE_SEND_MAIL=1 run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ARGS: build all --on-build-server --resume"* ]]
+    [[ "$output" != *"--disable-send-mail"* ]]
+}
+
+@test "main keeps warning and --disable-send-mail for non-1 env values" {
+    _setup_root_mock_vector
+
+    MATRIXOS_SKIP_BUILD_WARNING=0 MATRIXOS_ENABLE_SEND_MAIL=0 run main all --resume
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ATTENTION PLEASE"* ]]
+    [[ "$output" == *"ARGS: build all --on-build-server --disable-send-mail --resume"* ]]
+}
+
+# --- _ensure_sbin_in_path ---
+
+@test "_ensure_sbin_in_path appends /usr/sbin and /sbin when missing" {
+    PATH="/usr/local/bin:/usr/bin:/bin"
+    _ensure_sbin_in_path
+    [ "${PATH}" = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" ]
+}
+
+@test "_ensure_sbin_in_path does not duplicate /usr/sbin or /sbin" {
+    PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    _ensure_sbin_in_path
+    [ "${PATH}" = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ]
 }

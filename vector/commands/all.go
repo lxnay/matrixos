@@ -1,13 +1,16 @@
 package commands
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"matrixos/vector/lib/filesystems"
@@ -24,6 +27,10 @@ var (
 
 	// allMailCommand is the mail program used to send build-result emails.
 	allMailCommand = "mutt"
+
+	// selfExecutable resolves the current vector binary path for subprocess
+	// dispatch of releases/images. Replaceable in tests.
+	selfExecutable = os.Executable
 )
 
 // AllCommand orchestrates a full build-and-release cycle:
@@ -52,7 +59,8 @@ type AllCommand struct {
 	verbose        bool
 
 	// Replaceable for testing
-	cmdRunner runner.Func
+	cmdRunner    runner.Func
+	subprocessFn func(exe string, args []string) error
 
 	// Internal state
 	logFile string
@@ -147,8 +155,7 @@ func (c *AllCommand) parseArgs(args []string) error {
 	if err := c.fs.Parse(args); err != nil {
 		return err
 	}
-
-	if err := requireRoot(); err != nil {
+	if err := rejectExtraArgs(c.fs); err != nil {
 		return err
 	}
 
@@ -237,19 +244,35 @@ func (c *AllCommand) run() error {
 
 	// Flush buffered output, detach printers/global log, and close logF once
 	// before sendMail attaches c.logFile (and on signal/panic/early return).
+	var logFileMu sync.Mutex
+	var logClosed bool
 	closeLog := sync.OnceFunc(func() {
 		c.FlushPrinters()
 		c.SetLogWriter(nil)
 		ClearGlobalLogWriter()
+		logFileMu.Lock()
+		logClosed = true
 		_ = logF.Close()
+		logFileMu.Unlock()
 	})
 	defer closeLog()
 	c.PushCleanup(closeLog)
 
 	c.Printf("Logfile at: %s\n", c.logFile)
 
-	// Run the pipeline, flush & close the log, then send mail.
+	// Run the pipeline, persist final error (with any worker tail) into the
+	// log file before closing it, then send mail.
 	runErr := c.runPipeline()
+	if runErr != nil {
+		c.FlushPrinters()
+		logFileMu.Lock()
+		if !logClosed {
+			globalLogMu.Lock()
+			_, _ = fmt.Fprintf(logF, "Error: %v\n", runErr)
+			globalLogMu.Unlock()
+		}
+		logFileMu.Unlock()
+	}
 	closeLog()
 
 	c.sendMail(runErr)
@@ -290,6 +313,63 @@ func (c *AllCommand) runPipeline() error {
 	return nil
 }
 
+func (c *AllCommand) runSubprocess(exe string, args []string) error {
+	if c.subprocessFn != nil {
+		return c.subprocessFn(exe, args)
+	}
+	return c.runGuardedSubprocess(exe, args)
+}
+
+// runGuardedSubprocess runs exe with args under a context cancelled by
+// SignalGuard (sending SIGTERM and waiting up to 15s before SIGKILL) so
+// SIGINT/SIGTERM never orphans releases/images subprocesses or
+// releases the parent build lock while a child is still mutating shared repos.
+func (c *AllCommand) runGuardedSubprocess(exe string, args []string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Stdout = c.StdoutWriter()
+	cmd.Stderr = c.StderrWriter()
+	cmd.Cancel = func() error {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 15 * time.Second
+
+	var waitOnce sync.Once
+	var waitErr error
+	waitCmd := func() error {
+		waitOnce.Do(func() { waitErr = cmd.Wait() })
+		return waitErr
+	}
+
+	var mu sync.Mutex
+	started := false
+	stopOnce := sync.OnceFunc(func() {
+		cancel()
+		mu.Lock()
+		wasStarted := started
+		mu.Unlock()
+		if wasStarted {
+			_ = waitCmd()
+		}
+	})
+	c.PushPreCleanup(cancel)
+	c.PushCleanup(stopOnce)
+
+	mu.Lock()
+	err := cmd.Start()
+	if err == nil {
+		started = true
+	}
+	mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer stopOnce()
+	return waitCmd()
+}
+
 // buildImages decides whether to build images and, if so,
 // runs the imager. It returns true if images were built.
 func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
@@ -315,18 +395,17 @@ func (c *AllCommand) buildImages(builtReleases []string) (bool, error) {
 		return false, nil
 	}
 
-	args := imagerDefaultFlags
+	args := slices.Clone(imagerDefaultFlags)
 	if len(onlyReleases) > 0 {
 		onlyReleasesFlag := "--only-releases=" + strings.Join(onlyReleases, ",")
 		args = append(args, onlyReleasesFlag)
 	}
 
-	cmd := NewImagesCommand()
-	if err := cmd.Init(args); err != nil {
-		return false, err
+	exe, err := selfExecutable()
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve vector executable: %w", err)
 	}
-
-	if err := cmd.Run(); err != nil {
+	if err := c.runSubprocess(exe, append([]string{"build", "images"}, args...)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -370,15 +449,34 @@ func (c *AllCommand) buildReleases(builtSeeders []string) ([]string, bool, error
 		args = append(args, onlySeedersFlag)
 	}
 
-	cmd := NewReleasesCommand()
-	if err := cmd.Init(args); err != nil {
-		return nil, false, err
+	exe, err := selfExecutable()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to resolve vector executable: %w", err)
 	}
-	if err := cmd.Run(); err != nil {
-		return nil, false, err
+	tmpF, err := os.CreateTemp("", "matrixos-built-releases-*.txt")
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create built-releases temp file: %w", err)
 	}
+	tmpPath := tmpF.Name()
+	_ = tmpF.Close()
+	removeTmp := sync.OnceFunc(func() { _ = os.Remove(tmpPath) })
+	defer removeTmp()
+	c.PushCleanup(removeTmp)
 
-	releases := cmd.BuiltReleases // copy.
+	subArgs := append([]string{"build", "releases", "--built-releases-file=" + tmpPath}, args...)
+	if err := c.runSubprocess(exe, subArgs); err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read built-releases file %s: %w", tmpPath, err)
+	}
+	var releases []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			releases = append(releases, trimmed)
+		}
+	}
 
 	if c.onBuildServer {
 		// We do not want to reference a remote in the release branches built

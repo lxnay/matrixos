@@ -132,7 +132,16 @@ unpack_stage3_file() {
     local stage3_file="${1}"
     local unpack_dir="${2}"
     echo "Unpacking stage3 file ${stage3_file} to ${unpack_dir} ..."
-    tar -xf "${stage3_file}" -C "${unpack_dir}"
+    # Preserve modes (setuid/setgid/sticky), extended attributes including
+    # security.capability, and numeric UIDs/GIDs. Exclude device nodes inside
+    # /dev because mknod fails with EPERM in unprivileged user namespaces;
+    # build/init/init.sh populates /dev at runtime.
+    tar -xpf "${stage3_file}" \
+        --xattrs-include='*.*' \
+        --numeric-owner \
+        --exclude='./dev/?*' \
+        --exclude='dev/?*' \
+        -C "${unpack_dir}"
 }
 
 bedrock_prepper.prepare_rootfs() {

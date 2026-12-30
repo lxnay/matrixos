@@ -14,7 +14,7 @@ import (
 type InitChrootOptions struct {
 	DevDir     string
 	ChrootDir  string
-	RunnerType string // e.g. "imager" or "releaser"
+	RunnerType string // e.g. "seeder" or "releaser"
 	Name       string
 	Args       []string
 	Env        []string
@@ -33,6 +33,8 @@ func RunInitChroot(opts InitChrootOptions) error {
 
 	env := config.FilterEnvKey(opts.Env, "MATRIXOS_DEV_DIR")
 	env = config.FilterEnvKey(env, "RUNNER_TYPE")
+	env = config.FilterEnvKey(env, "SEEDER_FS_SYNC")
+	env = config.FilterEnvKey(env, "NOSYNC_CHROOT_BIN")
 	env = append(env,
 		"MATRIXOS_DEV_DIR="+opts.DevDir,
 		"RUNNER_TYPE="+opts.RunnerType,

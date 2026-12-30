@@ -1,6 +1,6 @@
 #!/bin/bash
-# This script is used to prepare the chroot environment for a seed, release or image
-# and then execute the chroot() syscall to start the seeding process.
+# This script is used to prepare the chroot environment for a seed or release
+# and then execute the chroot() syscall to start the target process.
 # This script is effectively the entrypoint for unshare and acts as PID 1, until
 # the exec call at the end (which makes the target seeding script PID 1).
 #
@@ -27,29 +27,21 @@
 # mounted.
 # Runner: seeder.
 #
-# IMAGER_EFI_MOUNT
-# The path to the EFI partition mount point from outside the chroot. This is expected
-# to be bind mount inside the chroot at /efi if not already mounted.
-# Runner: imager.
+# SEEDER_FS_SYNC
+# Set to "false" to run seeder chroots via NOSYNC_CHROOT_BIN (seccomp-bpf
+# turning sync syscalls into no-ops). Ignored for releaser.
+# Runner: seeder.
 #
-# IMAGER_BOOT_MOUNT
-# The path to the boot partition mount point from outside the chroot. This is expected
-# to be bind mount inside the chroot at /boot if not already mounted.
-# Runner: imager.
-#
-# IMAGER_EFI_ROOT
-# The path to the EFI partition root from the perspective of the chroot.
-# Runner: imager.
-#
-# IMAGER_BOOT_ROOT
-# The path to the boot partition root from the perspective of the chroot.
-# Runner: imager.
+# NOSYNC_CHROOT_BIN
+# Path to the standalone nosync-chroot helper binary used when
+# SEEDER_FS_SYNC="false". Falls back to plain chroot with a warning if absent.
+# Runner: seeder.
 #
 # RUNNER_TYPE
 # The type of the runner executing the seeding process. This is used to
 # determine who is calling us and act accordingly. For example, if the runner is the Releaser,
 # we know that we are in a release context.
-# Valid values are: "seeder", "releaser", "imager".
+# Valid values are: "seeder", "releaser".
 #
 # This script takes the following arguments:
 # $1: The path to the chroot dir.
@@ -111,6 +103,14 @@ maybe_mount_private_git() {
         return 1
     fi
 
+    if [ -z "${DEFAULT_PRIVATE_GIT_REPO_PATH:-}" ] || [ "${DEFAULT_PRIVATE_GIT_REPO_PATH}" = "/" ]; then
+        echo "DEFAULT_PRIVATE_GIT_REPO_PATH is empty or '/', unable to mount private git repository." >&2
+        return 1
+    fi
+    if [ -z "${SEEDER_PRIVATE_GIT_REPO_PATH:-}" ]; then
+        echo "SEEDER_PRIVATE_GIT_REPO_PATH is not set, unable to mount private git repository." >&2
+        return 1
+    fi
     local dst_private_git="${chroot_dir%/}/${DEFAULT_PRIVATE_GIT_REPO_PATH#/}"
     mkdir -p "${dst_private_git}"
     if ! mountpoint -q "${dst_private_git}"; then
@@ -135,8 +135,9 @@ maybe_mount_sys() {
     local dst_sys="${chroot_dir%/}/sys"
     mkdir -p "${dst_sys}"
     if ! mountpoint -q "${dst_sys}"; then
-        echo "Mounting sysfs on ${dst_sys} ..."
-        mount -t sysfs sys "${dst_sys}"
+        echo "Mounting pristine tmpfs on ${dst_sys} ..."
+        mount -t tmpfs sysfs "${dst_sys}" -o rw,nosuid,nodev,noexec,mode=0755
+        mount --make-private "${dst_sys}"
     else
         echo "${dst_sys} is already mounted on the host, skipping mounting it inside chroot." >&2
     fi
@@ -151,27 +152,34 @@ maybe_mount_dev() {
 
     local dst_dev="${chroot_dir%/}/dev"
     if ! mountpoint -q "${dst_dev}"; then
-        echo "Mounting devtmpfs on ${dst_dev} ..."
-
+        echo "Mounting synthetic tmpfs on ${dst_dev} ..."
         mkdir -p "${dst_dev}"
-        mount -t devtmpfs devtmpfs "${dst_dev}"
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
+        mount -t tmpfs devtmpfs "${dst_dev}" -o rw,nosuid,mode=0755
         mount --make-private "${dst_dev}"
 
-        echo "Mounting devpts on ${dst_dev}/pts ..."
-        mount -t devpts devpts "${dst_dev}/pts" -o rw,nosuid,noexec,relatime,gid=5,mode=600,ptmxmode=000
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
+        local dev=
+        for dev in null zero full random urandom tty; do
+            if [ -e "/dev/${dev}" ]; then
+                touch "${dst_dev}/${dev}"
+                mount --bind "/dev/${dev}" "${dst_dev}/${dev}"
+                mount --make-private "${dst_dev}/${dev}"
+            fi
+        done
+
+        ln -sfn /proc/self/fd "${dst_dev}/fd"
+        ln -sfn /proc/self/fd/0 "${dst_dev}/stdin"
+        ln -sfn /proc/self/fd/1 "${dst_dev}/stdout"
+        ln -sfn /proc/self/fd/2 "${dst_dev}/stderr"
+        ln -sfn pts/ptmx "${dst_dev}/ptmx"
+
+        mkdir -p "${dst_dev}/pts"
+        echo "Mounting devpts (newinstance) on ${dst_dev}/pts ..."
+        mount -t devpts devpts "${dst_dev}/pts" -o rw,nosuid,noexec,relatime,newinstance,gid=5,mode=600,ptmxmode=0666
         mount --make-private "${dst_dev}/pts"
 
+        mkdir -p "${dst_dev}/shm"
         echo "Mounting tmpfs on ${dst_dev}/shm ..."
         mount -t tmpfs devshm "${dst_dev}/shm" -o rw,nosuid,nodev,mode=1777
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
         mount --make-private "${dst_dev}/shm"
     else
         echo "${dst_dev} is already mounted on the host, skipping mounting it inside chroot." >&2
@@ -200,58 +208,6 @@ maybe_mount_run_lock() {
     fi
 }
 
-maybe_mount_efi() {
-    local chroot_dir="${1}"
-    if [ -z "${chroot_dir}" ]; then
-        echo "chroot_dir is not set, unable to mount EFI partition." >&2
-        return 1
-    fi
-
-    if [ -z "${IMAGER_EFI_MOUNT:-}" ]; then
-        echo "IMAGER_EFI_MOUNT is not set, unable to setup chroot environment for imager." >&2
-        return 1
-    fi
-
-    local dst_efi="${chroot_dir%/}${IMAGER_EFI_ROOT}"
-    mkdir -p "${dst_efi}"
-    if ! mountpoint -q "${dst_efi}"; then
-        echo "Mounting ${IMAGER_EFI_MOUNT} on ${dst_efi} ..."
-        mount --bind "${IMAGER_EFI_MOUNT}" "${dst_efi}"
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
-        mount --make-private "${dst_efi}"
-    else
-        echo "${dst_efi} already mounted on the host, skipping mounting it inside chroot." >&2
-    fi
-}
-
-maybe_mount_boot() {
-    local chroot_dir="${1}"
-    if [ -z "${chroot_dir}" ]; then
-        echo "chroot_dir is not set, unable to mount boot partition." >&2
-        return 1
-    fi
-
-    if [ -z "${IMAGER_BOOT_MOUNT:-}" ]; then
-        echo "IMAGER_BOOT_MOUNT is not set, unable to setup chroot environment for imager." >&2
-        return 1
-    fi
-
-    local dst_boot="${chroot_dir%/}${IMAGER_BOOT_ROOT}"
-    mkdir -p "${dst_boot}"
-    if ! mountpoint -q "${dst_boot}"; then
-        echo "Mounting ${IMAGER_BOOT_MOUNT} on ${dst_boot} ..."
-        mount --bind "${IMAGER_BOOT_MOUNT}" "${dst_boot}"
-        # This is not necessary starting util-linux 2.27 since unshare
-        # enforces --propagation private by default. But let's keep this for
-        # a bit to be on the safe side.
-        mount --make-private "${dst_boot}"
-    else
-        echo "${dst_boot} already mounted on the host, skipping mounting it inside chroot." >&2
-    fi
-}
-
 maybe_mount_cgroup2() {
     local chroot_dir="${1}"
     if [ -z "${chroot_dir}" ]; then
@@ -263,7 +219,11 @@ maybe_mount_cgroup2() {
     mkdir -p "${dst_cgroup}"
     if ! mountpoint -q "${dst_cgroup}"; then
         echo "Mounting cgroup2 on ${dst_cgroup} ..."
-        mount -t cgroup2 none "${dst_cgroup}"
+        if mount -t cgroup2 none "${dst_cgroup}"; then
+            mount --make-private "${dst_cgroup}"
+        else
+            echo "WARNING: unable to mount cgroup2 on ${dst_cgroup}; continuing without cgroupfs." >&2
+        fi
     else
         echo "${dst_cgroup} already mounted, skipping cgroup2 mount." >&2
     fi
@@ -284,15 +244,19 @@ setup_chroot_env() {
     fi
     echo "init.sh: Runner type is ${runner_type}."
 
-    if [ "${runner_type}" = "seeder" ]; then
-        maybe_mount_distfiles "${chroot_dir}"
-        maybe_mount_binpkgs "${chroot_dir}"
-        maybe_mount_private_git "${chroot_dir}"
-    fi
-    if [ "${runner_type}" = "imager" ]; then
-        maybe_mount_efi "${chroot_dir}"
-        maybe_mount_boot "${chroot_dir}"
-    fi
+    case "${runner_type}" in
+        seeder)
+            maybe_mount_distfiles "${chroot_dir}"
+            maybe_mount_binpkgs "${chroot_dir}"
+            maybe_mount_private_git "${chroot_dir}"
+            ;;
+        releaser)
+            ;;
+        *)
+            echo "Unknown RUNNER_TYPE '${runner_type}' (expected 'seeder' or 'releaser')." >&2
+            return 1
+            ;;
+    esac
 
     maybe_mount_sys "${chroot_dir}"
     maybe_mount_cgroup2 "${chroot_dir}"
@@ -302,7 +266,7 @@ setup_chroot_env() {
 }
 
 setup_cgroups() {
-    chroot_dir="${1}"
+    local chroot_dir="${1}"
     if [ -z "${chroot_dir}" ]; then
         echo "chroot_dir is not set, unable to setup cgroups." >&2
         return 1
@@ -343,6 +307,10 @@ setup_cgroups() {
 }
 
 main() {
+    if [ "$#" -lt 2 ]; then
+        echo "Usage: ${0} <chroot_dir> <target_exec> [args...]" >&2
+        return 1
+    fi
     local chroot_dir="${1}"
     shift
 
@@ -356,6 +324,14 @@ main() {
     setup_cgroups "${chroot_dir}"
 
     # Execute the target executable inside the chroot w/exec so it becomes PID 1.
+    if [ "${RUNNER_TYPE:-}" = "seeder" ] && [ "${SEEDER_FS_SYNC:-true}" = "false" ]; then
+        if [ -n "${NOSYNC_CHROOT_BIN:-}" ] && [ -f "${NOSYNC_CHROOT_BIN}" ] && [ -x "${NOSYNC_CHROOT_BIN}" ]; then
+            echo "init.sh: Disabling chroot fsync via seccomp-bpf (${NOSYNC_CHROOT_BIN})." >&2
+            exec "${NOSYNC_CHROOT_BIN}" "${chroot_dir}" "${target_exec}" "${@}"
+            return $?
+        fi
+        echo "WARNING: Seeder.FsSync=false requested, but nosync-chroot helper is unavailable; falling back to normal chroot." >&2
+    fi
     exec chroot "${chroot_dir}" "${target_exec}" "${@}"
 }
 
