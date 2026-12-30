@@ -270,6 +270,14 @@ func runHeadless(args []string) int {
 		return 0
 	}
 
+	if *action == "build" {
+		if conflict, err := CheckCompileFlagsConflict(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "[warn] Failed to check compile settings state: %v\n", err)
+		} else if conflict.HasConflict {
+			fmt.Fprintf(os.Stderr, "[warn] Compile settings changed (%s) vs existing artifacts; wipe workspace.img (and run --action=clean --clean-targets=host-binpkgs if signed) to rebuild cleanly.\n", strings.Join(conflict.ChangedFields, ", "))
+		}
+	}
+
 	res := runner.Run(ctx, *action, cfg, func(line string) {
 		fmt.Println(line)
 	})

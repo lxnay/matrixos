@@ -698,6 +698,53 @@ func (a *App) WipeWorkspaceCache(cacheDir string) error {
 	return a.runner.WipeWorkspaceCache(cacheDir)
 }
 
+// CheckCompileFlagsConflict reports whether cfg's compile settings differ from
+// existing Stage 0 / host binpkgs artifacts.
+func (a *App) CheckCompileFlagsConflict(cfg BuilderConfig) (CompileFlagsConflict, error) {
+	return CheckCompileFlagsConflict(cfg)
+}
+
+// CleanForCompileFlagsChange wipes workspace.img (and shared host binpkgs when
+// PrivateKeysDir is set) while preserving distfiles, downloads, and Output Dir.
+func (a *App) CleanForCompileFlagsChange(cfg BuilderConfig) error {
+	if strings.TrimSpace(cfg.CacheDir) == "" {
+		return errors.New("cacheDir cannot be empty")
+	}
+	if hasControlChars(cfg.CacheDir) || hasControlChars(cfg.OutputDir) || hasControlChars(cfg.LocalRepoPath) {
+		return errors.New("path contains forbidden control character")
+	}
+	cleanHostBinpkgs := strings.TrimSpace(cfg.PrivateKeysDir) != ""
+	if cleanHostBinpkgs {
+		if _, _, _, err := validateCacheLayoutForClean(cfg.CacheDir, cfg.OutputDir, cfg.LocalRepoPath); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return errors.New("application is shutting down")
+	}
+	runCtx, cancel, ok := a.runner.tryStart(a.ctx, "clean")
+	if !ok {
+		_, current := a.runner.IsRunning()
+		a.mu.Unlock()
+		return fmt.Errorf("cannot clean while running %s", current)
+	}
+	a.wg.Add(1)
+	a.mu.Unlock()
+	defer a.wg.Done()
+	defer a.runner.finish(cancel)
+
+	if cleanHostBinpkgs {
+		if _, _, err := cleanHostTargetsWithCtx(runCtx, cfg.CacheDir, cfg.OutputDir, cfg.LocalRepoPath, []string{"host-binpkgs"}, "", func(line string) {
+			a.emit("terminal:line", line)
+		}); err != nil {
+			return err
+		}
+	}
+	return wipeWorkspaceCacheFile(cfg.CacheDir, true)
+}
+
 // StopBuild cancels the active Stage 0 run.
 func (a *App) StopBuild() {
 	a.runner.Stop()

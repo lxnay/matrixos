@@ -64,6 +64,7 @@
               <input type="text" id="commonFlags" placeholder="default from make.conf">
             </label>
           </div>
+          <div id="compileFlagsHint" class="field-hint" hidden></div>
           <div class="two-col">
             <label class="field">
               <span>Extra USE Flags</span>
@@ -564,6 +565,21 @@
       </div>
     </section>
   </main>
+
+  <div id="flags-conflict-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="flags-modal-title">
+    <div class="card modal-card">
+      <h2 id="flags-modal-title">Compile Settings Changed</h2>
+      <p id="flags-modal-changed" class="modal-text"></p>
+      <p class="modal-text">Existing build artifacts were compiled with different settings. Mixing them can reuse stale packages or fail mid-build.</p>
+      <ul id="flags-modal-cleanup-list" class="modal-list"></ul>
+      <p class="field-hint"><code>distfiles</code>, <code>downloads</code>, and exported images in Output Dir are preserved.</p>
+      <div id="flags-modal-error" class="warnings" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-flags-revert" class="btn btn-secondary">Keep Previous Flags</button>
+        <button type="button" id="btn-flags-clean-build" class="btn btn-danger">Clean Artifacts &amp; Start Afresh</button>
+      </div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

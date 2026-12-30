@@ -40,24 +40,27 @@ type AssetPaths struct {
 
 // PreflightResult summarizes host readiness without requiring any host edits.
 type PreflightResult struct {
-	KVMAvailable     bool     `json:"kvmAvailable"`
-	KVMDetail        string   `json:"kvmDetail"`
-	QemuFound        bool     `json:"qemuFound"`
-	QemuPath         string   `json:"qemuPath"`
-	QemuImgFound     bool     `json:"qemuImgFound"`
-	QemuImgPath      string   `json:"qemuImgPath"`
-	ZstdFound        bool     `json:"zstdFound"`
-	QemuInstallHint  string   `json:"qemuInstallHint,omitempty"`
-	SwtpmAvailable   bool     `json:"swtpmAvailable"`
-	SwtpmPath        string   `json:"swtpmPath"`
-	BridgeHelperPath string   `json:"bridgeHelperPath"`
-	AssetsReady      bool     `json:"assetsReady"`
-	AssetsDir        string   `json:"assetsDir"`
-	HostCPUs         int      `json:"hostCPUs"`
-	HostRAMGiB       int      `json:"hostRAMGiB"`
-	HostAvailRAMGiB  int      `json:"hostAvailRAMGiB"`
-	HostHasAvailRAM  bool     `json:"hostHasAvailRAM"`
-	Warnings         []string `json:"warnings"`
+	KVMAvailable      bool     `json:"kvmAvailable"`
+	KVMDetail         string   `json:"kvmDetail"`
+	QemuFound         bool     `json:"qemuFound"`
+	QemuPath          string   `json:"qemuPath"`
+	QemuImgFound      bool     `json:"qemuImgFound"`
+	QemuImgPath       string   `json:"qemuImgPath"`
+	ZstdFound         bool     `json:"zstdFound"`
+	QemuInstallHint   string   `json:"qemuInstallHint,omitempty"`
+	SwtpmAvailable    bool     `json:"swtpmAvailable"`
+	SwtpmPath         string   `json:"swtpmPath"`
+	BridgeHelperPath  string   `json:"bridgeHelperPath"`
+	AssetsReady       bool     `json:"assetsReady"`
+	AssetsDir         string   `json:"assetsDir"`
+	HostCPUs          int      `json:"hostCPUs"`
+	HostRAMGiB        int      `json:"hostRAMGiB"`
+	HostAvailRAMGiB   int      `json:"hostAvailRAMGiB"`
+	HostHasAvailRAM   bool     `json:"hostHasAvailRAM"`
+	HostCPUFlagsKnown bool     `json:"hostCPUFlagsKnown"`
+	HostHasAVX2       bool     `json:"hostHasAVX2"`
+	HostHasAVX512F    bool     `json:"hostHasAVX512F"`
+	Warnings          []string `json:"warnings"`
 }
 
 // ArtifactInfo describes an exported output file.
@@ -183,22 +186,26 @@ func findQemuBridgeHelper() string {
 // PreflightCheck inspects KVM access, host QEMU/zstd availability, and Stage 0 assets.
 func PreflightCheck(assets AssetPaths) PreflightResult {
 	totalRAM, availRAM, hasAvail := hostMemoryGiB()
+	cpuFlagsKnown, hasAVX2, hasAVX512F := detectHostCPUFlags()
 	distro := detectHostDistro()
 	swtpmPath, swtpmErr := hostLookPath("swtpm")
 	res := PreflightResult{
-		QemuPath:         assets.QemuBin,
-		QemuFound:        assets.QemuBin != "",
-		QemuImgPath:      assets.QemuImgBin,
-		QemuImgFound:     assets.QemuImgBin != "",
-		ZstdFound:        findHostBinary("zstd") != "",
-		SwtpmAvailable:   swtpmErr == nil,
-		SwtpmPath:        swtpmPath,
-		BridgeHelperPath: findQemuBridgeHelper(),
-		AssetsDir:        assets.AssetsDir,
-		HostCPUs:         runtime.NumCPU(),
-		HostRAMGiB:       totalRAM,
-		HostAvailRAMGiB:  availRAM,
-		HostHasAvailRAM:  hasAvail,
+		QemuPath:          assets.QemuBin,
+		QemuFound:         assets.QemuBin != "",
+		QemuImgPath:       assets.QemuImgBin,
+		QemuImgFound:      assets.QemuImgBin != "",
+		ZstdFound:         findHostBinary("zstd") != "",
+		SwtpmAvailable:    swtpmErr == nil,
+		SwtpmPath:         swtpmPath,
+		BridgeHelperPath:  findQemuBridgeHelper(),
+		AssetsDir:         assets.AssetsDir,
+		HostCPUs:          runtime.NumCPU(),
+		HostRAMGiB:        totalRAM,
+		HostAvailRAMGiB:   availRAM,
+		HostHasAvailRAM:   hasAvail,
+		HostCPUFlagsKnown: cpuFlagsKnown,
+		HostHasAVX2:       hasAVX2,
+		HostHasAVX512F:    hasAVX512F,
 	}
 
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -836,8 +843,9 @@ func (r *Stage0Runner) finish(cancel context.CancelFunc) {
 	r.mu.Unlock()
 }
 
-// WipeWorkspaceCache deletes the persistent workspace disk image when idle.
-func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
+// wipeWorkspaceCacheFile deletes workspace.img and metadata caches. Caller
+// must ensure no concurrent Stage 0 operation is active.
+func wipeWorkspaceCacheFile(cacheDir string, clearCompileState bool) error {
 	trimmed := strings.TrimSpace(cacheDir)
 	if trimmed == "" {
 		return errors.New("cacheDir cannot be empty")
@@ -845,11 +853,6 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 	cleanDir, exists, err := validateSafeHostDir(trimmed)
 	if err != nil {
 		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running {
-		return errors.New("cannot wipe workspace cache while a Stage 0 operation is running")
 	}
 	if !exists {
 		return nil
@@ -862,6 +865,10 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 	ws, _, err := statRegularWorkspace(cleanDir)
 	if err != nil {
 		if errors.Is(err, errWorkspaceNotFound) {
+			clearWorkspaceMetadataCaches(cleanDir)
+			if clearCompileState || !hasHostBinpkgs(cleanDir, "") {
+				removeCacheFile(cleanDir, compileFlagsStateFile)
+			}
 			return nil
 		}
 		return err
@@ -870,7 +877,20 @@ func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
 		return err
 	}
 	clearWorkspaceMetadataCaches(cleanDir)
+	if clearCompileState || !hasHostBinpkgs(cleanDir, "") {
+		removeCacheFile(cleanDir, compileFlagsStateFile)
+	}
 	return nil
+}
+
+// WipeWorkspaceCache deletes the persistent workspace disk image when idle.
+func (r *Stage0Runner) WipeWorkspaceCache(cacheDir string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running {
+		return errors.New("cannot wipe workspace cache while a Stage 0 operation is running")
+	}
+	return wipeWorkspaceCacheFile(cacheDir, false)
 }
 
 type preparedRun struct {
@@ -1082,6 +1102,12 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		return nil, err
 	}
 	p.qemuArgs = qemuArgs
+	if action == "build" && subcommandBuildsSeeds(cfg.Subcommand) {
+		if err := SaveCompileSettings(cfg.CacheDir, CompileSettingsFromConfig(cfg)); err != nil {
+			p.close()
+			return nil, fmt.Errorf("failed to record compile settings: %w", err)
+		}
+	}
 	return p, nil
 }
 

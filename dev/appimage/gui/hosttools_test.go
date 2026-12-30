@@ -107,3 +107,22 @@ func TestDetectHostDistro_OverridePath(t *testing.T) {
 		t.Fatalf("unexpected distro: %+v", d)
 	}
 }
+
+func TestParseCPUInfoFlags(t *testing.T) {
+	known, avx2, avx512 := parseCPUInfoFlags("processor\t: 0\nflags\t\t: fpu sse4_2 avx avx2 bmi2\n")
+	if !known || !avx2 || avx512 {
+		t.Fatalf("got (%v, %v, %v), want (true, true, false)", known, avx2, avx512)
+	}
+	known, avx2, avx512 = parseCPUInfoFlags("flags\t: avx2 avx512f\n")
+	if !known || !avx2 || !avx512 {
+		t.Fatalf("got (%v, %v, %v), want (true, true, true)", known, avx2, avx512)
+	}
+	known, avx2, avx512 = parseCPUInfoFlags("model name : unknown\nflags_ext : avx512f\n")
+	if known || avx2 || avx512 {
+		t.Fatalf("got (%v, %v, %v), want (false, false, false)", known, avx2, avx512)
+	}
+	known, avx2, avx512 = parseCPUInfoFlags("flags : fpu\nflags : fpu avx2\n")
+	if !known || !avx2 || avx512 {
+		t.Fatalf("multi-cpu got (%v, %v, %v), want (true, true, false)", known, avx2, avx512)
+	}
+}

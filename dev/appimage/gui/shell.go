@@ -275,18 +275,40 @@ func removeCacheFile(cacheDir, fileName string) {
 	}
 }
 
-func readCacheFile(cacheDir, fileName string) ([]byte, bool) {
+func readRegularCacheFile(cacheDir, fileName string) ([]byte, bool, error) {
 	cleanCache, exists, err := validateSafeHostDir(cacheDir)
-	if err != nil || !exists {
-		return nil, false
+	if err != nil {
+		return nil, false, err
+	}
+	if !exists {
+		return nil, false, nil
 	}
 	p := filepath.Join(cleanCache, fileName)
-	info, err := os.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
-	}
-	data, err := os.ReadFile(p)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("failed to read %s: %w", fileName, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("refusing non-regular cache path: %s", p)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
+}
+
+func readCacheFile(cacheDir, fileName string) ([]byte, bool) {
+	data, ok, err := readRegularCacheFile(cacheDir, fileName)
+	if err != nil || !ok {
 		return nil, false
 	}
 	return data, true

@@ -20,7 +20,41 @@ type HostDistro struct {
 var (
 	hostLookPath       = exec.LookPath
 	hostOSReleasePaths = []string{"/etc/os-release", "/usr/lib/os-release"}
+	hostCPUInfoPath    = "/proc/cpuinfo"
 )
+
+func parseCPUInfoFlags(data string) (known, hasAVX2, hasAVX512F bool) {
+	for _, line := range strings.Split(data, "\n") {
+		key, rest, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(key) != "flags" {
+			continue
+		}
+		known = true
+		for _, tok := range strings.Fields(rest) {
+			switch tok {
+			case "avx2":
+				hasAVX2 = true
+			case "avx512f":
+				hasAVX512F = true
+			}
+		}
+		if hasAVX2 && hasAVX512F {
+			return true, true, true
+		}
+	}
+	return known, hasAVX2, hasAVX512F
+}
+
+func detectHostCPUFlags() (known, hasAVX2, hasAVX512F bool) {
+	if runtime.GOOS != "linux" {
+		return false, false, false
+	}
+	data, err := os.ReadFile(hostCPUInfoPath)
+	if err != nil {
+		return false, false, false
+	}
+	return parseCPUInfoFlags(string(data))
+}
 
 func windowsToolCandidates(name string) []string {
 	exeName := name

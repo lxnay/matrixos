@@ -48,6 +48,9 @@
   let defaultBootMemoryGiB = 4;
   let defaultBootCPUs = 4;
   let hostLimits = { ramGiB: 0, availRamGiB: 0, hasAvailRam: false, cpus: 0 };
+  let hostCPUFlags = { known: false, avx2: false, avx512f: false };
+  let pendingFlagsConflict = null;
+  let flagsModalBusy = false;
   let systemThemeOverride = "";
   let themeEventReceived = false;
   const lightMedia = window.matchMedia("(prefers-color-scheme: light)");
@@ -343,6 +346,106 @@
       sel.appendChild(opt);
     }
     syncCommonFlagsPreset();
+    syncCompileFlagsHint();
+  }
+
+  function syncCompileFlagsHint() {
+    const el = $("compileFlagsHint");
+    const inp = $("commonFlags");
+    if (!el || !inp) return;
+    const raw = inp.value.trim();
+    const notes = [];
+    let isWarn = false;
+    const hasTok = (tok) => raw.split(/\s+/).includes(tok);
+    if (hasTok("-march=x86-64-v4") && hostCPUFlags.known && !hostCPUFlags.avx512f) {
+      notes.push("Host CPU lacks AVX-512F; -march=x86-64-v4 binaries will crash with SIGILL.");
+      isWarn = true;
+    } else if (hasTok("-march=x86-64-v3") && hostCPUFlags.known && !hostCPUFlags.avx2) {
+      notes.push("Host CPU lacks AVX2; -march=x86-64-v3 binaries will crash with SIGILL.");
+      isWarn = true;
+    }
+    if (hasTok("-march=native")) {
+      if ($("useKVM") && !$("useKVM").checked) {
+        notes.push("-march=native with KVM off compiles for QEMU's emulated CPU, not your host CPU.");
+        isWarn = true;
+      } else {
+        notes.push("Images built with -march=native may not boot on older CPUs.");
+      }
+    }
+    if (notes.length === 0) {
+      el.hidden = true;
+      el.textContent = "";
+      el.classList.remove("low-space");
+      return;
+    }
+    el.hidden = false;
+    el.textContent = notes.join(" ");
+    el.classList.toggle("low-space", isWarn);
+  }
+
+  function closeFlagsConflictModal(restoreFocus = false) {
+    const modal = $("flags-conflict-modal");
+    if (modal) modal.hidden = true;
+    pendingFlagsConflict = null;
+    flagsModalBusy = false;
+    if ($("btn-flags-revert")) $("btn-flags-revert").disabled = false;
+    if ($("btn-flags-clean-build")) {
+      $("btn-flags-clean-build").disabled = false;
+      $("btn-flags-clean-build").textContent = "Clean Artifacts & Start Afresh";
+    }
+    if ($("flags-modal-error")) {
+      $("flags-modal-error").hidden = true;
+      $("flags-modal-error").textContent = "";
+    }
+    if (restoreFocus && $("btn-build") && !$("btn-build").disabled) {
+      $("btn-build").focus();
+    }
+  }
+
+  function openFlagsConflictModal(cfg, conflict) {
+    const modal = $("flags-conflict-modal");
+    if (!modal) return;
+    pendingFlagsConflict = { cfg, conflict };
+    const changed = $("flags-modal-changed");
+    if (changed) {
+      const fields = Array.isArray(conflict.changedFields) && conflict.changedFields.length > 0
+        ? conflict.changedFields.join(", ")
+        : "compile settings";
+      changed.textContent = `Changed: ${fields}.`;
+    }
+    const list = $("flags-modal-cleanup-list");
+    if (list) {
+      list.textContent = "";
+      if (conflict.workspaceExists) {
+        const li = document.createElement("li");
+        li.textContent = "Stage 0 workspace.img (chroots, releases, OSTree, internal binpkgs)";
+        list.appendChild(li);
+      }
+      if (conflict.hostBinpkgsCount > 0) {
+        const li = document.createElement("li");
+        li.textContent = `Host binpkgs: ${conflict.hostBinpkgsPath} (${conflict.hostBinpkgsCount} files, ${formatBytes(conflict.hostBinpkgsBytes)})`;
+        list.appendChild(li);
+      }
+    }
+    modal.hidden = false;
+    if ($("btn-flags-revert")) $("btn-flags-revert").focus();
+  }
+
+  function applyCompileSettings(cs) {
+    const s = cs || {};
+    $("commonFlags").value = s.commonFlags || "";
+    syncCommonFlagsPreset();
+    $("extraUse").value = s.extraUse || "";
+    $("cpuFlagsX86").value = s.cpuFlagsX86 || "";
+    $("portageFeatures").value = s.portageFeatures || "";
+    extraPackagesByFlavor = {};
+    if (s.extraPackages && typeof s.extraPackages === "object") {
+      for (const [k, v] of Object.entries(s.extraPackages)) {
+        if (String(v || "").trim() !== "") extraPackagesByFlavor[k] = String(v).trim();
+      }
+    }
+    renderExtraPkgFlavors();
+    syncCompileFlagsHint();
   }
 
   function syncStageFlags() {
@@ -698,19 +801,8 @@
     $("skipImages").checked = !!cfg.skipImages;
     $("verbose").checked = !!cfg.verbose;
     $("seederFsSync").checked = !!cfg.seederFsSync;
-    $("commonFlags").value = cfg.commonFlags || "";
-    syncCommonFlagsPreset();
-    $("extraUse").value = cfg.extraUse || "";
-    $("cpuFlagsX86").value = cfg.cpuFlagsX86 || "";
+    applyCompileSettings(cfg);
     $("makeOpts").value = cfg.makeOpts || "";
-    $("portageFeatures").value = cfg.portageFeatures || "";
-    extraPackagesByFlavor = {};
-    if (cfg.extraPackages && typeof cfg.extraPackages === "object") {
-      for (const [k, v] of Object.entries(cfg.extraPackages)) {
-        if (String(v || "").trim() !== "") extraPackagesByFlavor[k] = String(v).trim();
-      }
-    }
-    renderExtraPkgFlavors();
     $("gitRepo").value = cfg.gitRepo || "";
     $("gitBranch").value = cfg.gitBranch || "";
     $("localRepoPath").value = cfg.localRepoPath || "";
@@ -736,6 +828,7 @@
     $("diskSizeGiB").value = cfg.diskSizeGiB || defaultDiskSizeGiB;
     $("unsafeDiskCache").checked = cfg.diskCacheMode === "unsafe";
     $("useKVM").checked = cfg.useKVM !== false;
+    syncCompileFlagsHint();
     $("cacheDir").value = cfg.cacheDir || "";
     $("outputDir").value = cfg.outputDir || "";
     syncVMKnobs();
@@ -760,6 +853,12 @@
     qemuInstallHint = pf.qemuInstallHint || "";
     swtpmAvailable = !!pf.swtpmAvailable;
     bridgeHelperPath = pf.bridgeHelperPath || "";
+    hostCPUFlags = {
+      known: !!pf.hostCPUFlagsKnown,
+      avx2: !!pf.hostHasAVX2,
+      avx512f: !!pf.hostHasAVX512F,
+    };
+    syncCompileFlagsHint();
     syncStage0Controls();
     syncBootControls();
     setHostLimits(pf);
@@ -1750,13 +1849,8 @@
       }
     });
 
-    const startStage0 = async (action, fn) => {
+    const launchStage0 = async (action, cfg, fn) => {
       if (buildRunning || cleanRunning) return;
-      const cfg = readForm();
-      if (action === "build" && cfg.subcommand !== "images" && cfg.flavors.length === 0) {
-        appendLineTo($("terminal"), "[error] Select at least one flavor.");
-        return;
-      }
       $("summary-card").hidden = true;
       setBuildRunning(true, action);
       try {
@@ -1766,6 +1860,70 @@
         appendLineTo($("terminal"), `[error] ${err}`);
       }
     };
+
+    const startStage0 = async (action, fn) => {
+      if (buildRunning || cleanRunning) return;
+      const cfg = readForm();
+      if (action === "build" && cfg.subcommand !== "images" && cfg.flavors.length === 0) {
+        appendLineTo($("terminal"), "[error] Select at least one flavor.");
+        return;
+      }
+      if (action === "build" && goApp().CheckCompileFlagsConflict) {
+        try {
+          const conflict = await goApp().CheckCompileFlagsConflict(cfg);
+          if (conflict && conflict.hasConflict) {
+            openFlagsConflictModal(cfg, conflict);
+            return;
+          }
+        } catch (err) {
+          appendLineTo($("terminal"), `[error] Failed to check compile settings: ${err}`);
+          return;
+        }
+      }
+      await launchStage0(action, cfg, fn);
+    };
+
+    $("btn-flags-revert").addEventListener("click", () => {
+      if (flagsModalBusy || !pendingFlagsConflict) return;
+      const prev = pendingFlagsConflict.conflict.previous;
+      applyCompileSettings(prev);
+      closeFlagsConflictModal(true);
+      appendLineTo($("terminal"), "[ui] Reverted compile settings to match existing build artifacts.");
+    });
+    $("btn-flags-clean-build").addEventListener("click", async () => {
+      if (flagsModalBusy || !pendingFlagsConflict) return;
+      const { cfg } = pendingFlagsConflict;
+      flagsModalBusy = true;
+      $("btn-flags-revert").disabled = true;
+      $("btn-flags-clean-build").disabled = true;
+      $("btn-flags-clean-build").textContent = "Cleaning…";
+      try {
+        await goApp().CleanForCompileFlagsChange(cfg);
+        closeFlagsConflictModal();
+        resetWorkspaceCacheState();
+        refreshCleanupUsage();
+        refreshWorkspaceCaches();
+        $("resume").checked = false;
+        cfg.resume = false;
+        appendLineTo($("terminal"), "[ui] Cleaned existing artifacts; starting a fresh build.");
+        await launchStage0("build", cfg, (c) => goApp().StartBuild(c));
+      } catch (err) {
+        flagsModalBusy = false;
+        $("btn-flags-revert").disabled = false;
+        $("btn-flags-clean-build").disabled = false;
+        $("btn-flags-clean-build").textContent = "Clean Artifacts & Start Afresh";
+        if ($("flags-modal-error")) {
+          $("flags-modal-error").hidden = false;
+          $("flags-modal-error").textContent = `Cleanup failed: ${err}`;
+        }
+        appendLineTo($("terminal"), `[error] Cleanup failed: ${err}`);
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && pendingFlagsConflict && !flagsModalBusy) {
+        closeFlagsConflictModal(true);
+      }
+    });
 
     $("btn-build").addEventListener("click", () => startStage0("build", (cfg) => goApp().StartBuild(cfg)));
     $("btn-check").addEventListener("click", () => startStage0("check", (cfg) => goApp().RunEnvCheck(cfg)));
@@ -1928,8 +2086,13 @@
     $("commonFlagsPreset").addEventListener("change", () => {
       const val = $("commonFlagsPreset").value;
       if (val) $("commonFlags").value = val;
+      syncCompileFlagsHint();
     });
-    $("commonFlags").addEventListener("input", syncCommonFlagsPreset);
+    $("commonFlags").addEventListener("input", () => {
+      syncCommonFlagsPreset();
+      syncCompileFlagsHint();
+    });
+    $("useKVM").addEventListener("change", syncCompileFlagsHint);
     $("extraPkgFlavor").addEventListener("change", () => {
       const sel = $("extraPkgFlavor");
       $("extraPkgInput").value = extraPackagesByFlavor[sel.value] || "";
