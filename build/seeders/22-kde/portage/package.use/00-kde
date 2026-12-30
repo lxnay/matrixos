@@ -3,6 +3,3 @@ gui-apps/sddm systemd -elogind
 kde-plasma/kwin lock
 kde-plasma/discover firmware flatpak snap -telemetry -webengine
 media-libs/libmediaart -gtk qt6
-
-# Required by firefox with USE=system-libvpx
-media-libs/libvpx postproc
