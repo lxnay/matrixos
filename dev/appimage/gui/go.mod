@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/godbus/dbus/v5 v5.1.0
 	github.com/wailsapp/wails/v2 v2.13.0
-	golang.org/x/sys v0.48.0
+	golang.org/x/sys v0.51.0
 	matrixos v0.0.0
 )
 
