@@ -300,14 +300,11 @@
             <span id="boot-cpu-cap" class="knob-cap"></span>
           </div>
           <label class="inline-check"><input type="checkbox" id="bootUseKVM" checked> Use KVM acceleration</label>
-          <label class="inline-check">
-            <input type="checkbox" id="bootSnapshot" checked>
+          <label id="bootSnapshotLabel" class="inline-check">
+            <input type="checkbox" id="bootSnapshot" aria-describedby="bootSnapshotHint" checked>
             Discard writes on exit (RAM snapshot, preserves image hash)
           </label>
-          <label class="inline-check">
-            <input type="checkbox" id="convertCompress" checked>
-            Compress QCOW2 output (smaller file)
-          </label>
+          <div id="bootSnapshotHint" class="field-hint" hidden></div>
           <details class="vm-extra-details" id="bootAdvanced">
             <summary>VM Hardware &amp; Network Options</summary>
             <div class="collapsible-body">
@@ -366,8 +363,13 @@
 
         <div class="run-bar">
           <button id="btn-boot-start" class="btn btn-primary">Boot Image</button>
-          <button type="button" id="btn-boot-convert" class="btn btn-secondary" disabled>Convert to QCOW2</button>
           <button id="btn-boot-stop" class="btn btn-danger" disabled>Stop VM</button>
+          <span class="shell-sep" aria-hidden="true"></span>
+          <button type="button" id="btn-boot-convert" class="btn btn-secondary" disabled>Convert to QCOW2</button>
+          <label id="convertCompressLabel" class="inline-check run-bar-check is-disabled">
+            <input type="checkbox" id="convertCompress" checked disabled>
+            Compress QCOW2
+          </label>
           <span id="boot-state" class="run-state">Idle</span>
         </div>
 

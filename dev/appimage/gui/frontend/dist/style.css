@@ -219,6 +219,10 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .checks-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
 .checks-stack { display: flex; flex-direction: column; justify-content: center; gap: 6px; }
 .inline-check { display: flex; align-items: center; gap: 6px; margin-top: 6px; cursor: pointer; }
+.inline-check.is-disabled { opacity: 0.6; cursor: not-allowed; }
+.inline-check.is-disabled input:disabled { cursor: not-allowed; }
+.run-bar-check { margin-top: 0; font-size: 12px; white-space: nowrap; }
+#bootSnapshotHint { margin-top: 2px; margin-left: 20px; }
 .align-end { align-self: flex-end; padding-bottom: 8px; }
 .danger-check { color: var(--err-text); font-weight: 600; margin-top: 10px; }
 .card-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
@@ -302,8 +306,9 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 
 .run-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;

@@ -993,7 +993,6 @@
     const missingHint = !qemuFound && qemuInstallHint ? `Install QEMU first: ${qemuInstallHint}` : "";
     $("btn-boot-start").disabled = busy || !qemuFound;
     $("btn-boot-start").title = missingHint;
-    $("btn-boot-convert").disabled = busy || !qemuImgFound || !isConvertibleImagePath($("bootImageSelect").value);
     $("btn-boot-stop").disabled = !(bootRunning || convertRunning);
     $("btn-boot-stop").textContent = convertRunning ? "Stop" : "Stop VM";
     $("bootImageSelect").disabled = busy;
@@ -1031,14 +1030,9 @@
     $("bootCPUs").disabled = busy;
     $("bootSSHPort").disabled = busy || !isUserNet;
     $("bootUseKVM").disabled = busy;
-    $("convertCompress").disabled = busy || !qemuImgFound;
     $("btn-boot-refresh").disabled = busy;
     $("btn-boot-browse").disabled = busy;
-    if (busy) {
-      $("bootSnapshot").disabled = true;
-    } else {
-      syncBootSnapshotControl();
-    }
+    syncBootSnapshotControl();
     $("boot-state").textContent = convertRunning ? "Converting..." : (bootRunning ? "Running" : "Idle");
   }
 
@@ -1280,21 +1274,55 @@
   }
 
   function syncBootSnapshotControl() {
+    const busy = bootRunning || convertRunning || convertPending;
     const snap = $("bootSnapshot");
+    const snapLabel = $("bootSnapshotLabel");
+    const snapHint = $("bootSnapshotHint");
     const warn = $("boot-disk-warn");
     const val = $("bootImageSelect").value;
     const isDisk = isPhysicalDiskPath(val);
-    const lockSnap = isCompressedBootImage(val) || isDisk;
+    const isCompressed = isCompressedBootImage(val);
+    const lockSnap = isCompressed || isDisk;
+    const lockReason = isDisk
+      ? "Locked on for physical drives so a test VM cannot modify a host disk."
+      : (isCompressed
+        ? "Locked on for compressed images (decompressed to a temporary cache). Convert to QCOW2 or select an uncompressed .img to persist writes."
+        : "");
     if (snap) {
       if (lockSnap) {
         snap.checked = true;
         snap.disabled = true;
-      } else if (!bootRunning && !convertRunning) {
-        snap.disabled = false;
+      } else {
+        snap.disabled = busy;
       }
     }
+    if (snapLabel) {
+      snapLabel.title = lockReason;
+      snapLabel.classList.toggle("is-disabled", lockSnap || busy);
+    }
+    if (snapHint) {
+      snapHint.hidden = !lockReason;
+      snapHint.textContent = lockReason;
+    }
+    const convertible = isConvertibleImagePath(val);
+    const canConvert = !busy && qemuImgFound && convertible;
+    const convReason = !qemuImgFound
+      ? (qemuInstallHint ? `Install qemu-img first: ${qemuInstallHint}` : "qemu-img is not installed on this host.")
+      : (!convertible
+        ? `Select a .img or compressed raw image (${COMPRESSED_RAW_EXTS.join(", ")}) to convert to QCOW2.`
+        : "Apply zlib compression when converting to QCOW2 (smaller file, slower conversion).");
     const convBtn = $("btn-boot-convert");
-    if (convBtn) convBtn.disabled = bootRunning || convertRunning || convertPending || !qemuImgFound || !isConvertibleImagePath(val);
+    if (convBtn) {
+      convBtn.disabled = !canConvert;
+      convBtn.title = !canConvert && !busy ? convReason : "";
+    }
+    const compEl = $("convertCompress");
+    if (compEl) compEl.disabled = !canConvert;
+    const compLabel = $("convertCompressLabel");
+    if (compLabel) {
+      compLabel.classList.toggle("is-disabled", !canConvert);
+      compLabel.title = !busy ? convReason : "";
+    }
     if (!warn) return;
     if (!isDisk) {
       warn.hidden = true;
