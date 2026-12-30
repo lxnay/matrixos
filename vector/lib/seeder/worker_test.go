@@ -2,6 +2,7 @@ package seeder
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -2204,19 +2205,35 @@ func TestSetupChrootDirs_CreatesPhasesDirAndCallsSetupDevDir(t *testing.T) {
 	}
 }
 
-func TestSetupChrootDirs_SkipsCloneIfDevDirExists(t *testing.T) {
+func TestSetupChrootDirs_RefreshesExistingDevDir(t *testing.T) {
 	tmp := t.TempDir()
+	chrootDevDir := filepath.Join(tmp, "matrixos")
+	staleFile := filepath.Join(chrootDevDir, "stale.txt")
+	if err := os.MkdirAll(chrootDevDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleFile, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	origRemove := removeDirUserNS
+	t.Cleanup(func() { removeDirUserNS = origRemove })
+	var removed string
+	removeDirUserNS = func(target string, _ filesystems.RemoveDirOptions) error {
+		removed = target
+		return os.RemoveAll(target)
+	}
 
 	mr := runner.NewMockRunner()
 	cfg := workerTestConfig()
 	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
 	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	cfg.Items["Seeder.UseLocalGitRepoInsideChroot"] = []string{"true"}
+	cfg.Bools["Seeder.UseLocalGitRepoInsideChroot"] = true
+	cfg.Items["Seeder.GitCloneArgs"] = []string{"--depth 1"}
+	cfg.Items["matrixOS.Root"] = []string{"/dev/toolkit"}
 	cfg.Items["Seeder.DeleteDotGitFromGitRepo"] = []string{"false"}
 	cfg.Bools["Seeder.DeleteDotGitFromGitRepo"] = false
-
-	// Pre-create the dev dir so clone is skipped.
-	chrootDevDir := filepath.Join(tmp, "matrixos")
-	os.MkdirAll(chrootDevDir, 0755)
 
 	sd := &Seeder{
 		SeederConfig: NewSeederConfig(cfg),
@@ -2230,9 +2247,131 @@ func TestSetupChrootDirs_SkipsCloneIfDevDirExists(t *testing.T) {
 		t.Fatalf("SetupChrootDirs: %v", err)
 	}
 
-	// No runner calls expected (clone skipped).
+	if removed != chrootDevDir {
+		t.Fatalf("removeDirUserNS target = %q, want %q", removed, chrootDevDir)
+	}
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale file %s to be removed, stat err=%v", staleFile, err)
+	}
+	if len(mr.Calls) != 1 || mr.Calls[0].Name != "git" || mr.Calls[0].Args[0] != "clone" {
+		t.Fatalf("expected git clone call after refresh, got %+v", mr.Calls)
+	}
+	if got := mr.Calls[0].Args[len(mr.Calls[0].Args)-1]; got != chrootDevDir {
+		t.Fatalf("git clone destination = %q, want %q", got, chrootDevDir)
+	}
+}
+
+func TestSetupChrootDirs_PropagatesRemoveError(t *testing.T) {
+	tmp := t.TempDir()
+	chrootDevDir := filepath.Join(tmp, "matrixos")
+	if err := os.MkdirAll(chrootDevDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	origRemove := removeDirUserNS
+	t.Cleanup(func() { removeDirUserNS = origRemove })
+	sentinel := errors.New("remove failed")
+	removeDirUserNS = func(string, filesystems.RemoveDirOptions) error {
+		return sentinel
+	}
+
+	mr := runner.NewMockRunner()
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	cfg.Items["Seeder.UseLocalGitRepoInsideChroot"] = []string{"true"}
+	cfg.Bools["Seeder.UseLocalGitRepoInsideChroot"] = true
+	cfg.Items["matrixOS.Root"] = []string{"/dev/toolkit"}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner:       mr.Run,
+		chrootRunner: mr.ChrootRun,
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&bytes.Buffer{})
+
+	err := sd.SetupChrootDirs(tmp)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error, got %v", err)
+	}
 	if len(mr.Calls) != 0 {
-		t.Errorf("expected 0 runner calls, got %d", len(mr.Calls))
+		t.Fatalf("expected no git clone after remove failure, got %+v", mr.Calls)
+	}
+}
+
+func TestSetupChrootDirs_RefusesUnsafeDevDir(t *testing.T) {
+	origRemove := removeDirUserNS
+	t.Cleanup(func() { removeDirUserNS = origRemove })
+	removeCalled := false
+	removeDirUserNS = func(string, filesystems.RemoveDirOptions) error {
+		removeCalled = true
+		return nil
+	}
+
+	for _, bad := range []string{"/", ".", "/../escape"} {
+		t.Run(bad, func(t *testing.T) {
+			tmp := t.TempDir()
+			mr := runner.NewMockRunner()
+			cfg := workerTestConfig()
+			cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+			cfg.Items["matrixOS.DefaultRoot"] = []string{bad}
+			sd := &Seeder{
+				SeederConfig: NewSeederConfig(cfg),
+				runner:       mr.Run,
+				chrootRunner: mr.ChrootRun,
+			}
+			sd.SetStdout(&bytes.Buffer{})
+			sd.SetStderr(&bytes.Buffer{})
+
+			err := sd.SetupChrootDirs(tmp)
+			if err == nil || !strings.Contains(err.Error(), "unsafe chroot dev dir") {
+				t.Fatalf("SetupChrootDirs(%q) err = %v, want unsafe chroot dev dir error", bad, err)
+			}
+			if removeCalled || len(mr.Calls) != 0 {
+				t.Fatalf("expected no remove or git calls for %q (remove=%v, calls=%+v)", bad, removeCalled, mr.Calls)
+			}
+		})
+	}
+}
+
+func TestSetupChrootDirs_RefusesSymlinkDevDir(t *testing.T) {
+	tmp := t.TempDir()
+	outside := t.TempDir()
+	sentinel := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	chrootDevDir := filepath.Join(tmp, "matrixos")
+	if err := os.Symlink(outside, chrootDevDir); err != nil {
+		t.Fatal(err)
+	}
+
+	mr := runner.NewMockRunner()
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	cfg.Items["Seeder.UseLocalGitRepoInsideChroot"] = []string{"true"}
+	cfg.Bools["Seeder.UseLocalGitRepoInsideChroot"] = true
+	cfg.Items["matrixOS.Root"] = []string{"/dev/toolkit"}
+
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner:       mr.Run,
+		chrootRunner: mr.ChrootRun,
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&bytes.Buffer{})
+
+	err := sd.SetupChrootDirs(tmp)
+	if err == nil || !strings.Contains(err.Error(), "refusing to remove symlink") {
+		t.Fatalf("expected symlink refusal error, got %v", err)
+	}
+	if _, statErr := os.Stat(sentinel); statErr != nil {
+		t.Fatalf("symlink target was damaged: %v", statErr)
+	}
+	if len(mr.Calls) != 0 {
+		t.Fatalf("expected no git clone after symlink refusal, got %+v", mr.Calls)
 	}
 }
 

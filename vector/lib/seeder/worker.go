@@ -81,10 +81,12 @@ func (s *Seeder) SeederDoneFlagFile(name, chrootDir string) (string, error) {
 	return filepath.Join(base, prefix+"_"+name), nil
 }
 
+var removeDirUserNS = filesystems.RemoveDirUserNS
+
 // RemoveChrootDir removes an existing chroot directory tree safely,
 // handling rootless subuid-owned files via user namespace when needed.
 func (s *Seeder) RemoveChrootDir(chrootDir string) error {
-	return filesystems.RemoveDirUserNS(chrootDir, filesystems.RemoveDirOptions{
+	return removeDirUserNS(chrootDir, filesystems.RemoveDirOptions{
 		Stdout: s.Stdout(),
 		Stderr: s.Stderr(),
 	})
@@ -790,7 +792,8 @@ func (s *Seeder) cleanDevDirGitDir(chrootDevDir string) error {
 }
 
 // SetupChrootDirs creates the seeder phase directories inside the chroot
-// and clones the dev toolkit if it does not already exist.
+// and refreshes (removes and re-clones) the dev toolkit so derived seeds
+// and --resume runs always execute the current repository scripts and configs.
 func (s *Seeder) SetupChrootDirs(chrootDir string) error {
 	// Create phases state dir.
 	stateDir, err := s.PhasesStateDir()
@@ -802,17 +805,34 @@ func (s *Seeder) SetupChrootDirs(chrootDir string) error {
 		return fmt.Errorf("error creating phases dir %s: %w", phasesDir, err)
 	}
 
-	// Clone the dev toolkit into the chroot.
+	// Resolve and validate the dev toolkit path inside the chroot.
 	defaultDevDir, err := s.DefaultDevDir()
 	if err != nil {
 		return err
 	}
-	chrootDevDir := filepath.Join(chrootDir, defaultDevDir)
+	cleanChroot := filepath.Clean(chrootDir)
+	chrootDevDir := filepath.Clean(filepath.Join(cleanChroot, defaultDevDir))
+	rel, err := filepath.Rel(cleanChroot, chrootDevDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("refusing unsafe chroot dev dir %q outside chroot %q", chrootDevDir, cleanChroot)
+	}
 
-	if !filesystems.DirectoryExists(chrootDevDir) {
-		if err := s.setupDevDir(chrootDevDir); err != nil {
-			return fmt.Errorf("error setting up dev dir: %w", err)
+	// Refresh any existing dev toolkit directory (e.g. inherited from an older
+	// bedrock snapshot) using rootless-safe removal before re-cloning.
+	if _, err := os.Lstat(chrootDevDir); err == nil {
+		s.Print("Refreshing existing dev dir %s ...\n", chrootDevDir)
+		if err := removeDirUserNS(chrootDevDir, filesystems.RemoveDirOptions{
+			Stdout: s.Stdout(),
+			Stderr: s.Stderr(),
+		}); err != nil {
+			return fmt.Errorf("error removing existing dev dir %s: %w", chrootDevDir, err)
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("error stating dev dir %s: %w", chrootDevDir, err)
+	}
+
+	if err := s.setupDevDir(chrootDevDir); err != nil {
+		return fmt.Errorf("error setting up dev dir: %w", err)
 	}
 
 	// Maybe delete .git directory.
