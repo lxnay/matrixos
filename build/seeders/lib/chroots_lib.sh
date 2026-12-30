@@ -71,6 +71,8 @@ chroots_lib.setup() {
     echo "Memory limit (cgroup v2): $(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo 'N/A')" >&2
     echo "CPU quota (cgroup v2): $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo 'N/A')" >&2
     echo "CPU set (cgroup v2): $(cat /sys/fs/cgroup/cpuset.cpus.effective 2>/dev/null || echo 'N/A')" >&2
+
+    chroots_lib.apply_make_conf_overrides
 }
 
 _get_phase_path() {
@@ -217,8 +219,105 @@ chroots_lib.default_buildenv_bootstrap() {
         echo "${etcportage} is not a valid directory symlink." >&2
         return 1
     fi
+    chroots_lib.apply_make_conf_overrides
     # Setup and validate matrixos-private.
     chroots_lib.validate_matrixos_private
+}
+
+chroots_lib._validate_make_conf_val() {
+    local name="${1}"
+    local val="${2}"
+    case "${val}" in
+        *$'\n'*|*$'\r'*|*'$'*|*'`'*|*'"'*|*"'"*|*'\'*|*';'*|*'|'*|*'&'*|*'<'*|*'>'*|*'('*|*')'*|*'{'*|*'}'*)
+            echo "${0}: invalid ${name}: contains disallowed shell metacharacter" >&2
+            return 1
+            ;;
+    esac
+}
+
+chroots_lib._validate_extra_packages_val() {
+    local name="${1}"
+    local val="${2}"
+    case "${val}" in
+        *$'\n'*|*$'\r'*|*'$'*|*'`'*|*'"'*|*"'"*|*'\'*|*';'*|*'|'*|*'&'*|*'('*|*')'*|*'{'*|*'}'*)
+            echo "${0}: invalid ${name}: contains disallowed shell metacharacter" >&2
+            return 1
+            ;;
+    esac
+}
+
+chroots_lib.apply_make_conf_overrides() {
+    local target="${1:-/etc/portage/make.conf}"
+    if [ ! -f "${target}" ] || [ ! -w "${target}" ]; then
+        return 0
+    fi
+    local has_block=0
+    if grep -q '^# BEGIN matrixos-seeder-overrides$' "${target}" 2>/dev/null; then
+        has_block=1
+    fi
+    local cf="${SEEDER_COMMON_FLAGS:-}"
+    local eu="${SEEDER_EXTRA_USE:-}"
+    local cpu="${SEEDER_CPU_FLAGS_X86:-}"
+    local pf="${SEEDER_PORTAGE_FEATURES:-}"
+    if [ "${has_block}" -eq 0 ] && [ -z "${cf}" ] && [ -z "${eu}" ] && [ -z "${cpu}" ] && [ -z "${pf}" ]; then
+        return 0
+    fi
+
+    if [ -n "${cf}" ] && ! chroots_lib._validate_make_conf_val "SEEDER_COMMON_FLAGS" "${cf}"; then return 1; fi
+    if [ -n "${eu}" ] && ! chroots_lib._validate_make_conf_val "SEEDER_EXTRA_USE" "${eu}"; then return 1; fi
+    if [ -n "${cpu}" ] && ! chroots_lib._validate_make_conf_val "SEEDER_CPU_FLAGS_X86" "${cpu}"; then return 1; fi
+    if [ -n "${pf}" ] && ! chroots_lib._validate_make_conf_val "SEEDER_PORTAGE_FEATURES" "${pf}"; then return 1; fi
+
+    local real_target="${target}"
+    if command -v readlink >/dev/null 2>&1; then
+        local resolved=""
+        resolved="$(readlink -f "${target}" 2>/dev/null || true)"
+        if [ -n "${resolved}" ]; then
+            real_target="${resolved}"
+        fi
+    fi
+
+    local tmp_file=""
+    tmp_file="$(mktemp "$(dirname "${real_target}")/.make.conf.XXXXXX")"
+    if ! awk '
+        /^# BEGIN matrixos-seeder-overrides$/ { skip=1; next }
+        /^# END matrixos-seeder-overrides$/ { skip=0; next }
+        !skip { print }
+    ' "${real_target}" > "${tmp_file}"; then
+        rm -f "${tmp_file}"
+        return 1
+    fi
+
+    if [ -n "${cf}" ] || [ -n "${eu}" ] || [ -n "${cpu}" ] || [ -n "${pf}" ]; then
+        if ! {
+            echo "# BEGIN matrixos-seeder-overrides"
+            if [ -n "${cf}" ]; then
+                printf 'COMMON_FLAGS="%s"\n' "${cf}"
+                echo 'CFLAGS="${COMMON_FLAGS}"'
+                echo 'CXXFLAGS="${COMMON_FLAGS}"'
+                echo 'FCFLAGS="${COMMON_FLAGS}"'
+                echo 'FFLAGS="${COMMON_FLAGS}"'
+            fi
+            if [ -n "${eu}" ]; then
+                printf 'USE="%s %s"\n' '${USE}' "${eu}"
+            fi
+            if [ -n "${cpu}" ]; then
+                printf 'CPU_FLAGS_X86="%s"\n' "${cpu}"
+            fi
+            if [ -n "${pf}" ]; then
+                printf 'FEATURES="%s %s"\n' '${FEATURES}' "${pf}"
+            fi
+            echo "# END matrixos-seeder-overrides"
+        } >> "${tmp_file}"; then
+            rm -f "${tmp_file}"
+            return 1
+        fi
+    fi
+    chmod 0644 "${tmp_file}"
+    if ! mv -f "${tmp_file}" "${real_target}"; then
+        rm -f "${tmp_file}"
+        return 1
+    fi
 }
 
 chroots_lib.default_build_everything() {
@@ -234,6 +333,29 @@ chroots_lib.default_build_everything() {
     local packages=()
     # Read the file, skip comments and spaces.
     readarray -t packages < <(grep -vE '^[[:space:]]*($|#)' "${package_list_path}")
+    if [ -n "${SEEDER_EXTRA_PACKAGES:-}" ]; then
+        chroots_lib._validate_extra_packages_val "SEEDER_EXTRA_PACKAGES" "${SEEDER_EXTRA_PACKAGES}" || return 1
+        local extra_pkgs=()
+        read -ra extra_pkgs <<< "${SEEDER_EXTRA_PACKAGES}"
+        local ep="" existing="" dup=0
+        for ep in "${extra_pkgs[@]}"; do
+            if [[ "${ep}" == -* ]]; then
+                echo "${0}: invalid SEEDER_EXTRA_PACKAGES token '${ep}': flags starting with '-' are not allowed" >&2
+                return 1
+            fi
+            dup=0
+            for existing in "${packages[@]}"; do
+                if [ "${existing}" = "${ep}" ]; then
+                    dup=1
+                    break
+                fi
+            done
+            if [ "${dup}" -eq 0 ]; then
+                echo ">> [extra] ${ep}"
+                packages+=( "${ep}" )
+            fi
+        done
+    fi
     echo "Building the package list, containing:"
     local p=
     for p in "${packages[@]}"; do
@@ -530,9 +652,15 @@ chroots_lib.generic_build() {
     local common_args
     read -ra common_args <<< "$(chroots_lib.emerge_common_args "${num_procs}")"
 
+    local makeopts="-j${num_procs} -l${num_procs}"
+    if [ -n "${SEEDER_MAKEOPTS:-}" ]; then
+        chroots_lib._validate_make_conf_val "SEEDER_MAKEOPTS" "${SEEDER_MAKEOPTS}" || return 1
+        makeopts="${SEEDER_MAKEOPTS}"
+    fi
+
     echo ">> emerge" "${common_args[@]}" "${@}"
     FEATURES="$(chroots_lib._seeder_features)" \
-    MAKEOPTS="-j${num_procs} -l${num_procs}" \
+    MAKEOPTS="${makeopts}" \
     NINJAOPTS="-j${num_procs} -l${num_procs}" \
         emerge "${common_args[@]}" "${@}"
 }
@@ -545,9 +673,15 @@ chroots_lib.generic_forced_rebuild() {
     local common_args
     read -ra common_args <<< "$(chroots_lib.emerge_common_rebuild_args "${num_procs}")"
 
+    local makeopts="-j${num_procs} -l${num_procs}"
+    if [ -n "${SEEDER_MAKEOPTS:-}" ]; then
+        chroots_lib._validate_make_conf_val "SEEDER_MAKEOPTS" "${SEEDER_MAKEOPTS}" || return 1
+        makeopts="${SEEDER_MAKEOPTS}"
+    fi
+
     echo ">> emerge (forcing rebuild)" "${common_args[@]}" "${@}"
     FEATURES="$(chroots_lib._seeder_features)" \
-    MAKEOPTS="-j${num_procs} -l${num_procs}" \
+    MAKEOPTS="${makeopts}" \
     NINJAOPTS="-j${num_procs} -l${num_procs}" \
         emerge "${common_args[@]}" "${@}"
 }

@@ -892,11 +892,43 @@ func (s *Seeder) runInChroot(opts *SeedOptions, execName string, args []string, 
 	env = config.FilterEnvKey(env, "SEEDER_MAX_MEM_GIB")
 	env = config.FilterEnvKey(env, "SEEDER_FS_SYNC")
 	env = config.FilterEnvKey(env, "NOSYNC_CHROOT_BIN")
+	env = config.FilterEnvKey(env, "SEEDER_COMMON_FLAGS")
+	env = config.FilterEnvKey(env, "SEEDER_EXTRA_USE")
+	env = config.FilterEnvKey(env, "SEEDER_CPU_FLAGS_X86")
+	env = config.FilterEnvKey(env, "SEEDER_MAKEOPTS")
+	env = config.FilterEnvKey(env, "SEEDER_PORTAGE_FEATURES")
+	env = config.FilterEnvKey(env, "SEEDER_EXTRA_PACKAGES")
 	if opts.MaxProcs > 0 {
 		env = append(env, fmt.Sprintf("SEEDER_MAX_PROCS=%d", opts.MaxProcs))
 	}
 	if opts.MaxMemGiB > 0 {
 		env = append(env, fmt.Sprintf("SEEDER_MAX_MEM_GIB=%d", opts.MaxMemGiB))
+	}
+
+	for _, entry := range []struct {
+		envKey string
+		getter func() (string, error)
+	}{
+		{"SEEDER_COMMON_FLAGS", s.CommonFlags},
+		{"SEEDER_EXTRA_USE", s.ExtraUse},
+		{"SEEDER_CPU_FLAGS_X86", s.CpuFlagsX86},
+		{"SEEDER_MAKEOPTS", s.MakeOpts},
+		{"SEEDER_PORTAGE_FEATURES", s.PortageFeatures},
+	} {
+		val, err := entry.getter()
+		if err != nil {
+			return err
+		}
+		if val != "" {
+			env = append(env, entry.envKey+"="+val)
+		}
+	}
+	extraPkgs, err := s.ExtraPackages(opts.Info.Name)
+	if err != nil {
+		return err
+	}
+	if len(extraPkgs) > 0 {
+		env = append(env, "SEEDER_EXTRA_PACKAGES="+strings.Join(extraPkgs, " "))
 	}
 
 	devDir, err := s.DevDir()

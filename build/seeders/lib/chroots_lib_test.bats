@@ -275,6 +275,107 @@ EOF
     [[ "$output" == *"media-libs/mesa media-video/pipewire"* ]]
 }
 
+@test "default_build_everything appends deduplicated SEEDER_EXTRA_PACKAGES and rejects flags" {
+    mkdir -p "${MATRIXOS_DEV_DIR}/build/seeders/22-kde"
+    cat > "${MATRIXOS_DEV_DIR}/build/seeders/22-kde/packages.conf" << 'EOF'
+media-libs/mesa
+EOF
+
+    cat > "${STUB_BIN}/emerge" << 'EOF'
+#!/bin/bash
+echo "EMERGE_CALLED: $*"
+EOF
+    chmod +x "${STUB_BIN}/emerge"
+    echo '#!/bin/bash
+exit 0' > "${STUB_BIN}/env-update"
+    chmod +x "${STUB_BIN}/env-update"
+
+    SEEDER_EXTRA_PACKAGES="media-libs/mesa app-editors/neovim sys-process/fastfetch" \
+        run chroots_lib.default_build_everything "22-kde"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *">> [extra] app-editors/neovim"* ]]
+    [[ "$output" == *">> [extra] sys-process/fastfetch"* ]]
+    [[ "$output" != *">> [extra] media-libs/mesa"* ]]
+    [[ "$output" == *"media-libs/mesa app-editors/neovim sys-process/fastfetch"* ]]
+
+    SEEDER_EXTRA_PACKAGES="--depclean app-editors/neovim" \
+        run chroots_lib.default_build_everything "22-kde"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"flags starting with '-' are not allowed"* ]]
+
+    SEEDER_EXTRA_PACKAGES=">=dev-lang/go-1.27:0::matrixos" \
+        run chroots_lib.default_build_everything "22-kde"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *">> [extra] >=dev-lang/go-1.27:0::matrixos"* ]]
+
+    SEEDER_EXTRA_PACKAGES='$(id)' \
+        run chroots_lib.default_build_everything "22-kde"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"disallowed shell metacharacter"* ]]
+}
+
+@test "apply_make_conf_overrides writes, replaces, strips, and validates" {
+    local mc="${TEST_TMPDIR}/make.conf"
+    cat > "${mc}" << 'EOF'
+COMMON_FLAGS="-O2 -pipe -march=x86-64-v3"
+USE="wayland"
+EOF
+
+    # Unset vars leave file untouched.
+    run chroots_lib.apply_make_conf_overrides "${mc}"
+    [ "$status" -eq 0 ]
+    ! grep -q 'matrixos-seeder-overrides' "${mc}"
+
+    # Initial write.
+    SEEDER_COMMON_FLAGS="-O2 -pipe -march=native" \
+    SEEDER_EXTRA_USE="lto -debug" \
+    SEEDER_CPU_FLAGS_X86="aes avx2" \
+    SEEDER_PORTAGE_FEATURES="ccache" \
+        run chroots_lib.apply_make_conf_overrides "${mc}"
+    [ "$status" -eq 0 ]
+    grep -q 'COMMON_FLAGS="-O2 -pipe -march=native"' "${mc}"
+    grep -q 'USE="${USE} lto -debug"' "${mc}"
+    grep -q 'CPU_FLAGS_X86="aes avx2"' "${mc}"
+    grep -q 'FEATURES="${FEATURES} ccache"' "${mc}"
+
+    # Idempotent replace.
+    SEEDER_COMMON_FLAGS="-O2 -pipe -march=x86-64-v2" \
+        run chroots_lib.apply_make_conf_overrides "${mc}"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^# BEGIN matrixos-seeder-overrides$' "${mc}")" -eq 1 ]
+    grep -q 'COMMON_FLAGS="-O2 -pipe -march=x86-64-v2"' "${mc}"
+    ! grep -q 'CPU_FLAGS_X86=' "${mc}"
+
+    # Clearing all vars removes block cleanly.
+    run chroots_lib.apply_make_conf_overrides "${mc}"
+    [ "$status" -eq 0 ]
+    ! grep -q 'matrixos-seeder-overrides' "${mc}"
+    grep -q 'USE="wayland"' "${mc}"
+
+    # Rejects shell injection.
+    SEEDER_COMMON_FLAGS='-O2 $(id)' \
+        run chroots_lib.apply_make_conf_overrides "${mc}"
+    [ "$status" -ne 0 ]
+}
+
+@test "generic_build respects SEEDER_MAKEOPTS" {
+    cat > "${STUB_BIN}/emerge" << 'EOF'
+#!/bin/bash
+echo "MAKEOPTS=${MAKEOPTS:-}"
+EOF
+    chmod +x "${STUB_BIN}/emerge"
+    echo '#!/bin/bash
+exit 0' > "${STUB_BIN}/env-update"
+    chmod +x "${STUB_BIN}/env-update"
+
+    SEEDER_MAKEOPTS="-j5 -l4" run chroots_lib.generic_build dev-libs/foo
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MAKEOPTS=-j5 -l4"* ]]
+
+    SEEDER_MAKEOPTS='-j2 $(id)' run chroots_lib.generic_build dev-libs/foo
+    [ "$status" -ne 0 ]
+}
+
 # --- rebuild_before_portage_counter error path ---
 
 @test "rebuild_before_portage_counter fails with empty argument" {

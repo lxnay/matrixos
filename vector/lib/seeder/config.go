@@ -3,6 +3,7 @@ package seeder
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -133,6 +134,168 @@ func (c *SeederConfig) FsSync() (bool, error) {
 		return false, nil
 	}
 	return ParseFsSync(v)
+}
+
+// CommonFlagsPreset describes a selectable COMMON_FLAGS preset for UIs and configs.
+type CommonFlagsPreset struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Flags string `json:"flags"`
+}
+
+// CommonFlagsPresets returns the canonical COMMON_FLAGS presets.
+func CommonFlagsPresets() []CommonFlagsPreset {
+	return []CommonFlagsPreset{
+		{ID: "default", Label: "Default (from make.conf)", Flags: ""},
+		{ID: "x86-64-v2", Label: "x86-64-v2 (compat)", Flags: "-O2 -pipe -march=x86-64-v2"},
+		{ID: "x86-64-v3", Label: "x86-64-v3 (AVX2, default)", Flags: "-O2 -pipe -march=x86-64-v3"},
+		{ID: "x86-64-v4", Label: "x86-64-v4 (AVX-512)", Flags: "-O2 -pipe -march=x86-64-v4"},
+		{ID: "native", Label: "native (this CPU only)", Flags: "-O2 -pipe -march=native"},
+	}
+}
+
+var (
+	commonFlagsRe    = regexp.MustCompile(`^[A-Za-z0-9_=.,:/+ -]+$`)
+	extraUseTokRe    = regexp.MustCompile(`^[-+]?[A-Za-z0-9][A-Za-z0-9+_@-]*$`)
+	cpuFlagsX86TokRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	portageFeatTokRe = regexp.MustCompile(`^-?[a-z0-9][a-z0-9_-]*$`)
+	portageSetRe     = regexp.MustCompile(`^@[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	portageAtomRe    = regexp.MustCompile(`^(?:[<>]=?|[=~])?[A-Za-z0-9+_.-]+/[A-Za-z0-9+_.-]+(?::[A-Za-z0-9+_./=-]+)?(?:::[A-Za-z0-9_.-]+)?$`)
+)
+
+func rejectControlChars(field, v string) error {
+	if strings.ContainsAny(v, "\r\n\x00") {
+		return fmt.Errorf("invalid %s: contains forbidden control character", field)
+	}
+	return nil
+}
+
+func validateFlagString(field, v string, re *regexp.Regexp) error {
+	if err := rejectControlChars(field, v); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return nil
+	}
+	if !re.MatchString(trimmed) {
+		return fmt.Errorf("invalid %s %q: contains disallowed characters", field, v)
+	}
+	return nil
+}
+
+func validateTokenList(field, v string, re *regexp.Regexp) error {
+	if err := rejectControlChars(field, v); err != nil {
+		return err
+	}
+	for _, tok := range strings.Fields(v) {
+		if !re.MatchString(tok) {
+			return fmt.Errorf("invalid %s token %q", field, tok)
+		}
+	}
+	return nil
+}
+
+// ValidateCommonFlags validates Seeder.CommonFlags.
+func ValidateCommonFlags(v string) error {
+	return validateFlagString("Seeder.CommonFlags", v, commonFlagsRe)
+}
+
+// ValidateExtraUse validates Seeder.ExtraUse.
+func ValidateExtraUse(v string) error {
+	return validateTokenList("Seeder.ExtraUse", v, extraUseTokRe)
+}
+
+// ValidateCpuFlagsX86 validates Seeder.CpuFlagsX86.
+func ValidateCpuFlagsX86(v string) error {
+	return validateTokenList("Seeder.CpuFlagsX86", v, cpuFlagsX86TokRe)
+}
+
+// ValidateMakeOpts validates Seeder.MakeOpts.
+func ValidateMakeOpts(v string) error {
+	return validateFlagString("Seeder.MakeOpts", v, commonFlagsRe)
+}
+
+// ValidatePortageFeatures validates Seeder.PortageFeatures.
+func ValidatePortageFeatures(v string) error {
+	return validateTokenList("Seeder.PortageFeatures", v, portageFeatTokRe)
+}
+
+// ParseExtraPackages splits, validates, and deduplicates whitespace-separated Portage atoms/sets.
+func ParseExtraPackages(v string) ([]string, error) {
+	if err := rejectControlChars("Seeder.ExtraPackages", v); err != nil {
+		return nil, err
+	}
+	tokens := strings.Fields(v)
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(tokens))
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "-") {
+			return nil, fmt.Errorf("invalid extra package %q: flags starting with '-' are not allowed", tok)
+		}
+		if strings.Contains(tok, "..") {
+			return nil, fmt.Errorf("invalid extra package %q: '..' is not allowed", tok)
+		}
+		if !portageSetRe.MatchString(tok) && !portageAtomRe.MatchString(tok) {
+			return nil, fmt.Errorf("invalid extra package %q: expected category/pkg atom or @set", tok)
+		}
+		if !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	return out, nil
+}
+
+// ValidateExtraPackages validates a whitespace-separated list of Portage atoms/sets.
+func ValidateExtraPackages(v string) error {
+	_, err := ParseExtraPackages(v)
+	return err
+}
+
+func (c *SeederConfig) optionalValidatedItem(key string, validate func(string) error) (string, error) {
+	v, err := c.cfg.GetItem(key)
+	if err != nil {
+		return "", nil
+	}
+	if err := validate(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(v), nil
+}
+
+func (c *SeederConfig) CommonFlags() (string, error) {
+	return c.optionalValidatedItem("Seeder.CommonFlags", ValidateCommonFlags)
+}
+
+func (c *SeederConfig) ExtraUse() (string, error) {
+	return c.optionalValidatedItem("Seeder.ExtraUse", ValidateExtraUse)
+}
+
+func (c *SeederConfig) CpuFlagsX86() (string, error) {
+	return c.optionalValidatedItem("Seeder.CpuFlagsX86", ValidateCpuFlagsX86)
+}
+
+func (c *SeederConfig) MakeOpts() (string, error) {
+	return c.optionalValidatedItem("Seeder.MakeOpts", ValidateMakeOpts)
+}
+
+func (c *SeederConfig) PortageFeatures() (string, error) {
+	return c.optionalValidatedItem("Seeder.PortageFeatures", ValidatePortageFeatures)
+}
+
+func (c *SeederConfig) ExtraPackages(seederName string) ([]string, error) {
+	if seederName == "" {
+		return nil, nil
+	}
+	v, err := c.cfg.GetItem("Seeder.ExtraPackages." + seederName)
+	if err != nil {
+		return nil, nil
+	}
+	return ParseExtraPackages(v)
 }
 
 func (c *SeederConfig) PhasesStateDir() (string, error) {

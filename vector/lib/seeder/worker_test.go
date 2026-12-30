@@ -2907,3 +2907,67 @@ func TestCheckChrootNoSyncDirty(t *testing.T) {
 		}
 	})
 }
+
+func TestRunInChroot_PropagatesCompileFlagsAndExtraPackages(t *testing.T) {
+	cfg := workerTestConfig()
+	items := cfg.Items
+	items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	items["matrixOS.OverlayGitRepo"] = []string{"https://example.com/overlay.git"}
+	items["matrixOS.DefaultPrivateGitRepoPath"] = []string{"/matrixos/private"}
+	items["matrixOS.PrivateGitRepoPath"] = []string{"/srv/private"}
+	items["matrixOS.Root"] = []string{"/srv/build/daily"}
+	items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+	items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
+	items["Seeder.SeedsVersioningCadence"] = []string{"weekly"}
+	items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
+	items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
+	items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+	items["Seeder.CommonFlags"] = []string{"-O2 -pipe -march=native"}
+	s := newTestSeederWithConfig(cfg)
+	items["Seeder.ExtraUse"] = []string{"lto -debug"}
+	items["Seeder.CpuFlagsX86"] = []string{"aes avx2"}
+	items["Seeder.MakeOpts"] = []string{"-j6 -l6"}
+	items["Seeder.PortageFeatures"] = []string{"ccache"}
+	items["Seeder.ExtraPackages.22-kde"] = []string{"app-editors/neovim sys-process/fastfetch"}
+
+	var gotEnv []string
+	s.chrootRunner = func(cmd *runner.ChrootCmd) error {
+		gotEnv = append([]string(nil), cmd.Env...)
+		return nil
+	}
+
+	opts := &SeedOptions{
+		ChrootDir: t.TempDir(),
+		Info:      SeederInfo{Name: "22-kde"},
+		Env: []string{
+			"SEEDER_COMMON_FLAGS=stale",
+			"SEEDER_EXTRA_PACKAGES=stale/pkg",
+		},
+	}
+	if err := s.runInChroot(opts, "/bin/true", nil, false); err != nil {
+		t.Fatalf("runInChroot: %v", err)
+	}
+	envMap := make(map[string]string, len(gotEnv))
+	for _, kv := range gotEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	for k, want := range map[string]string{
+		"SEEDER_COMMON_FLAGS":     "-O2 -pipe -march=native",
+		"SEEDER_EXTRA_USE":        "lto -debug",
+		"SEEDER_CPU_FLAGS_X86":    "aes avx2",
+		"SEEDER_MAKEOPTS":         "-j6 -l6",
+		"SEEDER_PORTAGE_FEATURES": "ccache",
+		"SEEDER_EXTRA_PACKAGES":   "app-editors/neovim sys-process/fastfetch",
+	} {
+		if envMap[k] != want {
+			t.Errorf("env[%s] = %q, want %q", k, envMap[k], want)
+		}
+	}
+
+	items["Seeder.ExtraPackages.22-kde"] = []string{"--depclean"}
+	if err := s.runInChroot(opts, "/bin/true", nil, false); err == nil {
+		t.Fatal("expected error for invalid ExtraPackages flag injection")
+	}
+}

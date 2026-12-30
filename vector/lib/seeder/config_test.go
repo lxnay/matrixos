@@ -346,3 +346,127 @@ func TestFsSync(t *testing.T) {
 		})
 	}
 }
+
+func TestCommonFlagsPresets(t *testing.T) {
+	presets := CommonFlagsPresets()
+	if len(presets) < 5 {
+		t.Fatalf("expected at least 5 presets, got %d", len(presets))
+	}
+	if presets[0].ID != "default" || presets[0].Flags != "" {
+		t.Fatalf("unexpected first preset: %+v", presets[0])
+	}
+	for _, p := range presets {
+		if err := ValidateCommonFlags(p.Flags); err != nil {
+			t.Fatalf("preset %q flags %q failed validation: %v", p.ID, p.Flags, err)
+		}
+	}
+}
+
+func TestCompileFlagValidators(t *testing.T) {
+	valid := []struct {
+		name string
+		fn   func(string) error
+		val  string
+	}{
+		{"common empty", ValidateCommonFlags, ""},
+		{"common flags", ValidateCommonFlags, "-O2 -pipe -march=x86-64-v3 -mtune=native"},
+		{"extra use", ValidateExtraUse, "lto -debug +wayland abi_x86_32"},
+		{"cpu flags", ValidateCpuFlagsX86, "aes avx avx2 fma3 sse4_2"},
+		{"makeopts", ValidateMakeOpts, "-j8 -l8"},
+		{"features", ValidatePortageFeatures, "ccache -test parallel-install"},
+	}
+	for _, tc := range valid {
+		if err := tc.fn(tc.val); err != nil {
+			t.Errorf("%s(%q): unexpected error: %v", tc.name, tc.val, err)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		fn   func(string) error
+		val  string
+	}{
+		{"common subshell", ValidateCommonFlags, "-O2 $(id)"},
+		{"common quote", ValidateCommonFlags, `-O2 "bad"`},
+		{"common newline", ValidateCommonFlags, "-O2\nEVIL=1"},
+		{"common semi", ValidateCommonFlags, "-O2;id"},
+		{"use backtick", ValidateExtraUse, "`id`"},
+		{"use dollar", ValidateExtraUse, "$USE"},
+		{"cpu uppercase", ValidateCpuFlagsX86, "AVX2"},
+		{"cpu semi", ValidateCpuFlagsX86, "aes;id"},
+		{"makeopts pipe", ValidateMakeOpts, "-j4|cat"},
+		{"features dollar", ValidatePortageFeatures, "$(bad)"},
+	}
+	for _, tc := range invalid {
+		if err := tc.fn(tc.val); err == nil {
+			t.Errorf("%s(%q): expected error, got nil", tc.name, tc.val)
+		}
+	}
+}
+
+func TestParseExtraPackages_ValidAndInvalid(t *testing.T) {
+	got, err := ParseExtraPackages("app-editors/neovim  sys-process/fastfetch @steam app-editors/neovim >=dev-lang/go-1.27:0::matrixos")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"app-editors/neovim", "sys-process/fastfetch", "@steam", ">=dev-lang/go-1.27:0::matrixos"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+	for _, bad := range []string{
+		"--depclean",
+		"-v app-editors/neovim",
+		"app-editors/../evil",
+		"notanatom",
+		"app-editors/neovim;id",
+		"app-editors/neovim\nevil/pkg",
+		"app-editors/$(id)",
+	} {
+		if _, err := ParseExtraPackages(bad); err == nil {
+			t.Errorf("ParseExtraPackages(%q): expected error, got nil", bad)
+		}
+	}
+}
+
+func TestSeederCompileConfigGetters(t *testing.T) {
+	s := newTestSeeder()
+	items := s.cfg.(*config.MockConfig).Items
+	items["Seeder.CommonFlags"] = []string{" -O2 -march=native "}
+	items["Seeder.ExtraUse"] = []string{" lto -debug "}
+	items["Seeder.CpuFlagsX86"] = []string{" aes avx2 "}
+	items["Seeder.MakeOpts"] = []string{" -j4 "}
+	items["Seeder.PortageFeatures"] = []string{" ccache -test "}
+	items["Seeder.ExtraPackages.22-kde"] = []string{"app-editors/neovim app-editors/neovim sys-process/btop"}
+
+	if v, err := s.CommonFlags(); err != nil || v != "-O2 -march=native" {
+		t.Fatalf("CommonFlags = (%q, %v)", v, err)
+	}
+	if v, err := s.ExtraUse(); err != nil || v != "lto -debug" {
+		t.Fatalf("ExtraUse = (%q, %v)", v, err)
+	}
+	if v, err := s.CpuFlagsX86(); err != nil || v != "aes avx2" {
+		t.Fatalf("CpuFlagsX86 = (%q, %v)", v, err)
+	}
+	if v, err := s.MakeOpts(); err != nil || v != "-j4" {
+		t.Fatalf("MakeOpts = (%q, %v)", v, err)
+	}
+	if v, err := s.PortageFeatures(); err != nil || v != "ccache -test" {
+		t.Fatalf("PortageFeatures = (%q, %v)", v, err)
+	}
+	pkgs, err := s.ExtraPackages("22-kde")
+	if err != nil || len(pkgs) != 2 || pkgs[0] != "app-editors/neovim" || pkgs[1] != "sys-process/btop" {
+		t.Fatalf("ExtraPackages(22-kde) = (%v, %v)", pkgs, err)
+	}
+	if pkgs, err := s.ExtraPackages(""); err != nil || pkgs != nil {
+		t.Fatalf("ExtraPackages(\"\") = (%v, %v)", pkgs, err)
+	}
+	items["Seeder.CommonFlags"] = []string{"$(id)"}
+	if _, err := s.CommonFlags(); err == nil {
+		t.Fatal("expected error for invalid CommonFlags")
+	}
+}
