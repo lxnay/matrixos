@@ -1,5 +1,8 @@
-kde-plasma/plasma-meta bluetooth cups discover display-manager flatpak gtk kwallet networkmanager pulseaudio sddm systemd -elogind -webengine
+kde-plasma/plasma-meta bluetooth cups discover display-manager flatpak gtk kwallet networkmanager pulseaudio rdp sddm systemd thunderbolt -elogind -webengine
 gui-apps/sddm systemd -elogind
 kde-plasma/kwin lock
 kde-plasma/discover firmware flatpak snap -telemetry -webengine
 media-libs/libmediaart -gtk qt6
+
+# Required by kde-plasma/krdp (plasma-meta[rdp])
+net-misc/freerdp server
