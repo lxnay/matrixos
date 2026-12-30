@@ -173,6 +173,7 @@ h2 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spac
 input[type="text"],
 input[type="password"],
 input[type="number"],
+textarea,
 select {
   width: 100%;
   background: var(--bg);
@@ -434,6 +435,49 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 }
 .artifact-size { color: var(--muted); white-space: nowrap; }
 .artifact-actions { display: inline-flex; gap: 4px; }
+
+textarea {
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+  resize: vertical;
+  min-height: 44px;
+}
+textarea:focus { outline: none; border-color: var(--accent); }
+
+details.collapsible-card > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+details.collapsible-card > summary::-webkit-details-marker { display: none; }
+details.collapsible-card > summary h2 { margin: 0; }
+details.collapsible-card > summary::after {
+  content: "▸";
+  font-size: 11px;
+  color: var(--muted);
+}
+details.collapsible-card[open] > summary::after { content: "▾"; }
+details.collapsible-card[open] > .collapsible-body { margin-top: 6px; }
+
+details.vm-extra-details {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+details.vm-extra-details > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+details.vm-extra-details > summary:hover { color: var(--text); }
+details.vm-extra-details[open] > .collapsible-body { margin-top: 6px; }
 
 /* Basic ANSI SGR colors (terminal stays dark in both themes) */
 .a-bold { font-weight: 700; }

@@ -997,3 +997,73 @@ func TestSeederFsSyncConfig(t *testing.T) {
 		t.Fatal("expected DefaultConfig().SeederFsSync=true on invalid base FsSync")
 	}
 }
+
+func TestCompileFlagsAndExtraPackagesRoundTripAndValidate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "compile.conf")
+
+	cfg := DefaultConfig()
+	cfg.CommonFlags = "-O2 -pipe -march=native"
+	cfg.ExtraUse = "lto -debug"
+	cfg.CpuFlagsX86 = "aes avx avx2"
+	cfg.MakeOpts = "-j8 -l8"
+	cfg.PortageFeatures = "ccache -test"
+	cfg.ExtraPackages = map[string]string{
+		"22-kde":    "app-editors/neovim  sys-process/fastfetch app-editors/neovim",
+		"10-server": "",
+	}
+
+	dropIn, err := RenderDropInConf(cfg)
+	if err != nil {
+		t.Fatalf("RenderDropInConf: %v", err)
+	}
+	for _, want := range []string{
+		"CommonFlags=-O2 -pipe -march=native\n",
+		"ExtraUse=lto -debug\n",
+		"CpuFlagsX86=aes avx avx2\n",
+		"MakeOpts=-j8 -l8\n",
+		"PortageFeatures=ccache -test\n",
+		"[Seeder.ExtraPackages]\n",
+		"22-kde=app-editors/neovim sys-process/fastfetch\n",
+	} {
+		if !strings.Contains(dropIn, want) {
+			t.Errorf("RenderDropInConf missing %q:\n%s", want, dropIn)
+		}
+	}
+	if strings.Contains(dropIn, "10-server=") {
+		t.Errorf("RenderDropInConf should omit empty ExtraPackages entry:\n%s", dropIn)
+	}
+
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.CommonFlags != cfg.CommonFlags || loaded.ExtraUse != cfg.ExtraUse ||
+		loaded.CpuFlagsX86 != cfg.CpuFlagsX86 || loaded.MakeOpts != cfg.MakeOpts ||
+		loaded.PortageFeatures != cfg.PortageFeatures {
+		t.Fatalf("loaded compile flags mismatch: %+v", loaded)
+	}
+	if got := loaded.ExtraPackages["22-kde"]; got != "app-editors/neovim sys-process/fastfetch" {
+		t.Fatalf("loaded ExtraPackages[22-kde] = %q", got)
+	}
+
+	// Invalid compile flag & package validation.
+	bad := DefaultConfig()
+	bad.CommonFlags = "-O2 $(id)"
+	if err := bad.Validate("build"); err == nil {
+		t.Fatal("expected error for invalid CommonFlags")
+	}
+	bad = DefaultConfig()
+	bad.ExtraPackages = map[string]string{"22-kde": "--depclean"}
+	if err := bad.Validate("build"); err == nil {
+		t.Fatal("expected error for flag injection in ExtraPackages")
+	}
+	bad = DefaultConfig()
+	bad.ExtraPackages = map[string]string{"../evil": "app-editors/neovim"}
+	if err := bad.Validate("build"); err == nil {
+		t.Fatal("expected error for invalid flavor key in ExtraPackages")
+	}
+}

@@ -10,7 +10,11 @@
   let bootRunning = false;
   let convertRunning = false;
   let convertPending = false;
+  let qemuFound = true;
   let qemuImgFound = true;
+  let qemuInstallHint = "";
+  let swtpmAvailable = false;
+  let bridgeHelperPath = "";
   let buildRunning = false;
   let cleanRunning = false;
   let stage0Action = "";
@@ -19,7 +23,9 @@
   let lastCleanupUsage = null;
   let lastCleanupUsageKey = "";
   let knownFlavors = [];
+  let extraPackagesByFlavor = {};
   let imagerOptions = null;
+  let seederOptions = null;
   let defaultBlReqId = 0;
   let uncheckedCleanChroots = new Set();
   let uncheckedCleanImages = new Set();
@@ -220,6 +226,12 @@
       skipImages: $("skipImages").checked,
       verbose: $("verbose").checked,
       seederFsSync: $("seederFsSync").checked,
+      commonFlags: $("commonFlags").value.trim(),
+      extraUse: $("extraUse").value.trim(),
+      cpuFlagsX86: $("cpuFlagsX86").value.trim(),
+      makeOpts: $("makeOpts").value.trim(),
+      portageFeatures: $("portageFeatures").value.trim(),
+      extraPackages: collectExtraPackages(),
       gitRepo: $("gitRepo").value.trim(),
       gitBranch: $("gitBranch").value.trim(),
       localRepoPath: $("localRepoPath").value.trim(),
@@ -244,12 +256,108 @@
     };
   }
 
+  function collectExtraPackages() {
+    saveCurrentExtraPkgInput();
+    const out = {};
+    for (const [flavor, raw] of Object.entries(extraPackagesByFlavor)) {
+      const normalized = String(raw || "").trim().replace(/\s+/g, " ");
+      if (normalized) out[flavor] = normalized;
+    }
+    return out;
+  }
+
+  function saveCurrentExtraPkgInput() {
+    const sel = $("extraPkgFlavor");
+    const area = $("extraPkgInput");
+    if (!sel || !area || !sel.value) return;
+    const normalized = area.value.trim().replace(/\s+/g, " ");
+    if (normalized) extraPackagesByFlavor[sel.value] = normalized;
+    else delete extraPackagesByFlavor[sel.value];
+  }
+
+  function renderExtraPkgSummary() {
+    const el = $("extraPkgSummary");
+    if (!el) return;
+    const entries = Object.entries(extraPackagesByFlavor)
+      .filter(([, v]) => String(v || "").trim() !== "")
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) {
+      el.textContent = "No extra packages configured.";
+      return;
+    }
+    el.textContent = "Configured: " + entries.map(([f, v]) => `${f} (${v.trim().split(/\s+/).length})`).join(", ");
+  }
+
+  function renderExtraPkgFlavors() {
+    const sel = $("extraPkgFlavor");
+    const area = $("extraPkgInput");
+    if (!sel || !area) return;
+    const prev = sel.value;
+    const all = Array.from(new Set([
+      ...knownFlavors,
+      ...Object.keys(extraPackagesByFlavor).filter((f) => String(extraPackagesByFlavor[f] || "").trim() !== ""),
+    ]));
+    sel.textContent = "";
+    if (all.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No flavors discovered";
+      sel.appendChild(opt);
+      area.value = "";
+      renderExtraPkgSummary();
+      return;
+    }
+    for (const f of all) {
+      const opt = document.createElement("option");
+      opt.value = f;
+      opt.textContent = f;
+      sel.appendChild(opt);
+    }
+    sel.value = prev && all.includes(prev) ? prev : all[0];
+    area.value = extraPackagesByFlavor[sel.value] || "";
+    renderExtraPkgSummary();
+  }
+
+  function syncCommonFlagsPreset() {
+    const sel = $("commonFlagsPreset");
+    const inp = $("commonFlags");
+    if (!sel || !inp) return;
+    const cur = inp.value.trim();
+    const match = Array.from(sel.options).some((o) => o.value && o.value === cur);
+    sel.value = match ? cur : "";
+  }
+
+  function populateCommonFlagsPresets(opts) {
+    const sel = $("commonFlagsPreset");
+    if (!sel || !opts || !Array.isArray(opts.commonFlagsPresets)) return;
+    sel.textContent = "";
+    const customOpt = document.createElement("option");
+    customOpt.value = "";
+    customOpt.textContent = "Default / Custom";
+    sel.appendChild(customOpt);
+    for (const p of opts.commonFlagsPresets) {
+      if (!p || !p.flags) continue;
+      const opt = document.createElement("option");
+      opt.value = p.flags;
+      opt.textContent = p.label || p.id || p.flags;
+      sel.appendChild(opt);
+    }
+    syncCommonFlagsPreset();
+  }
+
   function syncStageFlags() {
     const sub = $("subcommand").value;
     const allowFlavors = sub !== "images";
+    const allowSeed = sub === "all" || sub === "seeds";
     for (const el of document.querySelectorAll("#flavors input")) el.disabled = !allowFlavors;
-    $("resume").disabled = sub !== "all" && sub !== "seeds";
-    $("seederFsSync").disabled = sub !== "all" && sub !== "seeds";
+    $("resume").disabled = !allowSeed;
+    $("seederFsSync").disabled = !allowSeed;
+    for (const id of ["commonFlagsPreset", "commonFlags", "extraUse", "cpuFlagsX86", "makeOpts", "portageFeatures", "extraPkgFlavor", "extraPkgInput"]) {
+      if ($(id)) $(id).disabled = !allowSeed;
+    }
+    if ($("extraPkgFlavor") && !$("extraPkgFlavor").value && $("extraPkgInput")) {
+      $("extraPkgInput").disabled = true;
+    }
     $("forceRelease").disabled = sub !== "all";
     $("forceImages").disabled = sub !== "all";
     $("skipImages").disabled = sub !== "all";
@@ -428,6 +536,7 @@
       hint.className = "hint";
       hint.textContent = "No flavors discovered (select a Local Repo Path or load a config)";
       container.appendChild(hint);
+      renderExtraPkgFlavors();
       renderChrootSelect();
       syncStageFlags();
       return;
@@ -444,6 +553,7 @@
       label.appendChild(document.createTextNode(" " + f));
       container.appendChild(label);
     }
+    renderExtraPkgFlavors();
     renderChrootSelect();
     syncStageFlags();
   }
@@ -588,6 +698,19 @@
     $("skipImages").checked = !!cfg.skipImages;
     $("verbose").checked = !!cfg.verbose;
     $("seederFsSync").checked = !!cfg.seederFsSync;
+    $("commonFlags").value = cfg.commonFlags || "";
+    syncCommonFlagsPreset();
+    $("extraUse").value = cfg.extraUse || "";
+    $("cpuFlagsX86").value = cfg.cpuFlagsX86 || "";
+    $("makeOpts").value = cfg.makeOpts || "";
+    $("portageFeatures").value = cfg.portageFeatures || "";
+    extraPackagesByFlavor = {};
+    if (cfg.extraPackages && typeof cfg.extraPackages === "object") {
+      for (const [k, v] of Object.entries(cfg.extraPackages)) {
+        if (String(v || "").trim() !== "") extraPackagesByFlavor[k] = String(v).trim();
+      }
+    }
+    renderExtraPkgFlavors();
     $("gitRepo").value = cfg.gitRepo || "";
     $("gitBranch").value = cfg.gitBranch || "";
     $("localRepoPath").value = cfg.localRepoPath || "";
@@ -632,7 +755,12 @@
     add(pf.kvmAvailable ? "KVM OK" : "KVM Off (TCG)", pf.kvmAvailable ? "ok" : "warn");
     add(pf.qemuFound ? "QEMU OK" : "QEMU Missing", pf.qemuFound ? "ok" : "err");
     add(pf.assetsReady ? "Stage 0 OK" : "Stage 0 Missing", pf.assetsReady ? "ok" : "err");
+    if (typeof pf.qemuFound === "boolean") qemuFound = pf.qemuFound;
     if (typeof pf.qemuImgFound === "boolean") qemuImgFound = pf.qemuImgFound;
+    qemuInstallHint = pf.qemuInstallHint || "";
+    swtpmAvailable = !!pf.swtpmAvailable;
+    bridgeHelperPath = pf.bridgeHelperPath || "";
+    syncStage0Controls();
     syncBootControls();
     setHostLimits(pf);
     const ramBadge = pf.hostRAMGiB > 0 && pf.hostHasAvailRAM
@@ -651,6 +779,24 @@
       });
     } else {
       warnBox.hidden = true;
+    }
+
+    const bootWarn = $("boot-qemu-warn");
+    if (bootWarn) {
+      if (!qemuFound) {
+        const msg = (pf.warnings || []).find((w) => w.includes("qemu-system-x86_64") || w.includes("QEMU")) ||
+          (qemuInstallHint ? `QEMU is not installed. Install it with: ${qemuInstallHint}` : "QEMU (qemu-system-x86_64) is not installed on your system.");
+        bootWarn.hidden = false;
+        bootWarn.textContent = msg;
+      } else if (!qemuImgFound) {
+        const msg = (pf.warnings || []).find((w) => w.includes("qemu-img")) ||
+          (qemuInstallHint ? `qemu-img is not installed (Convert to QCOW2 disabled). Install it with: ${qemuInstallHint}` : "qemu-img is not installed (Convert to QCOW2 disabled).");
+        bootWarn.hidden = false;
+        bootWarn.textContent = msg;
+      } else {
+        bootWarn.hidden = true;
+        bootWarn.textContent = "";
+      }
     }
   }
 
@@ -675,14 +821,17 @@
 
   function syncStage0Controls() {
     const busy = buildRunning || cleanRunning;
-    $("btn-build").disabled = busy;
-    $("btn-check").disabled = busy;
+    const missingHint = !qemuFound && qemuInstallHint ? `Install QEMU first: ${qemuInstallHint}` : "";
+    $("btn-build").disabled = busy || !qemuFound;
+    $("btn-check").disabled = busy || !qemuFound;
+    $("btn-build").title = missingHint;
+    $("btn-check").title = missingHint;
     $("btn-stop").disabled = !buildRunning;
     $("btn-clean-stop").disabled = !cleanRunning;
     $("btn-wipe-cache").disabled = busy;
     $("btn-chroot-refresh").disabled = busy;
     const chrootVal = $("chrootSelect") ? $("chrootSelect").value : "";
-    const allowLiveOrIdleShell = !cleanRunning && (!buildRunning || stage0Action === "build");
+    const allowLiveOrIdleShell = !cleanRunning && (stage0Action === "build" || (qemuFound && !buildRunning));
     $("btn-open-shell").disabled = !(allowLiveOrIdleShell && chrootVal !== "");
     if ($("btn-stage0-shell")) $("btn-stage0-shell").disabled = !allowLiveOrIdleShell;
     const targets = selectedCleanTargets();
@@ -738,17 +887,50 @@
 
   function syncBootControls() {
     const busy = bootRunning || convertRunning || convertPending;
-    $("btn-boot-start").disabled = busy;
+    const isSerial = $("bootDisplayMode").value === "serial";
+    const isSpice = $("bootDisplayMode").value === "spice";
+    const isUserNet = $("bootNetworkMode").value === "user";
+    const isBridge = $("bootNetworkMode").value === "bridge";
+    const missingHint = !qemuFound && qemuInstallHint ? `Install QEMU first: ${qemuInstallHint}` : "";
+    $("btn-boot-start").disabled = busy || !qemuFound;
+    $("btn-boot-start").title = missingHint;
     $("btn-boot-convert").disabled = busy || !qemuImgFound || !isConvertibleImagePath($("bootImageSelect").value);
     $("btn-boot-stop").disabled = !(bootRunning || convertRunning);
     $("btn-boot-stop").textContent = convertRunning ? "Stop" : "Stop VM";
     $("bootImageSelect").disabled = busy;
     $("bootDisplayMode").disabled = busy;
+    $("bootGpuModel").disabled = busy || isSerial;
+    $("bootNetworkMode").disabled = busy;
+    $("bootBridgeField").hidden = !isBridge;
+    $("bootBridgeName").disabled = busy || !isBridge;
+    if ($("bootBridgeHint")) {
+      $("bootBridgeHint").textContent = bridgeHelperPath
+        ? `Helper detected: ${bridgeHelperPath} (ensure /etc/qemu/bridge.conf allows this bridge).`
+        : "qemu-bridge-helper not detected; install it and allow this bridge in /etc/qemu/bridge.conf.";
+    }
+    const audioEl = $("bootAudioBackend");
+    const spiceAudioOpt = audioEl ? audioEl.querySelector('option[value="spice"]') : null;
+    if (spiceAudioOpt) spiceAudioOpt.disabled = !isSpice;
+    if (audioEl && !isSpice && audioEl.value === "spice") audioEl.value = "none";
+    if (audioEl) audioEl.disabled = busy;
+    $("bootSharedDir").disabled = busy;
+    if ($("btn-boot-shared-browse")) $("btn-boot-shared-browse").disabled = busy;
+    $("bootUsbTablet").disabled = busy || isSerial;
+    const tpmEl = $("bootEnableTPM");
+    const tpmLbl = $("bootEnableTPMLabel");
+    if (!swtpmAvailable) {
+      tpmEl.checked = false;
+      tpmEl.disabled = true;
+      if (tpmLbl) tpmLbl.title = "swtpm is not installed on this host.";
+    } else {
+      tpmEl.disabled = busy;
+      if (tpmLbl) tpmLbl.title = "";
+    }
     $("bootMemoryRange").disabled = busy;
     $("bootMemoryGiB").disabled = busy;
     $("bootCPUsRange").disabled = busy;
     $("bootCPUs").disabled = busy;
-    $("bootSSHPort").disabled = busy;
+    $("bootSSHPort").disabled = busy || !isUserNet;
     $("bootUseKVM").disabled = busy;
     $("convertCompress").disabled = busy || !qemuImgFound;
     $("btn-boot-refresh").disabled = busy;
@@ -1741,6 +1923,22 @@
     $("btn-copy").addEventListener("click", () => copyText($("terminal").innerText, $("terminal"), "Console output"));
 
     $("bootImageSelect").addEventListener("change", syncBootSnapshotControl);
+    $("bootDisplayMode").addEventListener("change", syncBootControls);
+    $("bootNetworkMode").addEventListener("change", syncBootControls);
+    $("commonFlagsPreset").addEventListener("change", () => {
+      const val = $("commonFlagsPreset").value;
+      if (val) $("commonFlags").value = val;
+    });
+    $("commonFlags").addEventListener("input", syncCommonFlagsPreset);
+    $("extraPkgFlavor").addEventListener("change", () => {
+      const sel = $("extraPkgFlavor");
+      $("extraPkgInput").value = extraPackagesByFlavor[sel.value] || "";
+      syncStageFlags();
+    });
+    $("extraPkgInput").addEventListener("input", () => {
+      saveCurrentExtraPkgInput();
+      renderExtraPkgSummary();
+    });
     $("btn-boot-refresh").addEventListener("click", refreshOutputImages);
     $("btn-boot-browse").addEventListener("click", async () => {
       try {
@@ -1755,13 +1953,20 @@
       }
     });
     $("btn-boot-start").addEventListener("click", async () => {
-      if (bootRunning || convertRunning) return;
+      if (bootRunning || convertRunning || !qemuFound) return;
       $("boot-summary").hidden = true;
       setBootRunning(true);
       try {
         await goApp().StartTestVM({
           imagePath: $("bootImageSelect").value,
           displayMode: $("bootDisplayMode").value,
+          gpuModel: $("bootGpuModel").value,
+          networkMode: $("bootNetworkMode").value,
+          bridgeName: $("bootBridgeName").value.trim(),
+          audioBackend: $("bootAudioBackend").value,
+          sharedDir: $("bootSharedDir").value.trim(),
+          usbTablet: $("bootUsbTablet").checked,
+          enableTPM: $("bootEnableTPM").checked,
           memoryGiB: readStrictKnobInt("bootMemoryGiB", 0),
           cpus: readStrictKnobInt("bootCPUs", 0),
           sshPort: parseIntOr("bootSSHPort", 0),
@@ -1875,15 +2080,20 @@
       }).catch(() => {});
     }
     try {
-      const [cfg, pf, status, imgOpts] = await Promise.all([
+      const [cfg, pf, status, imgOpts, seedOpts] = await Promise.all([
         goApp().DefaultConfig(),
         goApp().Preflight(),
         goApp().GetStatus(),
         goApp().GetImagerOptions ? goApp().GetImagerOptions() : Promise.resolve(null),
+        goApp().GetSeederOptions ? goApp().GetSeederOptions() : Promise.resolve(null),
       ]);
       if (imgOpts) {
         imagerOptions = imgOpts;
         populateSelectOptions("bootloader", imgOpts.bootloaders, "Default (from matrixos.conf)");
+      }
+      if (seedOpts) {
+        seederOptions = seedOpts;
+        populateCommonFlagsPresets(seedOpts);
       }
       if (cfg && cfg.diskSizeGiB) defaultDiskSizeGiB = cfg.diskSizeGiB;
       if (cfg && cfg.vmMemoryGiB) defaultVMMemoryGiB = cfg.vmMemoryGiB;

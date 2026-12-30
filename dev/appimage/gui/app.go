@@ -15,6 +15,7 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"matrixos/vector/lib/imager"
+	"matrixos/vector/lib/seeder"
 )
 
 // App exposes backend methods to the Wails v2 frontend.
@@ -43,6 +44,11 @@ type ImagerOptions struct {
 	BootFilesystems             []string            `json:"bootFilesystems"`
 	BootFilesystemsByBootloader map[string][]string `json:"bootFilesystemsByBootloader"`
 	DefaultBootloader           string              `json:"defaultBootloader"`
+}
+
+// SeederOptions exposes canonical seeder presets from vector/lib/seeder.
+type SeederOptions struct {
+	CommonFlagsPresets []seeder.CommonFlagsPreset `json:"commonFlagsPresets"`
 }
 
 // OutputImages groups bootable images, flashable images, and non-OS USB/EFI drives.
@@ -198,6 +204,13 @@ func (a *App) GetImagerOptions() ImagerOptions {
 		BootFilesystems:             imager.SupportedBootFilesystems(),
 		BootFilesystemsByBootloader: byBootloader,
 		DefaultBootloader:           resolveEffectiveBootloader(""),
+	}
+}
+
+// GetSeederOptions returns canonical seeder compile-flag presets.
+func (a *App) GetSeederOptions() SeederOptions {
+	return SeederOptions{
+		CommonFlagsPresets: seeder.CommonFlagsPresets(),
 	}
 }
 

@@ -49,6 +49,50 @@
         </div>
       </div>
 
+      <details class="card collapsible-card" id="compileCard">
+        <summary><h2>Compile Flags &amp; Extra Packages</h2></summary>
+        <div class="collapsible-body">
+          <div class="two-col">
+            <label class="field">
+              <span>COMMON_FLAGS Preset</span>
+              <select id="commonFlagsPreset">
+                <option value="">Default / Custom</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>COMMON_FLAGS</span>
+              <input type="text" id="commonFlags" placeholder="default from make.conf">
+            </label>
+          </div>
+          <div class="two-col">
+            <label class="field">
+              <span>Extra USE Flags</span>
+              <input type="text" id="extraUse" placeholder="e.g. lto -debug">
+            </label>
+            <label class="field">
+              <span>CPU_FLAGS_X86</span>
+              <input type="text" id="cpuFlagsX86" placeholder="e.g. aes avx2 sse4_2">
+            </label>
+          </div>
+          <div class="two-col">
+            <label class="field">
+              <span>Custom MAKEOPTS</span>
+              <input type="text" id="makeOpts" placeholder="e.g. -j6 -l6">
+            </label>
+            <label class="field">
+              <span>Portage FEATURES</span>
+              <input type="text" id="portageFeatures" placeholder="e.g. ccache">
+            </label>
+          </div>
+          <div class="field">
+            <label for="extraPkgFlavor">Extra Packages (per seed)</label>
+            <select id="extraPkgFlavor"><option value="">No flavors discovered</option></select>
+            <textarea id="extraPkgInput" rows="2" placeholder="Space/newline-separated atoms, e.g. app-editors/neovim sys-process/fastfetch" aria-label="Extra packages for selected seed"></textarea>
+            <div id="extraPkgSummary" class="field-hint">No extra packages configured.</div>
+          </div>
+        </div>
+      </details>
+
       <div class="card">
         <h2>Repository &amp; Keys</h2>
         <label class="field">
@@ -210,7 +254,7 @@
       <div id="tab-boot" class="tab-pane">
         <div class="card">
           <h2>Boot Image or USB/EFI Drive</h2>
-          <p class="hint">Boots via bundled OVMF UEFI firmware (RAM snapshot keeps the original image/drive hash intact). Compressed images (<code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and can be converted on demand with <strong>Convert to QCOW2</strong>.</p>
+          <p class="hint">Boots via host QEMU and bundled OVMF UEFI firmware (RAM snapshot keeps the original image/drive hash intact). Compressed images (<code>.img.zst</code>, <code>.img.zstd</code>, <code>.img.xz</code>, <code>.img.gz</code>, <code>.img.bz2</code>) unpack to a cached sparse file in <code>Cache Dir/boot-cache</code> and can be converted on demand with <strong>Convert to QCOW2</strong>.</p>
           <div class="output-dir-bar">
             <span>Output folder:</span>
             <code id="boot-output-dir"></code>
@@ -229,9 +273,12 @@
             <label class="field">
               <span>Display Mode</span>
               <select id="bootDisplayMode">
-                <option value="graphical" selected>Graphical Window (QEMU)</option>
-                <option value="serial">Serial Console (embedded)</option>
+                <option value="graphical" selected>Graphical Window (default)</option>
+                <option value="gtk">GTK Window</option>
+                <option value="sdl">SDL Window</option>
+                <option value="spice">SPICE (127.0.0.1:5930)</option>
                 <option value="vnc">VNC (127.0.0.1:5900)</option>
+                <option value="serial">Serial Console (embedded)</option>
               </select>
             </label>
             <label class="field">
@@ -260,7 +307,61 @@
             <input type="checkbox" id="convertCompress" checked>
             Compress QCOW2 output (smaller file)
           </label>
+          <details class="vm-extra-details" id="bootAdvanced">
+            <summary>VM Hardware &amp; Network Options</summary>
+            <div class="collapsible-body">
+              <div class="two-col">
+                <label class="field">
+                  <span>GPU Model</span>
+                  <select id="bootGpuModel">
+                    <option value="virtio-vga" selected>VirtIO VGA (software)</option>
+                    <option value="virtio-vga-gl">VirtIO VGA GL (VirGL 3D)</option>
+                    <option value="std">Standard VGA</option>
+                    <option value="qxl">QXL</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Network Mode</span>
+                  <select id="bootNetworkMode">
+                    <option value="user" selected>User NAT (slirp)</option>
+                    <option value="none">Offline (no NIC)</option>
+                    <option value="bridge">Host Bridge</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field" id="bootBridgeField" hidden>
+                <label for="bootBridgeName">Bridge Interface</label>
+                <input type="text" id="bootBridgeName" value="virbr0" placeholder="virbr0">
+                <div id="bootBridgeHint" class="field-hint"></div>
+              </div>
+              <div class="two-col">
+                <label class="field">
+                  <span>Audio Backend</span>
+                  <select id="bootAudioBackend">
+                    <option value="none" selected>None</option>
+                    <option value="pipewire">PipeWire</option>
+                    <option value="pa">PulseAudio</option>
+                    <option value="alsa">ALSA</option>
+                    <option value="spice">SPICE</option>
+                  </select>
+                </label>
+                <div class="field">
+                  <label for="bootSharedDir">Shared Host Folder (virtio-9p <code>hostshare</code>)</label>
+                  <div class="input-row">
+                    <input type="text" id="bootSharedDir" placeholder="Optional host path">
+                    <button type="button" id="btn-boot-shared-browse" class="btn btn-small" data-browse="bootSharedDir">Browse</button>
+                  </div>
+                </div>
+              </div>
+              <div class="checks-grid">
+                <label><input type="checkbox" id="bootUsbTablet" checked> USB tablet pointer</label>
+                <label id="bootEnableTPMLabel"><input type="checkbox" id="bootEnableTPM"> Software TPM 2.0 (swtpm)</label>
+              </div>
+            </div>
+          </details>
         </div>
+
+        <div id="boot-qemu-warn" class="warnings" hidden></div>
 
         <div class="run-bar">
           <button id="btn-boot-start" class="btn btn-primary">Boot Image</button>

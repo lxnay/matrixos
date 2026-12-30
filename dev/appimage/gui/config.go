@@ -62,14 +62,20 @@ var (
 // settings. It loads/saves standard INI files compatible with conf/matrixos.conf.
 type BuilderConfig struct {
 	// Pipeline selection
-	Subcommand   string   `json:"subcommand"` // all, seeds, releases, images
-	Flavors      []string `json:"flavors"`
-	Resume       bool     `json:"resume"`
-	ForceRelease bool     `json:"forceRelease"`
-	ForceImages  bool     `json:"forceImages"`
-	SkipImages   bool     `json:"skipImages"`
-	Verbose      bool     `json:"verbose"`
-	SeederFsSync bool     `json:"seederFsSync"`
+	Subcommand      string            `json:"subcommand"` // all, seeds, releases, images
+	Flavors         []string          `json:"flavors"`
+	Resume          bool              `json:"resume"`
+	ForceRelease    bool              `json:"forceRelease"`
+	ForceImages     bool              `json:"forceImages"`
+	SkipImages      bool              `json:"skipImages"`
+	Verbose         bool              `json:"verbose"`
+	SeederFsSync    bool              `json:"seederFsSync"`
+	CommonFlags     string            `json:"commonFlags"`
+	ExtraUse        string            `json:"extraUse"`
+	CpuFlagsX86     string            `json:"cpuFlagsX86"`
+	MakeOpts        string            `json:"makeOpts"`
+	PortageFeatures string            `json:"portageFeatures"`
+	ExtraPackages   map[string]string `json:"extraPackages,omitempty"`
 
 	// Repository & signing keys
 	GitRepo        string `json:"gitRepo"`
@@ -225,10 +231,34 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 		cfg.Flavors = flavors
 	}
 
-	if b, err := seeder.NewSeederConfig(base).FsSync(); err == nil {
+	sc := seeder.NewSeederConfig(base)
+	if b, err := sc.FsSync(); err == nil {
 		cfg.SeederFsSync = b
 	} else {
 		cfg.SeederFsSync = true
+	}
+	if v, err := sc.CommonFlags(); err == nil && v != "" {
+		cfg.CommonFlags = v
+	}
+	if v, err := sc.ExtraUse(); err == nil && v != "" {
+		cfg.ExtraUse = v
+	}
+	if v, err := sc.CpuFlagsX86(); err == nil && v != "" {
+		cfg.CpuFlagsX86 = v
+	}
+	if v, err := sc.MakeOpts(); err == nil && v != "" {
+		cfg.MakeOpts = v
+	}
+	if v, err := sc.PortageFeatures(); err == nil && v != "" {
+		cfg.PortageFeatures = v
+	}
+	for _, f := range cfg.Flavors {
+		if pkgs, err := sc.ExtraPackages(f); err == nil && len(pkgs) > 0 {
+			if cfg.ExtraPackages == nil {
+				cfg.ExtraPackages = make(map[string]string)
+			}
+			cfg.ExtraPackages[f] = strings.Join(pkgs, " ")
+		}
 	}
 	if v, err := base.GetItem("matrixOS.GitRepo"); err == nil && v != "" {
 		cfg.GitRepo = v
@@ -450,6 +480,31 @@ func (c BuilderConfig) Validate(action string) error {
 			return fmt.Errorf("invalid flavor %q", f)
 		}
 	}
+	for _, check := range []struct {
+		val string
+		fn  func(string) error
+	}{
+		{c.CommonFlags, seeder.ValidateCommonFlags},
+		{c.ExtraUse, seeder.ValidateExtraUse},
+		{c.CpuFlagsX86, seeder.ValidateCpuFlagsX86},
+		{c.MakeOpts, seeder.ValidateMakeOpts},
+		{c.PortageFeatures, seeder.ValidatePortageFeatures},
+	} {
+		if err := check.fn(check.val); err != nil {
+			return err
+		}
+	}
+	for flavor, rawPkgs := range c.ExtraPackages {
+		if strings.TrimSpace(rawPkgs) == "" {
+			continue
+		}
+		if !isValidFlavor(flavor) {
+			return fmt.Errorf("invalid extraPackages flavor %q", flavor)
+		}
+		if err := seeder.ValidateExtraPackages(rawPkgs); err != nil {
+			return fmt.Errorf("extraPackages[%s]: %w", flavor, err)
+		}
+	}
 	if !branchRe.MatchString(c.GitBranch) || strings.Contains(c.GitBranch, "..") {
 		return fmt.Errorf("invalid gitBranch value %q", c.GitBranch)
 	}
@@ -592,6 +647,38 @@ func RenderDropInConf(c BuilderConfig) (string, error) {
 		b.WriteString("UseLocalGitRepoInsideChroot=true\n")
 	}
 	fmt.Fprintf(&b, "FsSync=%t\n", c.SeederFsSync)
+	for _, kv := range [][2]string{
+		{"CommonFlags", strings.TrimSpace(c.CommonFlags)},
+		{"ExtraUse", strings.TrimSpace(c.ExtraUse)},
+		{"CpuFlagsX86", strings.TrimSpace(c.CpuFlagsX86)},
+		{"MakeOpts", strings.TrimSpace(c.MakeOpts)},
+		{"PortageFeatures", strings.TrimSpace(c.PortageFeatures)},
+	} {
+		if kv[1] != "" {
+			fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
+		}
+	}
+	if len(c.ExtraPackages) > 0 {
+		flavors := make([]string, 0, len(c.ExtraPackages))
+		for f, raw := range c.ExtraPackages {
+			if strings.TrimSpace(raw) != "" {
+				flavors = append(flavors, f)
+			}
+		}
+		if len(flavors) > 0 {
+			sort.Strings(flavors)
+			b.WriteString("\n[Seeder.ExtraPackages]\n")
+			for _, f := range flavors {
+				pkgs, err := seeder.ParseExtraPackages(c.ExtraPackages[f])
+				if err != nil {
+					return "", fmt.Errorf("extraPackages[%s]: %w", f, err)
+				}
+				if len(pkgs) > 0 {
+					fmt.Fprintf(&b, "%s=%s\n", f, strings.Join(pkgs, " "))
+				}
+			}
+		}
+	}
 	b.WriteString("\n[Imager]\n")
 	if c.Bootloader != "" {
 		fmt.Fprintf(&b, "Bootloader=%s\n", c.Bootloader)
@@ -657,6 +744,45 @@ func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string
 				return err
 			}
 			cfg.SeederFsSync = b
+		}
+		for _, field := range []struct {
+			key      string
+			dst      *string
+			validate func(string) error
+		}{
+			{"CommonFlags", &cfg.CommonFlags, seeder.ValidateCommonFlags},
+			{"ExtraUse", &cfg.ExtraUse, seeder.ValidateExtraUse},
+			{"CpuFlagsX86", &cfg.CpuFlagsX86, seeder.ValidateCpuFlagsX86},
+			{"MakeOpts", &cfg.MakeOpts, seeder.ValidateMakeOpts},
+			{"PortageFeatures", &cfg.PortageFeatures, seeder.ValidatePortageFeatures},
+		} {
+			if v, ok := sd[field.key]; ok {
+				if err := field.validate(v); err != nil {
+					return err
+				}
+				*field.dst = strings.TrimSpace(v)
+			}
+		}
+	}
+	if ep := raw["Seeder.ExtraPackages"]; ep != nil {
+		for flavor, val := range ep {
+			if !isValidFlavor(flavor) {
+				return fmt.Errorf("invalid Seeder.ExtraPackages flavor %q", flavor)
+			}
+			if strings.TrimSpace(val) == "" {
+				delete(cfg.ExtraPackages, flavor)
+				continue
+			}
+			pkgs, err := seeder.ParseExtraPackages(val)
+			if err != nil {
+				return fmt.Errorf("Seeder.ExtraPackages.%s: %w", flavor, err)
+			}
+			if len(pkgs) > 0 {
+				if cfg.ExtraPackages == nil {
+					cfg.ExtraPackages = make(map[string]string)
+				}
+				cfg.ExtraPackages[flavor] = strings.Join(pkgs, " ")
+			}
 		}
 	}
 	if im := raw["Imager"]; im != nil {
