@@ -1067,3 +1067,31 @@ func TestCompileFlagsAndExtraPackagesRoundTripAndValidate(t *testing.T) {
 		t.Fatal("expected error for invalid flavor key in ExtraPackages")
 	}
 }
+
+func TestConfigForceSeedsRoundTripRunEnvAndValidation(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ForceSeeds = true
+	cfg.Resume = false
+	path := filepath.Join(t.TempDir(), "force-seeds.ini")
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !loaded.ForceSeeds {
+		t.Fatal("expected loaded ForceSeeds=true")
+	}
+	env, err := RenderRunEnv("build", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv: %v", err)
+	}
+	if !strings.Contains(env, "FORCE_SEEDS=true\n") {
+		t.Fatalf("RenderRunEnv missing FORCE_SEEDS=true:\n%s", env)
+	}
+	cfg.Resume = true
+	if err := cfg.Validate("build"); err == nil {
+		t.Fatal("expected error when both Resume and ForceSeeds are true")
+	}
+}

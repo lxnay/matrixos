@@ -65,6 +65,7 @@ type BuilderConfig struct {
 	Subcommand      string            `json:"subcommand"` // all, seeds, releases, images
 	Flavors         []string          `json:"flavors"`
 	Resume          bool              `json:"resume"`
+	ForceSeeds      bool              `json:"forceSeeds"`
 	ForceRelease    bool              `json:"forceRelease"`
 	ForceImages     bool              `json:"forceImages"`
 	SkipImages      bool              `json:"skipImages"`
@@ -459,6 +460,9 @@ func (c BuilderConfig) Validate(action string) error {
 	default:
 		return fmt.Errorf("invalid subcommand %q (want all|seeds|releases|images)", c.Subcommand)
 	}
+	if c.Resume && c.ForceSeeds {
+		return errors.New("resume and forceSeeds cannot both be enabled")
+	}
 	effectiveBL := c.Bootloader
 	if effectiveBL == "" {
 		effectiveBL = resolveEffectiveBootloader(c.LocalRepoPath)
@@ -594,6 +598,7 @@ func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 		"SUBCMD=" + c.Subcommand,
 		"ONLY_SEEDERS=" + c.onlySeedersCSV(),
 		"RESUME=" + strconv.FormatBool(c.Resume),
+		"FORCE_SEEDS=" + strconv.FormatBool(c.ForceSeeds),
 		"FORCE_RELEASE=" + strconv.FormatBool(c.ForceRelease),
 		"FORCE_IMAGES=" + strconv.FormatBool(c.ForceImages),
 		"SKIP_IMAGES=" + strconv.FormatBool(c.SkipImages),
@@ -821,6 +826,7 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 		}
 	}
 	setBool(&cfg.Resume, sec, "Resume")
+	setBool(&cfg.ForceSeeds, sec, "ForceSeeds")
 	setBool(&cfg.ForceRelease, sec, "ForceRelease")
 	setBool(&cfg.ForceImages, sec, "ForceImages")
 	setBool(&cfg.SkipImages, sec, "SkipImages")
@@ -854,6 +860,7 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	fmt.Fprintf(&b, "Subcommand=%s\n", cfg.Subcommand)
 	fmt.Fprintf(&b, "Flavors=%s\n", strings.Join(cfg.Flavors, ","))
 	fmt.Fprintf(&b, "Resume=%t\n", cfg.Resume)
+	fmt.Fprintf(&b, "ForceSeeds=%t\n", cfg.ForceSeeds)
 	fmt.Fprintf(&b, "ForceRelease=%t\n", cfg.ForceRelease)
 	fmt.Fprintf(&b, "ForceImages=%t\n", cfg.ForceImages)
 	fmt.Fprintf(&b, "SkipImages=%t\n", cfg.SkipImages)

@@ -18,6 +18,7 @@ ACTION=""
 SUBCMD="all"
 ONLY_SEEDERS=""
 RESUME="false"
+FORCE_SEEDS="false"
 FORCE_RELEASE="false"
 FORCE_IMAGES="false"
 SKIP_IMAGES="false"
@@ -237,6 +238,7 @@ _parse_run_env() {
             SUBCMD) SUBCMD="${val}" ;;
             ONLY_SEEDERS) ONLY_SEEDERS="${val}" ;;
             RESUME) RESUME="${val}" ;;
+            FORCE_SEEDS) FORCE_SEEDS="${val}" ;;
             FORCE_RELEASE) FORCE_RELEASE="${val}" ;;
             FORCE_IMAGES) FORCE_IMAGES="${val}" ;;
             SKIP_IMAGES) SKIP_IMAGES="${val}" ;;
@@ -314,12 +316,15 @@ _parse_run_env() {
         *) _die "invalid SUBCMD: '${SUBCMD}'" ;;
     esac
     local b=""
-    for b in "${RESUME}" "${FORCE_RELEASE}" "${FORCE_IMAGES}" "${SKIP_IMAGES}" "${VERBOSE}"; do
+    for b in "${RESUME}" "${FORCE_SEEDS}" "${FORCE_RELEASE}" "${FORCE_IMAGES}" "${SKIP_IMAGES}" "${VERBOSE}"; do
         case "${b}" in
             true|false) ;;
             *) _die "invalid boolean in run.env: '${b}'" ;;
         esac
     done
+    if [[ "${RESUME}" == "true" && "${FORCE_SEEDS}" == "true" ]]; then
+        _die "RESUME and FORCE_SEEDS cannot both be true"
+    fi
     local list_re='^[a-zA-Z0-9._,-]*$'
     if ! [[ "${ONLY_SEEDERS}" =~ ${list_re} ]]; then
         _die "invalid ONLY_SEEDERS value"
@@ -340,6 +345,7 @@ _build_cli_args() {
         all)
             if [[ -n "${ONLY_SEEDERS}" ]]; then CLI_ARGS+=("--only-seeders=${ONLY_SEEDERS}"); fi
             if [[ "${RESUME}" == "true" ]]; then CLI_ARGS+=("--resume"); fi
+            if [[ "${FORCE_SEEDS}" == "true" ]]; then CLI_ARGS+=("--force-seeds"); fi
             if [[ "${FORCE_RELEASE}" == "true" ]]; then CLI_ARGS+=("--force-release"); fi
             if [[ "${FORCE_IMAGES}" == "true" ]]; then CLI_ARGS+=("--force-images"); fi
             if [[ "${SKIP_IMAGES}" == "true" ]]; then CLI_ARGS+=("--skip-images"); fi
@@ -347,6 +353,7 @@ _build_cli_args() {
         seeds)
             if [[ -n "${ONLY_SEEDERS}" ]]; then CLI_ARGS+=("--only-seeders=${ONLY_SEEDERS}"); fi
             if [[ "${RESUME}" == "true" ]]; then CLI_ARGS+=("--resume"); fi
+            if [[ "${FORCE_SEEDS}" == "true" ]]; then CLI_ARGS+=("--force"); fi
             ;;
         releases)
             if [[ -n "${ONLY_SEEDERS}" ]]; then CLI_ARGS+=("--only-seeders=${ONLY_SEEDERS}"); fi

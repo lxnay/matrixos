@@ -52,6 +52,53 @@ EOF
     [[ "${CLI_ARGS[*]}" != *"--force-images"* ]]
 }
 
+@test "_parse_run_env handles FORCE_SEEDS and rejects RESUME+FORCE_SEEDS" {
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=build
+SUBCMD=all
+ONLY_SEEDERS=22-kde
+RESUME=false
+FORCE_SEEDS=true
+EOF
+    _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${FORCE_SEEDS}" = "true" ]
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" == *"--force-seeds"* ]]
+    [[ "${CLI_ARGS[*]}" != *"--resume"* ]]
+
+    SUBCMD=seeds
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" == *"--force"* ]]
+    [[ "${CLI_ARGS[*]}" != *"--force-seeds"* ]]
+
+    SUBCMD=releases
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" != *"--force"* ]]
+
+    SUBCMD=images
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" != *"--force"* ]]
+
+    cat > "${TMPDIR_TEST}/bad-bool.env" <<'EOF'
+ACTION=build
+SUBCMD=all
+FORCE_SEEDS=yes
+EOF
+    run _parse_run_env "${TMPDIR_TEST}/bad-bool.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"invalid boolean"* ]]
+
+    cat > "${TMPDIR_TEST}/conflict.env" <<'EOF'
+ACTION=build
+SUBCMD=all
+RESUME=true
+FORCE_SEEDS=true
+EOF
+    run _parse_run_env "${TMPDIR_TEST}/conflict.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"RESUME and FORCE_SEEDS cannot both be true"* ]]
+}
+
 @test "_parse_run_env rejects leading-dash and dotdot GIT_BRANCH" {
     cat > "${TMPDIR_TEST}/run.env" <<'EOF'
 ACTION=build

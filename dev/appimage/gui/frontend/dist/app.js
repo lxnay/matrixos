@@ -224,6 +224,7 @@
       subcommand: $("subcommand").value,
       flavors,
       resume: $("resume").checked,
+      forceSeeds: $("forceSeeds").checked,
       forceRelease: $("forceRelease").checked,
       forceImages: $("forceImages").checked,
       skipImages: $("skipImages").checked,
@@ -454,6 +455,7 @@
     const allowSeed = sub === "all" || sub === "seeds";
     for (const el of document.querySelectorAll("#flavors input")) el.disabled = !allowFlavors;
     $("resume").disabled = !allowSeed;
+    $("forceSeeds").disabled = !allowSeed;
     $("seederFsSync").disabled = !allowSeed;
     for (const id of ["commonFlagsPreset", "commonFlags", "extraUse", "cpuFlagsX86", "makeOpts", "portageFeatures", "extraPkgFlavor", "extraPkgInput"]) {
       if ($(id)) $(id).disabled = !allowSeed;
@@ -796,6 +798,7 @@
       el.checked = selected.size === 0 || selected.has(el.value);
     }
     $("resume").checked = !!cfg.resume;
+    $("forceSeeds").checked = !!cfg.forceSeeds;
     $("forceRelease").checked = !!cfg.forceRelease;
     $("forceImages").checked = !!cfg.forceImages;
     $("skipImages").checked = !!cfg.skipImages;
@@ -1730,6 +1733,12 @@
     });
 
     $("subcommand").addEventListener("change", syncStageFlags);
+    $("resume").addEventListener("change", () => {
+      if ($("resume").checked) $("forceSeeds").checked = false;
+    });
+    $("forceSeeds").addEventListener("change", () => {
+      if ($("forceSeeds").checked) $("resume").checked = false;
+    });
     $("bootloader").addEventListener("change", () => syncBootFilesystemOptions());
     $("encryption").addEventListener("change", () => {
       $("encKeyField").hidden = !$("encryption").checked;
