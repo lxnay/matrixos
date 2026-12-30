@@ -6,13 +6,13 @@
 UI_TEST_LIB_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 UI_HELPER_IMAGE="matrixos-appimage-ui-test:trixie"
 UI_HELPER_REV="2"
-UI_WIN_WIDTH="1280"
+UI_WIN_WIDTH="1480"
 UI_WIN_HEIGHT="1000"
 UI_TAB_Y="88"
-UI_TAB_BUILD_X="530"
-UI_TAB_BOOT_X="740"
-UI_TAB_FLASH_X="950"
-UI_TAB_CLEANUP_X="1160"
+UI_TAB_BUILD_X="555"
+UI_TAB_BOOT_X="815"
+UI_TAB_FLASH_X="1075"
+UI_TAB_CLEANUP_X="1335"
 
 ui_cleanup_tmp() {
     local tmp_dir="${1:-}"

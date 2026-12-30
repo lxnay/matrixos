@@ -225,7 +225,7 @@ on `tmpfs`).
     resume/force flags, repo/key pickers (auto-detecting a non-empty local
     `private/` dir).
   - Preflight status badges (KVM, QEMU, Stage 0 assets, host RAM/CPUs).
-  - Default window size `1280×1000`, `EnableDefaultContextMenu: true` (enabling
+  - Default window size `1480×1000`, `EnableDefaultContextMenu: true` (enabling
     native right-click copy/paste in terminal and log panes), and
     `releaseSIGUSR1ForWebKit()` (`dev/appimage/gui/main.go`) to prevent
     WebKitGTK JavaScriptCore signal-override warnings.
