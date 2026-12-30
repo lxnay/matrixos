@@ -159,7 +159,7 @@ func PreviewConvertOutput(imagePath, outputDir string) ConvertPreview {
 // ValidateConvertOptions validates conversion inputs and qemu-img availability.
 func ValidateConvertOptions(opts ConvertOptions, qemuImgBin string) (string, error) {
 	if strings.TrimSpace(qemuImgBin) == "" {
-		return "", errors.New("qemu-img binary not found (bundled matrixos-qemu-img or host qemu-img)")
+		return "", errors.New(formatMissingToolMessage("qemu-img", detectHostDistro()))
 	}
 	if strings.TrimSpace(opts.CacheDir) != "" && hasControlChars(opts.CacheDir) {
 		return "", errors.New("cache directory contains control characters")

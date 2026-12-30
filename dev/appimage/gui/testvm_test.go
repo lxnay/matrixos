@@ -199,7 +199,7 @@ func TestDecompressImageToSparseFile(t *testing.T) {
 	})
 
 	t.Run("zstd", func(t *testing.T) {
-		zstdBin := resolveBundledBinary("matrixos-zstd", "zstd")
+		zstdBin := findHostBinary("zstd")
 		if zstdBin == "" {
 			t.Skip("zstd not available")
 		}
@@ -375,7 +375,7 @@ func TestPrepareBootImage(t *testing.T) {
 		t.Fatalf("expected clean boot-cache after cancel, got entries=%v err=%v", entries, err)
 	}
 
-	if zstdBin := resolveBundledBinary("matrixos-zstd", "zstd"); zstdBin != "" {
+	if zstdBin := findHostBinary("zstd"); zstdBin != "" {
 		if err := exec.Command(zstdBin, "-f", "-q", "-o", raw+".zst", raw).Run(); err != nil {
 			t.Fatal(err)
 		}
@@ -656,5 +656,127 @@ func TestStreamSerialOutputCapsLongLine(t *testing.T) {
 	})
 	if len(got) < 2 || len(got[0]) != maxSerialLineBytes || len(got[1]) != 500 {
 		t.Fatalf("expected split at %d bytes, got lens: %d", maxSerialLineBytes, len(got))
+	}
+}
+
+func TestValidateTestVMOptionsExtended(t *testing.T) {
+	dir := t.TempDir()
+	qcow := filepath.Join(dir, "m.qcow2")
+	_ = os.WriteFile(qcow, []byte("x"), 0o644)
+	share := filepath.Join(dir, "share")
+	_ = os.Mkdir(share, 0o755)
+
+	origLookPath := hostLookPath
+	defer func() { hostLookPath = origLookPath }()
+	hostLookPath = func(name string) (string, error) {
+		if name == "swtpm" {
+			return "/usr/bin/swtpm", nil
+		}
+		return "", errors.New("not found")
+	}
+
+	for _, tc := range []struct {
+		name string
+		opts TestVMOptions
+		want bool // wantErr
+	}{
+		{"gtk+virgl+pipewire+share+tpm", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", GPUModel: "virtio-vga-gl", NetworkMode: "bridge", BridgeName: "virbr0", AudioBackend: "pipewire", SharedDir: share, USBTablet: true, EnableTPM: true}, false},
+		{"spice+spice audio", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "spice", GPUModel: "qxl", AudioBackend: "spice"}, false},
+		{"spice audio without spice display", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", AudioBackend: "spice"}, true},
+		{"bad gpu", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", GPUModel: "bogus"}, true},
+		{"bad network", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", NetworkMode: "bogus"}, true},
+		{"bad bridge", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", NetworkMode: "bridge", BridgeName: "bad/name"}, true},
+		{"bad audio", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", AudioBackend: "bogus"}, true},
+		{"missing share dir", TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "gtk", SharedDir: filepath.Join(dir, "nope")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateTestVMOptions(tc.opts)
+			if (err != nil) != tc.want {
+				t.Fatalf("err=%v, wantErr=%v", err, tc.want)
+			}
+		})
+	}
+
+	hostLookPath = func(string) (string, error) { return "", errors.New("missing") }
+	if _, err := ValidateTestVMOptions(TestVMOptions{ImagePath: qcow, MemoryGiB: 4, CPUs: 2, DisplayMode: "serial", EnableTPM: true}); err == nil {
+		t.Fatal("expected error when swtpm is missing")
+	}
+	if _, _, err := startSwtpm(context.Background(), "/usr/bin/swtpm", "/tmp/a,b", "/tmp/s.sock"); err == nil {
+		t.Fatal("expected error when swtpm state dir contains comma")
+	}
+}
+
+func TestBuildTestVMQemuArgsExtended(t *testing.T) {
+	share := t.TempDir()
+	base := TestVMOptions{
+		ImagePath:        "/tmp/test.qcow2",
+		MemoryGiB:        4,
+		CPUs:             2,
+		UseKVM:           true,
+		DisplayMode:      "gtk",
+		GPUModel:         "virtio-vga-gl",
+		NetworkMode:      "bridge",
+		BridgeName:       "virbr0",
+		bridgeHelperPath: "/usr/libexec/qemu-bridge-helper",
+		AudioBackend:     "pipewire",
+		SharedDir:        share,
+		USBTablet:        true,
+		tpmSocketPath:    "/tmp/swtpm.sock",
+	}
+	args, err := BuildTestVMQemuArgs(base, "qcow2", "/tmp/OVMF_CODE.fd", "/tmp/OVMF_VARS.fd")
+	if err != nil {
+		t.Fatalf("BuildTestVMQemuArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-netdev bridge,id=net0,br=virbr0,helper=/usr/libexec/qemu-bridge-helper",
+		"-device virtio-vga-gl",
+		"-display gtk,gl=on",
+		"-device qemu-xhci -device usb-tablet",
+		"-audiodev pipewire,id=snd0",
+		"-device ich9-intel-hda",
+		"-device hda-duplex,audiodev=snd0",
+		"mount_tag=hostshare",
+		"-chardev socket,id=chrtpm,path=/tmp/swtpm.sock",
+		"-tpmdev emulator,id=tpm0,chardev=chrtpm",
+		"-device tpm-crb,tpmdev=tpm0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in args:\n%s", want, joined)
+		}
+	}
+
+	offline := base
+	offline.NetworkMode = "none"
+	offline.DisplayMode = "spice"
+	offline.AudioBackend = "spice"
+	offline.tpmSocketPath = ""
+	args, err = BuildTestVMQemuArgs(offline, "qcow2", "/tmp/OVMF_CODE.fd", "/tmp/OVMF_VARS.fd")
+	if err != nil {
+		t.Fatalf("BuildTestVMQemuArgs(spice): %v", err)
+	}
+	joined = strings.Join(args, " ")
+	for _, want := range []string{
+		"-nic none",
+		"-spice port=5930,addr=127.0.0.1,disable-ticketing=on",
+		"-display egl-headless",
+		"-audiodev spice,id=snd0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("spice args missing %q:\n%s", want, joined)
+		}
+	}
+
+	vncGL := base
+	vncGL.DisplayMode = "vnc"
+	vncGL.AudioBackend = "none"
+	vncGL.tpmSocketPath = ""
+	args, err = BuildTestVMQemuArgs(vncGL, "qcow2", "/tmp/OVMF_CODE.fd", "/tmp/OVMF_VARS.fd")
+	if err != nil {
+		t.Fatalf("BuildTestVMQemuArgs(vncGL): %v", err)
+	}
+	joined = strings.Join(args, " ")
+	if !strings.Contains(joined, "-display egl-headless -vnc 127.0.0.1:0") {
+		t.Errorf("expected egl-headless + -vnc for virgl vnc:\n%s", joined)
 	}
 }

@@ -445,9 +445,9 @@ func openImageStream(ctx context.Context, imgPath string) (rc io.ReadCloser, wai
 	noopWait := func() error { return nil }
 	switch {
 	case strings.HasSuffix(imgPath, ".img.zst"), strings.HasSuffix(imgPath, ".img.zstd"):
-		zstdBin := resolveBundledBinary("matrixos-zstd", "zstd")
+		zstdBin := findHostBinary("zstd")
 		if zstdBin == "" {
-			return nil, nil, errors.New("zstd binary not found (bundled matrixos-zstd or host zstd)")
+			return nil, nil, errors.New(formatMissingToolMessage("zstd", detectHostDistro()))
 		}
 		// Do not pass -T0 on decompress: zstd logs a warning to stderr.
 		return openCommandStream(ctx, zstdBin, "zstd", "-dc", "--", imgPath)

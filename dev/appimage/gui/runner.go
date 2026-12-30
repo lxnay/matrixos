@@ -40,19 +40,24 @@ type AssetPaths struct {
 
 // PreflightResult summarizes host readiness without requiring any host edits.
 type PreflightResult struct {
-	KVMAvailable    bool     `json:"kvmAvailable"`
-	KVMDetail       string   `json:"kvmDetail"`
-	QemuFound       bool     `json:"qemuFound"`
-	QemuPath        string   `json:"qemuPath"`
-	QemuImgFound    bool     `json:"qemuImgFound"`
-	QemuImgPath     string   `json:"qemuImgPath"`
-	AssetsReady     bool     `json:"assetsReady"`
-	AssetsDir       string   `json:"assetsDir"`
-	HostCPUs        int      `json:"hostCPUs"`
-	HostRAMGiB      int      `json:"hostRAMGiB"`
-	HostAvailRAMGiB int      `json:"hostAvailRAMGiB"`
-	HostHasAvailRAM bool     `json:"hostHasAvailRAM"`
-	Warnings        []string `json:"warnings"`
+	KVMAvailable     bool     `json:"kvmAvailable"`
+	KVMDetail        string   `json:"kvmDetail"`
+	QemuFound        bool     `json:"qemuFound"`
+	QemuPath         string   `json:"qemuPath"`
+	QemuImgFound     bool     `json:"qemuImgFound"`
+	QemuImgPath      string   `json:"qemuImgPath"`
+	ZstdFound        bool     `json:"zstdFound"`
+	QemuInstallHint  string   `json:"qemuInstallHint,omitempty"`
+	SwtpmAvailable   bool     `json:"swtpmAvailable"`
+	SwtpmPath        string   `json:"swtpmPath"`
+	BridgeHelperPath string   `json:"bridgeHelperPath"`
+	AssetsReady      bool     `json:"assetsReady"`
+	AssetsDir        string   `json:"assetsDir"`
+	HostCPUs         int      `json:"hostCPUs"`
+	HostRAMGiB       int      `json:"hostRAMGiB"`
+	HostAvailRAMGiB  int      `json:"hostAvailRAMGiB"`
+	HostHasAvailRAM  bool     `json:"hostHasAvailRAM"`
+	Warnings         []string `json:"warnings"`
 }
 
 // ArtifactInfo describes an exported output file.
@@ -93,37 +98,7 @@ type QemuOptions struct {
 	ShellSocket   string
 }
 
-func resolveBundledBinary(bundledName, fallbackName string) string {
-	names := []string{bundledName}
-	if runtime.GOOS == "windows" {
-		names = []string{bundledName + ".exe", fallbackName + ".exe"}
-	}
-	var dirs []string
-	if appDir := os.Getenv("APPDIR"); appDir != "" {
-		dirs = append(dirs, filepath.Join(appDir, "usr", "bin"))
-	}
-	if exe, err := os.Executable(); err == nil {
-		dirs = append(dirs, filepath.Dir(exe))
-	}
-	for _, dir := range dirs {
-		for _, name := range names {
-			c := filepath.Join(dir, name)
-			st, err := os.Stat(c)
-			if err != nil || st.IsDir() {
-				continue
-			}
-			if runtime.GOOS == "windows" || st.Mode()&0o111 != 0 {
-				return c
-			}
-		}
-	}
-	if found, err := exec.LookPath(fallbackName); err == nil {
-		return found
-	}
-	return ""
-}
-
-// ResolveAssets locates Stage 0 images and QEMU binaries from env, APPDIR, or exe path.
+// ResolveAssets locates Stage 0 images, bundled OVMF firmware, and host QEMU binaries.
 func ResolveAssets() AssetPaths {
 	assetsDir := os.Getenv("MATRIXOS_APPIMAGE_ASSETS")
 	if assetsDir == "" {
@@ -147,8 +122,8 @@ func ResolveAssets() AssetPaths {
 		Rootfs:     filepath.Join(assetsDir, "rootfs.squashfs"),
 		OVMFCode:   filepath.Join(assetsDir, "ovmf", "OVMF_CODE.fd"),
 		OVMFVars:   filepath.Join(assetsDir, "ovmf", "OVMF_VARS.fd"),
-		QemuBin:    resolveBundledBinary("matrixos-qemu", "qemu-system-x86_64"),
-		QemuImgBin: resolveBundledBinary("matrixos-qemu-img", "qemu-img"),
+		QemuBin:    findHostBinary("qemu-system-x86_64"),
+		QemuImgBin: findHostBinary("qemu-img"),
 	}
 }
 
@@ -192,19 +167,38 @@ func hostMemoryGiB() (totalGiB, availGiB int, hasAvail bool) {
 	return parseMeminfoGiB(string(data))
 }
 
-// PreflightCheck inspects KVM access, QEMU availability, and Stage 0 assets.
+func findQemuBridgeHelper() string {
+	for _, p := range []string{
+		"/usr/libexec/qemu-bridge-helper",
+		"/usr/lib/qemu/qemu-bridge-helper",
+		"/usr/lib64/qemu/qemu-bridge-helper",
+	} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+// PreflightCheck inspects KVM access, host QEMU/zstd availability, and Stage 0 assets.
 func PreflightCheck(assets AssetPaths) PreflightResult {
 	totalRAM, availRAM, hasAvail := hostMemoryGiB()
+	distro := detectHostDistro()
+	swtpmPath, swtpmErr := hostLookPath("swtpm")
 	res := PreflightResult{
-		QemuPath:        assets.QemuBin,
-		QemuFound:       assets.QemuBin != "",
-		QemuImgPath:     assets.QemuImgBin,
-		QemuImgFound:    assets.QemuImgBin != "",
-		AssetsDir:       assets.AssetsDir,
-		HostCPUs:        runtime.NumCPU(),
-		HostRAMGiB:      totalRAM,
-		HostAvailRAMGiB: availRAM,
-		HostHasAvailRAM: hasAvail,
+		QemuPath:         assets.QemuBin,
+		QemuFound:        assets.QemuBin != "",
+		QemuImgPath:      assets.QemuImgBin,
+		QemuImgFound:     assets.QemuImgBin != "",
+		ZstdFound:        findHostBinary("zstd") != "",
+		SwtpmAvailable:   swtpmErr == nil,
+		SwtpmPath:        swtpmPath,
+		BridgeHelperPath: findQemuBridgeHelper(),
+		AssetsDir:        assets.AssetsDir,
+		HostCPUs:         runtime.NumCPU(),
+		HostRAMGiB:       totalRAM,
+		HostAvailRAMGiB:  availRAM,
+		HostHasAvailRAM:  hasAvail,
 	}
 
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -217,11 +211,19 @@ func PreflightCheck(assets AssetPaths) PreflightResult {
 		res.Warnings = append(res.Warnings, "KVM unavailable ("+err.Error()+"); Stage 0 will fall back to slow TCG emulation. On Linux, grant access via: sudo usermod -aG kvm $USER")
 	}
 
-	if !res.QemuFound {
-		res.Warnings = append(res.Warnings, "QEMU binary not found (bundled matrixos-qemu or host qemu-system-x86_64).")
+	switch {
+	case !res.QemuFound && !res.QemuImgFound:
+		res.QemuInstallHint = formatInstallCommand("qemu", distro)
+		res.Warnings = append(res.Warnings, formatMissingToolMessage("qemu", distro))
+	case !res.QemuFound:
+		res.QemuInstallHint = formatInstallCommand("qemu-system-x86_64", distro)
+		res.Warnings = append(res.Warnings, formatMissingToolMessage("qemu-system-x86_64", distro))
+	case !res.QemuImgFound:
+		res.QemuInstallHint = formatInstallCommand("qemu-img", distro)
+		res.Warnings = append(res.Warnings, formatMissingToolMessage("qemu-img", distro))
 	}
-	if !res.QemuImgFound {
-		res.Warnings = append(res.Warnings, "qemu-img binary not found (bundled matrixos-qemu-img or host qemu-img); Convert to QCOW2 disabled.")
+	if !res.ZstdFound {
+		res.Warnings = append(res.Warnings, formatMissingToolMessage("zstd", distro))
 	}
 
 	res.AssetsReady = filesystems.FileExists(assets.Kernel) && filesystems.FileExists(assets.Initrd) && filesystems.FileExists(assets.Rootfs)
@@ -1190,6 +1192,10 @@ func formatHostSeederCachesLog(binpkgs, distfiles, downloads string) string {
 func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg BuilderConfig, onLine func(string)) RunResult {
 	start := time.Now()
 	result := RunResult{Action: action, OutputDir: cfg.OutputDir, ExitCode: 1}
+	if strings.TrimSpace(r.assets.QemuBin) == "" {
+		result.Error = formatMissingToolMessage("qemu-system-x86_64", detectHostDistro())
+		return result
+	}
 
 	prep, err := r.prepareStage0Run(action, cfg, start)
 	if err != nil {

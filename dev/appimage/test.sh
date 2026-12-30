@@ -116,6 +116,12 @@ _verify_appimage() {
             echo "ERROR: extracted AppRun not found or not executable: ${APPRUN}" >&2
             exit 1
         fi
+        for removed in usr/lib/qemu-libs usr/bin/matrixos-qemu usr/bin/matrixos-qemu-img usr/bin/matrixos-zstd; do
+            if [[ -e "${APPDIR_EXTRACTED}/${removed}" ]] || [[ -L "${APPDIR_EXTRACTED}/${removed}" ]]; then
+                echo "ERROR: unexpected bundled host binary/lib in AppImage: ${removed}" >&2
+                exit 1
+            fi
+        done
     fi
     EMBED_REPO="${TMP_TEST}/extract/squashfs-root/usr/share/matrixos-builder/repo"
     for req in ".matrixos" "conf/matrixos.conf" "build/seeders"; do
@@ -754,17 +760,17 @@ EOF
         --cpus=2 \
         --disk-gib=20
 
-    echo "==> Live headless convert-qcow2 check (bundled matrixos-qemu-img + matrixos-zstd)"
+    echo "==> Live headless convert-qcow2 check (host qemu-img + zstd)"
     CONV_RAW="${TMP_TEST}/qcow-smoke.img"
     CONV_ZST="${TMP_TEST}/out/qcow-smoke.img.zst"
     CONV_SRC="${TMP_TEST}/out/qcow-smoke.img.xz"
     CONV_DST="${TMP_TEST}/out/qcow-smoke.img.qcow2"
     truncate -s 1M "${CONV_RAW}"
-    if [[ ! -x "${APPDIR_EXTRACTED}/usr/bin/matrixos-zstd" ]]; then
-        echo "ERROR: expected bundled matrixos-zstd wrapper in AppDir" >&2
+    if ! command -v zstd >/dev/null 2>&1; then
+        echo "ERROR: expected host zstd in PATH for live convert-qcow2 check" >&2
         exit 1
     fi
-    "${APPDIR_EXTRACTED}/usr/bin/matrixos-zstd" -f -q -o "${CONV_ZST}" "${CONV_RAW}"
+    zstd -f -q -o "${CONV_ZST}" "${CONV_RAW}"
     xz -c "${CONV_RAW}" > "${CONV_SRC}"
     rm -f -- "${CONV_RAW}"
     "${APPRUN}" --headless \

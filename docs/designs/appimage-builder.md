@@ -42,7 +42,7 @@ terminal, and completion summary) that requires:
 ## Three-Stage Execution Architecture
 
 ```text
-Host AppImage (Wails v2 GUI + embedded ANSI terminal + bundled QEMU)
+Host AppImage (Wails v2 GUI + embedded ANSI terminal + host QEMU)
   │
   ▼  Stage 0: Ephemeral Debian Trixie MicroVM (KVM / TCG fallback)
   │           • /dev/vdb (ro): bundled rootfs.squashfs + tmpfs overlayfs
@@ -310,7 +310,7 @@ to removable USB sticks without leaving the AppImage:
   `udisksctl unmount -b <part>` for any mounted targets (retrying via
   `umount -c` / `pkexec umount -c` if `udisksctl` fails or is absent),
   re-checks `/proc/self/mountinfo` (aborting if still mounted), and streams the
-  unprivileged `.img`, `zstd -dc -- <imgPath>` (bundled `matrixos-zstd` wrapper), `xz -T0 -dc -- <imgPath>`, stdlib `compress/gzip`, or
+  unprivileged `.img`, `zstd -dc -- <imgPath>` (host `zstd`), `xz -T0 -dc -- <imgPath>`, stdlib `compress/gzip`, or
   stdlib `compress/bzip2` reader into a block device FD opened with `O_EXCL`
   directly (or via `org.freedesktop.UDisks2.Block.OpenDevice` on
   `os.ErrPermission`, falling back to `pkexec <dd> of=<dev> bs=4M conv=fsync
@@ -324,8 +324,8 @@ Boots generated or downloaded `.qcow2`, `.img`, `.img.zst`, `.img.zstd`, `.img.x
 verify images immediately without manually decompressing them:
 
 - **Cached compressed-image sparse unpacking (`<CacheDir>/boot-cache/`)**:
-  streams `.img.zst`/`.img.zstd` (`zstd -dc -- <imgPath>` via bundled
-  `matrixos-zstd`), `.img.xz` (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib
+  streams `.img.zst`/`.img.zstd` (`zstd -dc -- <imgPath>` via host
+  `zstd`), `.img.xz` (`xz -T0 -dc -- <imgPath>`), `.img.gz` (stdlib
   `compress/gzip`), or `.img.bz2` (stdlib `compress/bzip2`) into a persistent
   sparse raw file keyed by canonical source path (`<16hex>.img` + `0600`
   `<16hex>.meta.json` recording source size and mtime), skipping all-zero
@@ -358,13 +358,16 @@ verify images immediately without manually decompressing them:
   `PARTNAME` fallback), excludes OS/protected/LUKS/LVM holder disks, and locks
   physical drives to read-only RAM `-snapshot` mode (showing an actionable
   `setfacl` hint if the user lacks read permission on `/dev/<disk>`).
-- **Display modes & networking**: defaults to `graphical` (native window via
-  host `qemu-system-x86_64` when available) and also supports `serial`
-  (embedded console) and `vnc` (`127.0.0.1:5900` via bundled QEMU), plus
-  optional localhost SSH port forwarding (`hostfwd=tcp:127.0.0.1:<port>-:22`).
-- **On-demand QCOW2 conversion (`dev/appimage/gui/convert.go`)**: bundles
-  `qemu-img` and `zstd` (`matrixos-qemu-img` and `matrixos-zstd` wrappers alongside `matrixos-qemu`, resolved
-  portably for Linux and future Windows builds) so `Imager.CreateQcow2` can
+- **Display modes & networking**: uses host `qemu-system-x86_64` (so GTK, SDL,
+  SPICE, VirGL 3D, audio, and bridge plugins always match host Mesa/PipeWire
+  libraries, while internal Stage 0 VM smoke tests keep using Stage 0's Debian
+  QEMU). Supports `graphical`, `gtk`, `sdl`, `spice`, `vnc`, and `serial`, plus
+  GPU (`virtio-vga`, `virtio-vga-gl`, `std`, `qxl`), networking (`user`, `none`,
+  `bridge`), audio, `virtio-9p` shared folder, USB tablet, optional `swtpm`
+  TPM 2.0, and localhost SSH forwarding.
+- **On-demand QCOW2 conversion (`dev/appimage/gui/convert.go`)**: uses host
+  `qemu-img` and `zstd` (with distro-aware install hints via `hosttools.go` for
+  Linux and future Windows builds) so `Imager.CreateQcow2` can
   default to `false` in `conf/matrixos.conf`. Converts `.img`, `.img.zst`, `.img.zstd`, `.img.xz`,
   `.img.gz`, or `.img.bz2` (reusing `boot-cache` for compressed inputs) via
   canonical `imager.Qcow2ConvertArgs` / `imager.Qcow2OutputName` into a temp
@@ -428,11 +431,11 @@ packaging differ.
   snapshot, and exporting `matrixOS-Builder-x86_64.AppImage` and `.sha256` via
   a `FROM scratch` stage. `stage0-rootfs` installs the build packages plus
   `linux-image-amd64`, `busybox-static`, and `iproute2`.
-- `dev/appimage/packaging/bundle-qemu.sh`: bundles headless
-  `qemu-system-x86_64`, firmware files, and non-glibc shared libraries with a
-  `matrixos-qemu` wrapper (with graceful fallback to host QEMU if needed).
 - `dev/appimage/build.sh`: validates `Dockerfile.dockerignore` and invokes
   `docker build --output`.
+  (Host QEMU/`zstd` are resolved at runtime with distro-aware install hints in
+  `dev/appimage/gui/hosttools.go`; `stage0-rootfs` keeps Debian QEMU for
+  internal VM smoke tests.)
 - `dev/appimage/test.sh`: runs `dev/appimage/gui` unit tests (`go vet`,
   `go test -race`) and BATS tests. Flags:
   - `--verify-appimage`: adds strict SHA-256 and embedded-repo leak checks.

@@ -42,13 +42,14 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 - **Boot & Test**: non-destructively boots generated `.qcow2`, `.img`,
   `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` images (caching unpacked sparse images
   under `<CacheDir>/boot-cache/` so unchanged compressed images skip
-  re-decompression, using bundled `zstd` for `.img.zst`/`.img.zstd`) or non-OS USB/EFI physical drives using bundled OVMF UEFI
+  re-decompression, using host `zstd` for `.img.zst`/`.img.zstd`) or non-OS USB/EFI physical drives using bundled OVMF UEFI
   firmware and RAM-backed QEMU `-snapshot` (`graphical` by default, plus
-  `serial` and `vnc`, optional SSH port forwarding, graphical RAM & vCPU
+  `gtk`, `sdl`, `spice`, `serial`, and `vnc`, GPU/network/audio/9p/USB-tablet/TPM
+  options, optional SSH port forwarding, graphical RAM & vCPU
   sliders defaulting to `min(available/2, 8)` GiB and `min(CPUs/2, 8)` saved as
   `BootMemoryGiB`/`BootCPUs` under `[AppImage]`, preserving the original
   image/drive SHA-256 hash; optional persistent writes toggle for
-  `.qcow2`/`.img`). Also includes **Convert to QCOW2** (bundled `qemu-img`,
+  `.qcow2`/`.img`). Also includes **Convert to QCOW2** (host `qemu-img`,
   optional compression, `.sha256` sidecar, overwrite prompt; also available via
   `--headless --action=convert-qcow2 --image=<path> [--compress=true|false]
   [--overwrite]`).
@@ -197,6 +198,18 @@ When launched standalone outside any repository, defaults fall back to
 
 ## Requirements (Runtime)
 
+- **Host QEMU & `zstd`**: launching the Stage 0 MicroVM, **Boot & Test**, and
+  **Convert to QCOW2** use your system `qemu-system-x86_64` and `qemu-img`
+  (and `zstd` for `.img.zst`/`.img.zstd`). Preflight prints a distro-specific
+  install command if missing:
+  - Debian/Ubuntu: `sudo apt install qemu-system-x86 qemu-utils zstd`
+  - Fedora/RHEL: `sudo dnf install qemu-kvm qemu-img zstd`
+  - Arch: `sudo pacman -S qemu-desktop zstd`
+  - openSUSE: `sudo zypper install qemu-x86 qemu-tools zstd`
+  - Gentoo/matrixOS: `sudo emerge --ask app-emulation/qemu app-arch/zstd`
+  - Windows (future): `winget install SoftwareFreedomConservancy.QEMU` / `winget install Facebook.Zstandard`
+  - Stage 0's internal VM smoke tests still use Debian QEMU bundled inside
+    `rootfs.squashfs`; OVMF UEFI firmware remains bundled in the AppImage.
 - **Zero host edits**: no `/etc/subuid`/`/etc/subgid`, no `dockerd`, no `sudo`,
   no AppArmor profile, no cgroup delegation required on the host.
 - **Recommended**: `/dev/kvm` read/write access (falls back to slow TCG

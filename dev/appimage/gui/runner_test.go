@@ -16,7 +16,7 @@ func TestBuildQemuArgs(t *testing.T) {
 		Kernel:    "/a/vmlinuz",
 		Initrd:    "/a/initrd.img",
 		Rootfs:    "/a/rootfs.squashfs",
-		QemuBin:   "/usr/bin/matrixos-qemu",
+		QemuBin:   "/usr/bin/qemu-system-x86_64",
 	}
 	args, err := BuildQemuArgs(QemuOptions{
 		Assets:        assets,

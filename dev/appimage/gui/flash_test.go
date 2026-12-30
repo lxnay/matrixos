@@ -222,7 +222,7 @@ func TestFlashDirectFormats(t *testing.T) {
 		checkStream(t, gzSrc)
 	})
 	t.Run("zstd", func(t *testing.T) {
-		zstdBin := resolveBundledBinary("matrixos-zstd", "zstd")
+		zstdBin := findHostBinary("zstd")
 		if zstdBin == "" {
 			t.Skip("zstd not available")
 		}

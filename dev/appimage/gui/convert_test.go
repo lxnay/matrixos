@@ -251,26 +251,13 @@ func TestConvertRunner_OverwriteCancelSymlinkShaAndLeadingDash(t *testing.T) {
 	}
 }
 
-func TestResolveBundledBinary_QemuImg(t *testing.T) {
-	appDir := t.TempDir()
-	binDir := filepath.Join(appDir, "usr", "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
+func TestValidateConvertOptions_MissingQemuImgHint(t *testing.T) {
+	_, err := ValidateConvertOptions(ConvertOptions{ImagePath: "/tmp/x.img", OutputDir: "/tmp"}, "")
+	if err == nil {
+		t.Fatal("expected error when qemu-img is missing")
 	}
-	want := filepath.Join(binDir, "matrixos-qemu-img")
-	if err := os.WriteFile(want, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("APPDIR", appDir)
-	if got := resolveBundledBinary("matrixos-qemu-img", "qemu-img"); got != want {
-		t.Fatalf("resolveBundledBinary = %q, want %q", got, want)
-	}
-	wantZstd := filepath.Join(binDir, "matrixos-zstd")
-	if err := os.WriteFile(wantZstd, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if got := resolveBundledBinary("matrixos-zstd", "zstd"); got != wantZstd {
-		t.Fatalf("resolveBundledBinary(zstd) = %q, want %q", got, wantZstd)
+	if !strings.Contains(err.Error(), "qemu-img") || !strings.Contains(err.Error(), "Install it") {
+		t.Fatalf("expected distro-aware install hint, got: %v", err)
 	}
 }
 

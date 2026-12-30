@@ -58,14 +58,6 @@ RUN KVER="$(ls -1 /lib/modules | sort -V | tail -n 1)" \
     && /tmp/stage0/mkinitramfs.sh "${KVER}" /stage0-boot/initrd.img \
     && rm -rf /tmp/stage0
 
-FROM debian:trixie-slim AS qemu-bundle
-ARG DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils zstd \
-    && rm -rf /var/lib/apt/lists/*
-COPY --chmod=0755 dev/appimage/packaging/bundle-qemu.sh /tmp/bundle-qemu.sh
-RUN /tmp/bundle-qemu.sh /bundle
-
 FROM debian:trixie-slim AS gui-builder
 ARG DEBIAN_FRONTEND=noninteractive
 RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' \
@@ -109,7 +101,6 @@ COPY --chmod=0755 dev/appimage/packaging/AppRun /pkg/AppDir/AppRun
 COPY dev/appimage/packaging/matrixos-builder.desktop /pkg/AppDir/matrixos-builder.desktop
 COPY dev/appimage/gui/frontend/dist/logo.svg /pkg/AppDir/matrixos-builder.svg
 COPY --from=gui-builder /matrixos-builder-gui /pkg/AppDir/usr/bin/matrixos-builder-gui
-COPY --from=qemu-bundle /bundle/usr /pkg/AppDir/usr
 COPY vector/tests/data/OVMF_CODE.fd vector/tests/data/OVMF_VARS.fd /pkg/AppDir/usr/share/matrixos-builder/ovmf/
 COPY . /pkg/AppDir/usr/share/matrixos-builder/repo/
 

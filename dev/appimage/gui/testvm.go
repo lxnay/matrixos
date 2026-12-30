@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,14 +56,44 @@ type BootableDisk struct {
 
 // TestVMOptions configures a QEMU/OVMF test boot of a built image or non-OS USB/EFI drive.
 type TestVMOptions struct {
-	ImagePath     string `json:"imagePath"`
-	MemoryGiB     int    `json:"memoryGiB"`
-	CPUs          int    `json:"cpus"`
-	DisplayMode   string `json:"displayMode"` // serial, graphical, vnc
-	UseKVM        bool   `json:"useKVM"`
-	SSHPort       int    `json:"sshPort"`                 // 0 disables forwarding
-	CacheDir      string `json:"cacheDir,omitempty"`      // disk-backed temp dir for compressed unpacking
-	PersistWrites bool   `json:"persistWrites,omitempty"` // false = RAM -snapshot (preserves hash)
+	ImagePath        string `json:"imagePath"`
+	MemoryGiB        int    `json:"memoryGiB"`
+	CPUs             int    `json:"cpus"`
+	DisplayMode      string `json:"displayMode"`            // graphical, gtk, sdl, spice, vnc, serial
+	GPUModel         string `json:"gpuModel,omitempty"`     // "" / virtio-vga, virtio-vga-gl, std, qxl
+	NetworkMode      string `json:"networkMode,omitempty"`  // "" / user, none, bridge
+	BridgeName       string `json:"bridgeName,omitempty"`   // default "virbr0" when networkMode == "bridge"
+	AudioBackend     string `json:"audioBackend,omitempty"` // "" / none, pipewire, pa, alsa, spice
+	SharedDir        string `json:"sharedDir,omitempty"`    // optional host dir mounted via virtio-9p tag "hostshare"
+	USBTablet        bool   `json:"usbTablet,omitempty"`    // adds -device qemu-xhci -device usb-tablet when non-serial
+	EnableTPM        bool   `json:"enableTPM,omitempty"`    // spawns swtpm TPM 2.0 emulator
+	UseKVM           bool   `json:"useKVM"`
+	SSHPort          int    `json:"sshPort"`                 // 0 disables forwarding
+	CacheDir         string `json:"cacheDir,omitempty"`      // disk-backed temp dir for compressed unpacking
+	PersistWrites    bool   `json:"persistWrites,omitempty"` // false = RAM -snapshot (preserves hash)
+	tpmSocketPath    string
+	bridgeHelperPath string
+}
+
+var bridgeNameRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,15}$`)
+
+func normalizeTestVMOptions(opts TestVMOptions) TestVMOptions {
+	if opts.GPUModel == "" {
+		opts.GPUModel = "virtio-vga"
+	}
+	if opts.NetworkMode == "" {
+		opts.NetworkMode = "user"
+	}
+	if opts.NetworkMode == "bridge" && strings.TrimSpace(opts.BridgeName) == "" {
+		opts.BridgeName = "virbr0"
+	} else {
+		opts.BridgeName = strings.TrimSpace(opts.BridgeName)
+	}
+	if opts.AudioBackend == "" {
+		opts.AudioBackend = "none"
+	}
+	opts.SharedDir = strings.TrimSpace(opts.SharedDir)
+	return opts
 }
 
 // TestVMResult reports the outcome of a test VM session.
@@ -251,10 +282,51 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 			return "", errors.New("compressed images cannot persist writes; enable snapshot mode or decompress first")
 		}
 	}
+	opts = normalizeTestVMOptions(opts)
 	switch opts.DisplayMode {
-	case "serial", "graphical", "vnc":
+	case "serial", "graphical", "gtk", "sdl", "spice", "vnc":
 	default:
-		return "", fmt.Errorf("invalid display mode %q (want serial|graphical|vnc)", opts.DisplayMode)
+		return "", fmt.Errorf("invalid display mode %q (want serial|graphical|gtk|sdl|spice|vnc)", opts.DisplayMode)
+	}
+	switch opts.GPUModel {
+	case "virtio-vga", "virtio-vga-gl", "std", "qxl":
+	default:
+		return "", fmt.Errorf("invalid gpuModel %q (want virtio-vga|virtio-vga-gl|std|qxl)", opts.GPUModel)
+	}
+	switch opts.NetworkMode {
+	case "user", "none":
+	case "bridge":
+		if !bridgeNameRe.MatchString(opts.BridgeName) {
+			return "", fmt.Errorf("invalid bridgeName %q", opts.BridgeName)
+		}
+	default:
+		return "", fmt.Errorf("invalid networkMode %q (want user|none|bridge)", opts.NetworkMode)
+	}
+	switch opts.AudioBackend {
+	case "none", "pipewire", "pa", "alsa":
+	case "spice":
+		if opts.DisplayMode != "spice" {
+			return "", errors.New("SPICE audio backend requires SPICE display mode")
+		}
+	default:
+		return "", fmt.Errorf("invalid audioBackend %q (want none|pipewire|pa|alsa|spice)", opts.AudioBackend)
+	}
+	if opts.SharedDir != "" {
+		if hasControlChars(opts.SharedDir) {
+			return "", errors.New("sharedDir contains forbidden control character")
+		}
+		_, exists, err := validateSafeHostDir(opts.SharedDir)
+		if err != nil {
+			return "", fmt.Errorf("invalid sharedDir: %w", err)
+		}
+		if !exists {
+			return "", fmt.Errorf("sharedDir does not exist: %s", opts.SharedDir)
+		}
+	}
+	if opts.EnableTPM {
+		if _, err := hostLookPath("swtpm"); err != nil {
+			return "", errors.New("software TPM 2.0 requires swtpm installed on the host")
+		}
 	}
 	if err := validateVMResources(opts.MemoryGiB, opts.CPUs); err != nil {
 		return "", err
@@ -263,6 +335,56 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 		return "", fmt.Errorf("sshPort must be 0 or between 1024 and 65535 (got %d)", opts.SSHPort)
 	}
 	return format, nil
+}
+
+func startSwtpm(ctx context.Context, swtpmBin, tpmDir, sockPath string) (*exec.Cmd, <-chan error, error) {
+	if strings.Contains(tpmDir, ",") || strings.Contains(sockPath, ",") {
+		return nil, nil, errors.New("swtpm state/socket path must not contain commas")
+	}
+	if err := os.MkdirAll(tpmDir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("failed to create swtpm state dir: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, swtpmBin,
+		"socket",
+		"--tpm2",
+		"--tpmstate", "dir="+tpmDir,
+		"--ctrl", "type=unixio,path="+sockPath,
+	)
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("failed to start swtpm: %w", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(sockPath); err == nil {
+			return cmd, waitCh, nil
+		}
+		select {
+		case err := <-waitCh:
+			msg := strings.TrimSpace(stderr.String())
+			if len(msg) > 512 {
+				msg = msg[:512] + "..."
+			}
+			if err == nil {
+				return cmd, waitCh, errors.New("swtpm exited before creating control socket")
+			}
+			if msg != "" {
+				return cmd, waitCh, fmt.Errorf("swtpm exited early: %w: %s", err, msg)
+			}
+			return cmd, waitCh, fmt.Errorf("swtpm exited early: %w", err)
+		case <-deadline.C:
+			return cmd, waitCh, errors.New("timed out waiting for swtpm control socket")
+		case <-tick.C:
+		}
+	}
 }
 
 // BuildTestVMQemuArgs constructs non-destructive (-snapshot) UEFI QEMU arguments.
@@ -278,10 +400,7 @@ func BuildTestVMQemuArgs(opts TestVMOptions, format, ovmfCode, ovmfVarsCopy stri
 		}
 	}
 
-	netdev := "user,id=net0"
-	if opts.SSHPort > 0 {
-		netdev += fmt.Sprintf(",hostfwd=tcp:127.0.0.1:%d-:22", opts.SSHPort)
-	}
+	opts = normalizeTestVMOptions(opts)
 	absImage := opts.ImagePath
 	if abs, err := filepath.Abs(opts.ImagePath); err == nil {
 		absImage = abs
@@ -293,8 +412,24 @@ func BuildTestVMQemuArgs(opts TestVMOptions, format, ovmfCode, ovmfVarsCopy stri
 		"-drive", "if=pflash,format=raw,readonly=on,file=" + escapeQemuOpt(ovmfCode),
 		"-drive", "if=pflash,format=raw,file=" + escapeQemuOpt(ovmfVarsCopy),
 		"-drive", fmt.Sprintf("file=%s,format=%s,if=virtio", escapeQemuOpt(absImage), format),
-		"-netdev", netdev,
-		"-device", "virtio-net-pci,netdev=net0",
+	}
+	switch opts.NetworkMode {
+	case "user":
+		netdev := "user,id=net0"
+		if opts.SSHPort > 0 {
+			netdev += fmt.Sprintf(",hostfwd=tcp:127.0.0.1:%d-:22", opts.SSHPort)
+		}
+		args = append(args, "-netdev", netdev, "-device", "virtio-net-pci,netdev=net0")
+	case "none":
+		args = append(args, "-nic", "none")
+	case "bridge":
+		netdev := fmt.Sprintf("bridge,id=net0,br=%s", escapeQemuOpt(opts.BridgeName))
+		if opts.bridgeHelperPath != "" {
+			netdev += ",helper=" + escapeQemuOpt(opts.bridgeHelperPath)
+		}
+		args = append(args, "-netdev", netdev, "-device", "virtio-net-pci,netdev=net0")
+	default:
+		return nil, fmt.Errorf("unsupported network mode %q", opts.NetworkMode)
 	}
 	if !opts.PersistWrites {
 		args = append(args, "-snapshot")
@@ -304,15 +439,71 @@ func BuildTestVMQemuArgs(opts TestVMOptions, format, ovmfCode, ovmfVarsCopy stri
 	} else {
 		args = append([]string{"-accel", "tcg", "-cpu", "max"}, args...)
 	}
+	gpuDev := "virtio-vga"
+	switch opts.GPUModel {
+	case "virtio-vga":
+		gpuDev = "virtio-vga"
+	case "virtio-vga-gl":
+		gpuDev = "virtio-vga-gl"
+	case "std":
+		gpuDev = "VGA"
+	case "qxl":
+		gpuDev = "qxl-vga"
+	default:
+		return nil, fmt.Errorf("unsupported gpu model %q", opts.GPUModel)
+	}
+	virgl := gpuDev == "virtio-vga-gl"
+	glSuffix := ""
+	if virgl {
+		glSuffix = ",gl=on"
+	}
 	switch opts.DisplayMode {
 	case "serial":
 		args = append(args, "-nographic")
 	case "graphical":
-		args = append(args, "-device", "virtio-vga", "-display", "default", "-serial", "stdio")
+		args = append(args, "-device", gpuDev, "-display", "default"+glSuffix, "-serial", "stdio")
+	case "gtk":
+		args = append(args, "-device", gpuDev, "-display", "gtk"+glSuffix, "-serial", "stdio")
+	case "sdl":
+		args = append(args, "-device", gpuDev, "-display", "sdl"+glSuffix, "-serial", "stdio")
+	case "spice":
+		disp := "none"
+		if virgl {
+			disp = "egl-headless"
+		}
+		args = append(args, "-device", gpuDev, "-spice", "port=5930,addr=127.0.0.1,disable-ticketing=on", "-display", disp, "-serial", "stdio")
 	case "vnc":
-		args = append(args, "-device", "virtio-vga", "-display", "vnc=127.0.0.1:0", "-serial", "stdio")
+		if virgl {
+			args = append(args, "-device", gpuDev, "-display", "egl-headless", "-vnc", "127.0.0.1:0", "-serial", "stdio")
+		} else {
+			args = append(args, "-device", gpuDev, "-display", "vnc=127.0.0.1:0", "-serial", "stdio")
+		}
 	default:
 		return nil, fmt.Errorf("unsupported display mode %q", opts.DisplayMode)
+	}
+	if opts.USBTablet && opts.DisplayMode != "serial" {
+		args = append(args, "-device", "qemu-xhci", "-device", "usb-tablet")
+	}
+	if opts.AudioBackend != "none" {
+		args = append(args,
+			"-audiodev", opts.AudioBackend+",id=snd0",
+			"-device", "ich9-intel-hda",
+			"-device", "hda-duplex,audiodev=snd0",
+		)
+	}
+	if opts.SharedDir != "" {
+		absShare := opts.SharedDir
+		if abs, err := filepath.Abs(opts.SharedDir); err == nil {
+			absShare = abs
+		}
+		args = append9pShare(args, "fs_share", "hostshare", absShare, false, supportsUserXattr(absShare))
+	}
+	if opts.tpmSocketPath != "" {
+		args = append(args,
+			"-chardev", "socket,id=chrtpm,path="+escapeQemuOpt(opts.tpmSocketPath),
+			"-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+			"-device", "tpm-crb,tpmdev=tpm0",
+		)
 	}
 	return args, nil
 }
@@ -629,15 +820,6 @@ func streamSerialOutput(r io.Reader, idleFlush time.Duration, emit func(string))
 	}
 }
 
-func selectTestQemuBinary(assets AssetPaths, displayMode string) string {
-	if displayMode == "graphical" {
-		if hostQemu, err := exec.LookPath("qemu-system-x86_64"); err == nil {
-			return hostQemu
-		}
-	}
-	return assets.QemuBin
-}
-
 // TestVMRunner manages a single non-destructive QEMU/OVMF test boot.
 type TestVMRunner struct {
 	mu      sync.Mutex
@@ -707,9 +889,10 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 		res.Error = "bundled OVMF firmware missing in " + filepath.Dir(t.assets.OVMFCode)
 		return res
 	}
-	qemuBin := selectTestQemuBinary(t.assets, opts.DisplayMode)
+	opts = normalizeTestVMOptions(opts)
+	qemuBin := strings.TrimSpace(t.assets.QemuBin)
 	if qemuBin == "" {
-		res.Error = "no usable QEMU binary found"
+		res.Error = formatMissingToolMessage("qemu-system-x86_64", detectHostDistro())
 		return res
 	}
 	pf := PreflightCheck(t.assets)
@@ -750,6 +933,37 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 	bootOpts := opts
 	bootOpts.ImagePath = bootPath
 	bootOpts.UseKVM = useKVM
+	if bootOpts.NetworkMode == "bridge" {
+		bootOpts.bridgeHelperPath = pf.BridgeHelperPath
+		if bootOpts.bridgeHelperPath == "" {
+			log("[testvm] WARNING: qemu-bridge-helper not found; configure /etc/qemu/bridge.conf and ensure qemu-bridge-helper is installed.")
+		}
+	}
+	if bootOpts.EnableTPM {
+		tpmCtx, tpmCancel := context.WithCancel(runCtx)
+		defer tpmCancel()
+		// Keep socket path short (AF_UNIX sun_path <= 107 bytes) regardless of CacheDir length.
+		tpmRoot, err := os.MkdirTemp("", "mtx-tpm-*")
+		if err != nil {
+			res.Error = fmt.Sprintf("failed to create swtpm temp dir: %v", err)
+			return res
+		}
+		defer os.RemoveAll(tpmRoot)
+		tpmDir := filepath.Join(tpmRoot, "state")
+		tpmSock := filepath.Join(tpmRoot, "swtpm.sock")
+		swtpmCmd, swtpmWait, err := startSwtpm(tpmCtx, pf.SwtpmPath, tpmDir, tpmSock)
+		if swtpmCmd != nil {
+			defer func() {
+				tpmCancel()
+				<-swtpmWait
+			}()
+		}
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		bootOpts.tpmSocketPath = tpmSock
+	}
 	args, err := BuildTestVMQemuArgs(bootOpts, format, t.assets.OVMFCode, varsCopy)
 	if err != nil {
 		res.Error = err.Error()
@@ -767,12 +981,21 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 			snapshotDesc = "default"
 		}
 	}
-	log(fmt.Sprintf("[testvm] Booting %s (format=%s, display=%s, kvm=%t, snapshot=%s)", filepath.Base(opts.ImagePath), format, opts.DisplayMode, useKVM, snapshotDesc))
+	log(fmt.Sprintf("[testvm] Booting %s (format=%s, display=%s, gpu=%s, net=%s, audio=%s, kvm=%t, snapshot=%s)", filepath.Base(opts.ImagePath), format, opts.DisplayMode, opts.GPUModel, opts.NetworkMode, opts.AudioBackend, useKVM, snapshotDesc))
 	if opts.DisplayMode == "vnc" {
 		log("[testvm] VNC listening on 127.0.0.1:5900 (display :0)")
 	}
-	if opts.SSHPort > 0 {
+	if opts.DisplayMode == "spice" {
+		log("[testvm] SPICE listening on spice://127.0.0.1:5930")
+	}
+	if opts.NetworkMode == "user" && opts.SSHPort > 0 {
 		log(fmt.Sprintf("[testvm] SSH forwarded: ssh -p %d root@127.0.0.1", opts.SSHPort))
+	}
+	if opts.SharedDir != "" {
+		log("[testvm] Shared folder attached (mount inside guest: mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt)")
+	}
+	if opts.EnableTPM {
+		log("[testvm] Software TPM 2.0 (swtpm) enabled.")
 	}
 
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

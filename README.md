@@ -276,7 +276,7 @@ No `sudo` for builds, no Docker, no host prep. One self-contained AppImage to bu
   </tr>
 </table>
 
-- **Zero host setup** — Builds run in a bundled QEMU/KVM microVM with a sparse btrfs disk.
+- **Minimal host setup** — Builds run in a Stage 0 microVM using your system QEMU/KVM (preflight tells you the exact install command if missing).
 - **Point-and-click pipeline** — Pick stages, flavors, bootloader, LUKS2, GPG signing, and VM limits.
 - **Boot & Test** — Launch images in UEFI QEMU or convert raw images to `.img.qcow2`.
 - **Safe USB flashing** — Removable USB drives only, automatic unmount, streaming decompression.
