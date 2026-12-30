@@ -57,10 +57,6 @@ kde.tweak_resolved() {
     fi
 }
 
-kde.update_dconf() {
-    chroots_lib.update_dconf
-}
-
 main() {
     cd /
 
@@ -72,7 +68,6 @@ main() {
         kde.build_everything
         kde.tweak_nsswitch
         kde.tweak_resolved
-        kde.update_dconf
         kde.clean_temporary_artifacts
     )
 

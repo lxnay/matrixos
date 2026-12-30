@@ -302,7 +302,6 @@ EOF
         kde.build_everything
         kde.tweak_nsswitch
         kde.tweak_resolved
-        kde.update_dconf
         kde.clean_temporary_artifacts
     )
 
@@ -311,45 +310,14 @@ EOF
     done
 }
 
-@test "kde chroot: main schedules kde.update_dconf after kde.build_everything" {
-    local build_line update_line clean_line
+@test "kde chroot: main schedules kde.clean_temporary_artifacts after kde.build_everything" {
+    local build_line clean_line
     build_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/22-kde/chroot.sh" "kde.build_everything")"
-    update_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/22-kde/chroot.sh" "kde.update_dconf")"
     clean_line="$(_phase_line_in_main "${BATS_TEST_DIRNAME}/22-kde/chroot.sh" "kde.clean_temporary_artifacts")"
 
     [ -n "${build_line}" ]
-    [ -n "${update_line}" ]
     [ -n "${clean_line}" ]
-    [ "${update_line}" -gt "${build_line}" ]
-    [ "${update_line}" -lt "${clean_line}" ]
-}
-
-@test "kde chroot: kde.update_dconf runs dconf update" {
-    cat > "${STUB_BIN}/dconf" << EOF
-#!/bin/bash
-printf '%s' "\$*" > "${TEST_TMPDIR}/dconf.args"
-EOF
-    chmod +x "${STUB_BIN}/dconf"
-
-    _load_chroot_script "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
-
-    kde.update_dconf
-    [ "$(cat "${TEST_TMPDIR}/dconf.args")" = "update" ]
-}
-
-@test "kde chroot: kde.update_dconf fails when dconf fails" {
-    cat > "${STUB_BIN}/dconf" << EOF
-#!/bin/bash
-touch "${TEST_TMPDIR}/dconf.called"
-exit 1
-EOF
-    chmod +x "${STUB_BIN}/dconf"
-
-    _load_chroot_script "${BATS_TEST_DIRNAME}/22-kde/chroot.sh"
-
-    run kde.update_dconf
-    [ -f "${TEST_TMPDIR}/dconf.called" ]
-    [ "$status" -ne 0 ]
+    [ "${clean_line}" -gt "${build_line}" ]
 }
 
 @test "kde chroot: UPSTREAM_PORTAGE_REPOS includes steam-overlay and guru" {
