@@ -1,7 +1,7 @@
 # Rootless Build Pipeline Architecture
 
 - **Status:** Implemented & Verified
-- **Branch:** `userspace`
+- **Branch:** `main`
 - **Scope:** Rootless seeding (`seeds`, `enter`, `janitor`), releases (`release`, `releases`), and disk-image creation (`image`, `images`), plus full `all` pipeline orchestration
 - **Companion docs:** [appimage-builder.md](appimage-builder.md), [dev/docker/README.md](../../dev/docker/README.md)
 

@@ -7,3 +7,4 @@ Features:
       - vector upgrade should be updated too.
     - Create matrixos-uki ebuild (like -initramfs, but that builds a UKI), add imager tests for such deployment.
     - Support Cloud Init (add VM tests).
+    - Embed Option 2 (Install from Live matrixOS / vector flash to target drive) into the matrixOS Builder AppImage GUI.
