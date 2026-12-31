@@ -219,7 +219,7 @@
   }
 
   function readForm() {
-    const flavors = Array.from(document.querySelectorAll("#flavors input:checked")).map((el) => el.value);
+    const flavors = currentFlavorSelection() || [];
     return {
       subcommand: $("subcommand").value,
       flavors,
@@ -628,6 +628,12 @@
     }
   }
 
+  function currentFlavorSelection() {
+    const inputs = Array.from(document.querySelectorAll("#flavors input"));
+    if (inputs.length === 0) return null;
+    return inputs.filter((el) => el.checked).map((el) => el.value);
+  }
+
   function renderFlavors(flavors, selectedList) {
     const container = $("flavors");
     if (!container) return;
@@ -669,7 +675,14 @@
     try {
       const flavors = await goApp().ListFlavors(localRepoPath || "");
       if (reqId !== flavorReqId) return;
-      renderFlavors(flavors, selectedList);
+      let effectiveSelected = selectedList;
+      if (effectiveSelected === undefined) {
+        const prev = currentFlavorSelection();
+        if (Array.isArray(prev) && Array.isArray(flavors) && prev.some((f) => flavors.includes(f))) {
+          effectiveSelected = prev;
+        }
+      }
+      renderFlavors(flavors, effectiveSelected);
     } catch (_) {
       // Keep existing flavor chips on discovery error.
     }
