@@ -3,13 +3,13 @@ name: matrixos-seeding
 description: >-
   End-to-end guide for building, inspecting, and cleaning matrixOS seed chroots
   without root privileges. Use this skill when the user asks to seed matrixOS,
-  build Gentoo stage3-based seeds (00-bedrock, 10-server, 20-gnome, 21-cosmic),
+  build Gentoo stage3-based seeds (00-bedrock, 10-server, 20-gnome, 21-cosmic, 22-kde),
   resume a seed build, enter a seeded chroot, or troubleshoot rootless seeding setup.
 ---
 
 # matrixOS Rootless Seeding
 
-Use this workflow to build matrixOS seed chroots directly on a Linux host without root privileges via multi-UID user namespaces, delegated systemd user cgroups v2, pristine `/sys`, synthetic `/dev`, and btrfs/XFS reflinks. For portable containerized builds (the recommended primary workflow), use the [matrixos-docker-build](../matrixos-docker-build/SKILL.md) skill instead.
+Use this workflow to build matrixOS seed chroots directly on a Linux host without root privileges via multi-UID user namespaces, delegated systemd user cgroups v2, pristine `/sys`, synthetic `/dev`, and btrfs/XFS reflinks. For portable containerized builds (the recommended primary workflow), use the [matrixos-docker-build](../matrixos-docker-build/SKILL.md) skill instead. To create a new flavor or customize a derived seed (such as `22-kde`), use the [matrixos-custom-flavor](../matrixos-custom-flavor/SKILL.md) skill.
 
 Design reference: [docs/designs/rootless-build.md](../../../docs/designs/rootless-build.md).
 
@@ -35,12 +35,13 @@ Run the read-only host check as the regular user (never run with `sudo`):
 Before launching a build, if the user did not already specify all parameters, ask concisely using `ask_question`:
 
 1. **Which seeds to build?**
-   - `(Recommended) All seeds (00-bedrock, 10-server, 20-gnome, 21-cosmic)`
+   - `(Recommended) All seeds (00-bedrock, 10-server, 20-gnome, 21-cosmic, 22-kde)`
    - `00-bedrock only`
    - `00-bedrock and 10-server`
-   - `20-gnome (with dependencies)` / `21-cosmic (with dependencies)`
+   - `20-gnome`, `21-cosmic`, or `22-kde` (with dependencies)
 2. **Build mode:**
    - `(Recommended) Resume existing partial chroots (--resume)`
+   - `Force clean rebuild of selected chroots (--force; keeps warm binpkgs)`
    - `Fresh build from scratch`
 3. **Output verbosity & common options:**
    - Verbose output (`--verbose`)
@@ -59,6 +60,10 @@ Execute as the unprivileged user:
 
 # Or directly via vector
 ./vector/vector build seeds --only-seeders=00-bedrock,10-server --resume --verbose
+
+# Force clean rebuild of selected chroot(s) while keeping warm binpkgs
+# (--force and --resume are mutually exclusive)
+./vector/vector build seeds --only-seeders=22-kde --force --verbose
 ```
 
 ## Step 4: Post-Build Verification

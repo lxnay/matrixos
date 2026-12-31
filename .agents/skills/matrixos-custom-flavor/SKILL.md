@@ -1,0 +1,118 @@
+---
+name: matrixos-custom-flavor
+description: >-
+  End-to-end guide for creating or customizing a matrixOS OSTree flavor or
+  derived seed (e.g., 22-kde or a custom seed built on top of 00-bedrock,
+  10-server, 20-gnome, or 22-kde). Covers decision guide, full file checklist
+  across build/release/image/tests, real Gentoo/Portage and systemd gotchas from
+  22-kde, and the end-to-end verification loop.
+---
+
+# matrixOS Custom Flavor & Derived Seed Guide
+
+matrixOS stays on **OSTree** (`archive` mode) for atomic upgrades and builds flavors through **Seeder -> Releaser -> Imager**. Use this guide when adding a new desktop/server flavor (like `22-kde`) or layering custom packages onto an existing seed.
+
+Related skills: [matrixos-seeding](../matrixos-seeding/SKILL.md) and [matrixos-docker-build](../matrixos-docker-build/SKILL.md).
+
+> **Note:** Do **not** modify `private/` or run target chroot binaries from host-side code. Always inspect and copy conventions from `build/seeders/22-kde/` and `build/seeders/20-gnome/` before authoring files.
+
+## 1. Decision Guide
+
+| Need | Recommended Approach |
+| --- | --- |
+| Quick ad-hoc extra packages on an existing flavor (no new branch) | Set `[Seeder.ExtraPackages]` in `conf/matrixos.conf.d/*.conf` (e.g., `22-kde=app-editors/neovim sys-process/fastfetch`) — injected as `SEEDER_EXTRA_PACKAGES` by `chroots_lib.default_build_everything`. |
+| Custom variant layering a few packages/configs on an existing desktop/server (new OSTree branch) | Create a **derived seed** with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` and a higher numeric prefix (e.g., `30-myflavor`). *(Note: `build/seeders/lib/preppers_lib.sh` currently ships bedrock-specific sync helpers `find_latest_bedrock_chroot_dir` / `rsync_from_bedrock` — verify whether it has been generalized for non-bedrock parents before relying on it.)* |
+| Full new desktop environment or base flavor (new OSTree branch) | Create a **`00-bedrock`-based flavor** with `SEEDER_DEPENDS="00-bedrock"` (e.g., `22-kde`), its own Portage `make.profile` / `make.conf`, release hook/services, and image configs. |
+
+## 2. Complete File Checklist (`<NN-name>`, e.g., `22-kde`)
+
+Use `<name>` without the numeric prefix (`kde`) for release, image, and OSTree branch names.
+
+### Seeder (`build/seeders/<NN-name>/`)
+- [ ] `params.sh` — sources `build/seeders/common/params_lib.sh`, sets `SEEDER_DEPENDS`, `SEEDER_CHROOT_NAME="<name>-$(params_lib.get_chroot_date)"`, `SEEDER_CHROOTS_DIR`, `PREFERRED_SEEDER_CHROOT_DIR`, and `<name>_params.{find_latest_chroot_dir,find_all_chroot_dirs,find_partial_chroot_dirs}`.
+- [ ] `prepper.sh` — sources `build/seeders/lib/preppers_lib.sh`, clones parent chroot via `preppers_lib.rsync_from_bedrock` (or generalized parent helper when available), tracks phase completion with `preppers_lib.is_prep_phase_done` / `preppers_lib.touch_done_prep_phase`.
+- [ ] `chroot.sh` — sources `build/seeders/lib/chroots_lib.sh`, sets `BUILD_KERNEL_PACKAGES` (`sys-kernel/matrixos-initramfs::matrixos`) and `UPSTREAM_PORTAGE_REPOS` (`steam-overlay`, `guru`, etc.), calls `chroots_lib.setup`, and runs `<name>.*` phase wrappers delegating to `chroots_lib.default_buildenv_bootstrap`, `chroots_lib.default_portage_bootstrap`, `chroots_lib.default_build_everything`, `<name>.tweak_nsswitch`, `<name>.tweak_resolved`, and `chroots_lib.default_clean_temporary_artifacts`. Add `chroots_lib.update_dconf` **only** if the flavor ships `/etc/dconf/db`.
+- [ ] `poster.sh` — runs `chroots_lib.default_clean_temporary_artifacts`, `chroots_lib.clean_old_distfiles`, and `chroots_lib.clean_old_binpkgs`.
+- [ ] `packages.conf` — flavor package list (one atom per line).
+- [ ] `portage/` — **reuse shared config via relative symlinks** into `common/portage/` instead of duplicating files:
+  - Top-level (`portage/`): `env -> ../../common/portage/env` and `package.env -> ../../common/portage/package.env` (2 levels up).
+  - Subdirectories (`portage/package.*/*`, 3 levels up via `../../../common/portage/`): `package.mask/{gentoo,gentoo-kernel,python}`, `package.accept_keywords/{kernel,linux-firmware,mesa,nvidia,ostree,rocm}`, and shared `package.use/00-{cron,crypto,distrobox,filesystems,fonts,glibc,kernel,llvm,nzxt,pinentry,rust,samba,seeders,zfs}`.
+  - Flavor-specific files:
+    - `.gitignore` (keep in sync with `dev/appimage/Dockerfile.dockerignore`, e.g., `build/seeders/*/portage/savedconfig/`, enforced by `dev/appimage/build_test.bats`).
+    - `make.profile` (symlink to `../../../../../../var/db/repos/gentoo/profiles/default/linux/amd64/23.0/desktop/<de>/systemd`).
+    - `make.conf` (`COMMON_FLAGS`, `USE`, `ACCEPT_LICENSE`, `FEATURES="parallel-install"`, `VIDEO_CARDS`, etc. — keep `merge-sync` enabled here for deployed/jailbroken systems; `chroots_lib._seeder_features` handles ephemeral seeder trims).
+    - `package.use/00-<name>` (flavor USE flags, display manager, desktop integrations).
+    - Desktop overrides in `package.use/` — **do not** symlink `00-nvidia`, `00-pipewire`, or `00-virt` from `common/` on desktop flavors (`20-gnome`, `21-cosmic`, `22-kde`): copy/customize regular files instead (e.g., `22-kde` keeps `00-nvidia` without `-X -tools -wayland`, `00-pipewire` with `flatpak`/`gstreamer`, and `00-virt` with `sys-libs/snapd-glib qt6` and `qemu` GUI/audio flags). Likewise, omit `common/`'s `00-plymouth` in favor of a flavor-local `20-plymouth` (`sys-boot/plymouth -gtk pango`), and maintain `00-steam` as a desktop-only regular file (not in `common/`).
+    - `package.accept_keywords/*`, `package.license/*`, `repos.conf/eselect-repo.conf`, `sets/*` as needed.
+- [ ] Register `<NN-name>` in BATS tests:
+  - [build/seeders/chroot_test.bats](../../../build/seeders/chroot_test.bats)
+  - [build/seeders/params_test.bats](../../../build/seeders/params_test.bats)
+  - [build/seeders/prepper_test.bats](../../../build/seeders/prepper_test.bats)
+
+### Releaser (`release/`)
+- [ ] `release/hooks/matrixos/amd64/<name>.sh` — executable hook run before OSTree commit (sources `release/hooks/matrixos/amd64/common.sh`, configures display manager theme/session, calls `release_common.{check_nvidia_module,check_ryzen_smu_module,list_top_packages,check_leaking_buckets}`).
+- [ ] `release/hooks/matrixos/amd64/dev/<name>.sh` → symlink `../<name>.sh`.
+- [ ] `release/services/matrixos/amd64/<name>.conf` — systemd `enable`/`disable`/`mask`/`preset-enable` rules and `set-default graphical.target` (or `multi-user.target` for headless flavors).
+- [ ] `release/services/matrixos/amd64/dev/<name>.conf` → symlink `../<name>.conf`.
+
+### Imager (`image/`)
+- [ ] `image/boot/matrixos/amd64/<name>/{cmdline.conf,grub.cfg,loader.conf}` → symlinks `../common/{cmdline.conf,grub.cfg,loader.conf}` (or custom overrides).
+- [ ] `image/boot/matrixos/amd64/dev/<name>` → symlink `../<name>`.
+- [ ] `image/hooks/matrixos/amd64/<name>.sh` → symlink `empty.sh` (or custom hook).
+- [ ] `image/hooks/matrixos/amd64/dev/<name>.sh` → symlink `../<name>.sh`.
+- [ ] `image/tests/matrixos/amd64/<name>/00-smoke.sh` → symlink `../common/00-smoke.sh`.
+- [ ] `image/tests/matrixos/amd64/dev/<name>` → symlink `../<name>`.
+
+### VM Smoke Suite (`vector/tests/vm-suite/`)
+- [ ] Update [vector/tests/vm-suite/main.sh](../../../vector/tests/vm-suite/main.sh): add `_is_<name>()`, check `NetworkManager` / `graphical.target` / display manager (`gdm`, `sddm`, etc.) in `test.systemctl_status`, and include `_is_<name>` in `test.flatpak` for desktop flavors.
+- [ ] Never place host-side `*_test.bats` files inside `vector/tests/vm-suite/` — that directory is packed wholesale into `TESTDATA`.
+
+## 3. Real Gotchas Learned from `22-kde`
+
+1. **Portage USE/slot/profile conflicts:**
+   - Profiles differ on defaults — `desktop/plasma/systemd` did not set `qt6` for `media-libs/libmediaart` or `server` for `net-misc/freerdp` (needed by `kde-plasma/krdp` / `plasma-meta[rdp]`). Explicitly pin flavor requirements in `portage/package.use/00-<name>` (e.g., `media-libs/libmediaart -gtk qt6`, `net-misc/freerdp server`).
+   - When swapping apps (e.g., Firefox → `www-client/google-chrome`), prune stale app-only USE flags (e.g., `media-libs/libvpx postproc`) and update both `ACCEPT_LICENSE` in `make.conf` and `package.license/`.
+2. **Missing `image/boot/` and `image/hooks/` symlinks:**
+   - Missing `image/boot/matrixos/amd64/{<name>/,dev/<name>}` or `image/hooks/matrixos/amd64/{<name>.sh,dev/<name>.sh}` only surfaces late in the imaging stage — verify all six symlinks before running a full build.
+3. **`dconf update` on non-GNOME DEs:**
+   - `chroots_lib.update_dconf` fails on desktop environments with no `/etc/dconf/db` (like `22-kde`). Only add it when `/etc/dconf/db` actually exists.
+4. **Display manager theming & systemd units:**
+   - Configure DM defaults inside `release/hooks/matrixos/amd64/<name>.sh` by writing files directly (e.g., `/etc/sddm.conf.d/10-wayland.conf` with `[Theme] Current=breeze` and `CursorTheme=breeze_cursors`) — never execute chroot binaries from host-side code.
+   - Do **not** `enable` `static` D-Bus/udev-activated units (like `bolt.service`) in `release/services/*.conf`.
+   - Any service ordered `After=power-profiles-daemon.service` under `multi-user.target.wants` must also set `After=multi-user.target` to avoid a systemd ordering cycle.
+5. **Chroot `/matrixos` dev dir refresh & committed changes:**
+   - `Seeder.SetupChrootDirs` removes and re-clones `<chroot>/matrixos` on every seeder run (preventing stale scripts / `ENOENT` on newly added flavors in reused bedrock snapshots).
+   - Both `UseLocalGitRepoInsideChroot=true` and AppImage Stage 0's `git fetch` only pick up **committed** changes — commit locally before testing.
+6. **Nested-VM smoke test timeouts & hidden logs:**
+   - Inside nested VMs (like AppImage Stage 0), [vector/tests/smoke.sh](../../../vector/tests/smoke.sh) automatically detects the hypervisor and applies `-wait_boot=300s -wait_tests=300s -max_run_time=660s` (plus `-memory=2G` when `MemTotal < 16 GiB` and `-cpus=1`/`2` when `nproc <= 6`).
+   - `vector/commands/vm.go` uses a `30s` login step timeout (`vmLoginStepTimeout`) for `Password:` and `#` because PAM/`pam_systemd` takes >5s under nested KVM.
+   - [image/tests/matrixos/amd64/common/00-smoke.sh](../../../image/tests/matrixos/amd64/common/00-smoke.sh) dumps the last 60 CR-stripped lines of `${LOG_FILE}` to stderr on failure.
+7. **`.gitignore` ↔ `Dockerfile.dockerignore` sync:**
+   - Whenever adding or modifying any `.gitignore` (such as `build/seeders/<NN-name>/portage/.gitignore`), keep `dev/appimage/Dockerfile.dockerignore` in sync (`dev/appimage/build_test.bats` enforces this).
+
+## 4. End-to-End Verification Loop
+
+1. **Fast host checks:**
+   ```bash
+   ./dev/test.sh --no-live
+   ```
+2. **Commit locally** so `UseLocalGitRepoInsideChroot=true` / Stage 0 sees all new files and symlinks.
+3. **Seed only the new flavor (plus base if needed):**
+   ```bash
+   ./vector/vector build seeds --only-seeders=00-bedrock,<NN-name> --verbose
+   # Use --force to wipe and rebuild an existing chroot while keeping warm binpkgs
+   ./vector/vector build seeds --only-seeders=<NN-name> --force --verbose
+   ```
+4. **Release:**
+   ```bash
+   ./vector/vector build releases --only-seeders=<NN-name>
+   ```
+5. **Build image & run automated smoke test:**
+   ```bash
+   ./vector/vector build images --local-ostree --only-releases=matrixos/amd64/dev/<name>
+   ```
+6. **Manual interactive VM boot check (non-destructive snapshot):**
+   ```bash
+   ./vector/vector dev vm -image out/images/matrixos_amd64_dev_<name>-<version>.img -memory 4G -interactive -snapshot
+   ```
+   Verify graphical login manager theme/cursor, session startup, audio, networking, Discover/Flatpak, and newly added apps.
