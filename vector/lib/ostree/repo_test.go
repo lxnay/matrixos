@@ -4,8 +4,12 @@ import (
 	"fmt"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/runner"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -745,4 +749,215 @@ func TestInitRepo_Integration(t *testing.T) {
 			t.Errorf("expected zlib-level=3 in repo config, got:\n%s", data)
 		}
 	})
+}
+
+func TestGenerateStaticDelta_Args(t *testing.T) {
+	cfg := &config.MockConfig{
+		Items: map[string][]string{
+			"Ostree.RepoDir": {"/repo"},
+		},
+	}
+
+	t.Run("with parent commit emits chunked non-inline delta", func(t *testing.T) {
+		o, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: "matrixos/amd64/dev/test"})
+		if err != nil {
+			t.Fatalf("NewOstree: %v", err)
+		}
+		var deltaArgs []string
+		o.runner = func(cmd *runner.Cmd) error {
+			switch {
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test":
+				fmt.Fprintln(cmd.Stdout, "newrev123")
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
+				fmt.Fprintln(cmd.Stdout, "oldrev456")
+			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
+				deltaArgs = append([]string(nil), cmd.Args...)
+			}
+			return nil
+		}
+		if err := o.GenerateStaticDelta(); err != nil {
+			t.Fatalf("GenerateStaticDelta: %v", err)
+		}
+		for _, want := range []string{
+			"--if-not-exists",
+			"--to=newrev123",
+			"--from=oldrev456",
+			"--min-fallback-size=0",
+			"--disable-bsdiff",
+			"--max-chunk-size=64",
+		} {
+			if !slices.Contains(deltaArgs, want) {
+				t.Errorf("missing %q in delta args: %v", want, deltaArgs)
+			}
+		}
+		if slices.Contains(deltaArgs, "--inline") {
+			t.Errorf("unexpected --inline in delta args: %v", deltaArgs)
+		}
+	})
+
+	t.Run("without parent commit uses --empty without --inline", func(t *testing.T) {
+		o, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: "matrixos/amd64/dev/test"})
+		if err != nil {
+			t.Fatalf("NewOstree: %v", err)
+		}
+		var deltaArgs []string
+		o.runner = func(cmd *runner.Cmd) error {
+			switch {
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test":
+				fmt.Fprintln(cmd.Stdout, "newrev123")
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
+				return fmt.Errorf("no parent")
+			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
+				deltaArgs = append([]string(nil), cmd.Args...)
+			}
+			return nil
+		}
+		if err := o.GenerateStaticDelta(); err != nil {
+			t.Fatalf("GenerateStaticDelta: %v", err)
+		}
+		for _, want := range []string{
+			"--if-not-exists",
+			"--to=newrev123",
+			"--empty",
+			"--min-fallback-size=0",
+			"--disable-bsdiff",
+			"--max-chunk-size=64",
+		} {
+			if !slices.Contains(deltaArgs, want) {
+				t.Errorf("missing %q in delta args: %v", want, deltaArgs)
+			}
+		}
+		if slices.Contains(deltaArgs, "--inline") {
+			t.Errorf("unexpected --inline in delta args: %v", deltaArgs)
+		}
+	})
+}
+
+func TestGenerateStaticDelta_ChunkedHTTPPull_Integration(t *testing.T) {
+	checkOstreeAvailable(t)
+
+	const ref = "matrixos/amd64/dev/test"
+	serverRepo := filepath.Join(t.TempDir(), "server-repo")
+	clientRepo := filepath.Join(t.TempDir(), "client-repo")
+	treeDir := t.TempDir()
+
+	srvCfg := &config.MockConfig{
+		Items: map[string][]string{"Ostree.RepoDir": {serverRepo}},
+		Bools: map[string]bool{"Ostree.Gpg": false},
+	}
+	srvOt, err := NewOstree(NewOstreeOptions{Config: srvCfg, Ref: ref})
+	if err != nil {
+		t.Fatalf("NewOstree server: %v", err)
+	}
+	if err := srvOt.InitRepo(); err != nil {
+		t.Fatalf("InitRepo server: %v", err)
+	}
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(treeDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmpDir := t.TempDir()
+	runOstree := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("ostree", args...)
+		// Talk directly to the in-process httptest loopback server even when
+		// http_proxy is configured in the environment, and keep ostree temp
+		// files inside t.TempDir() (handles read-only /var/tmp sandboxes).
+		env := os.Environ()
+		for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "TMPDIR"} {
+			env = config.FilterEnvKey(env, k)
+		}
+		cmd.Env = append(env, "TMPDIR="+tmpDir)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("ostree %s failed: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	// Commit v1 (no parent) and publish summary.
+	writeFile("usr/share/doc/a.txt", "unchanged-v1")
+	writeFile("usr/share/doc/b.txt", "payload-v1")
+	if err := srvOt.Commit(CommitOptions{Subject: "v1", ImageDir: treeDir}); err != nil {
+		t.Fatalf("Commit v1: %v", err)
+	}
+	v1 := runOstree("rev-parse", "--repo="+serverRepo, ref)
+	if err := srvOt.UpdateSummary(); err != nil {
+		t.Fatalf("UpdateSummary v1: %v", err)
+	}
+
+	srv := httptest.NewServer(http.FileServer(http.Dir(serverRepo)))
+	defer srv.Close()
+
+	// Initialize client repo in bare-user-only mode (rootless; ostree cannot
+	// apply static deltas into an archive-mode repo).
+	runOstree("init", "--repo="+clientRepo, "--mode=bare-user-only")
+	runOstree("remote", "add", "--repo="+clientRepo, "--no-gpg-verify", "origin", srv.URL)
+	runOstree("pull", "--repo="+clientRepo, "origin", ref)
+
+	// Commit v2 without explicit Parent so ostree chains v2 -> v1.
+	writeFile("usr/share/doc/b.txt", "payload-v2-updated")
+	writeFile("usr/share/doc/c.txt", "new-in-v2")
+	if err := srvOt.Commit(CommitOptions{Subject: "v2", ImageDir: treeDir}); err != nil {
+		t.Fatalf("Commit v2: %v", err)
+	}
+	v2 := runOstree("rev-parse", "--repo="+serverRepo, ref)
+	if parent := runOstree("rev-parse", "--repo="+serverRepo, ref+"^"); parent != v1 {
+		t.Fatalf("ref^ = %s, want v1 %s", parent, v1)
+	}
+
+	// Generate static delta twice to verify --if-not-exists idempotency.
+	if err := srvOt.GenerateStaticDelta(); err != nil {
+		t.Fatalf("GenerateStaticDelta (1): %v", err)
+	}
+	if err := srvOt.GenerateStaticDelta(); err != nil {
+		t.Fatalf("GenerateStaticDelta (2, idempotent): %v", err)
+	}
+	if err := srvOt.UpdateSummary(); err != nil {
+		t.Fatalf("UpdateSummary v2: %v", err)
+	}
+
+	deltaList := runOstree("--repo="+serverRepo, "static-delta", "list")
+	if !strings.Contains(deltaList, v1+"-"+v2) {
+		t.Fatalf("static-delta list = %q, want entry containing %s-%s", deltaList, v1, v2)
+	}
+
+	// Confirm delta is chunked (superblock + part "0") rather than inlined.
+	var foundSuperblock, foundPart0 bool
+	if err := filepath.WalkDir(filepath.Join(serverRepo, "deltas"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if d.Name() == "superblock" {
+			foundSuperblock = true
+			if _, serr := os.Stat(filepath.Join(filepath.Dir(p), "0")); serr == nil {
+				foundPart0 = true
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walking deltas dir: %v", err)
+	}
+	if !foundSuperblock || !foundPart0 {
+		t.Fatalf("expected chunked delta files (superblock=%v, part0=%v)", foundSuperblock, foundPart0)
+	}
+
+	// Pull v2 strictly via static delta over HTTP.
+	runOstree("pull", "--repo="+clientRepo, "--require-static-deltas", "origin", ref)
+	if got := runOstree("rev-parse", "--repo="+clientRepo, "origin:"+ref); got != v2 {
+		t.Fatalf("client commit = %s, want v2 %s", got, v2)
+	}
+	if got := runOstree("cat", "--repo="+clientRepo, "origin:"+ref, "/usr/share/doc/b.txt"); got != "payload-v2-updated" {
+		t.Fatalf("b.txt = %q, want %q", got, "payload-v2-updated")
+	}
+	if got := runOstree("cat", "--repo="+clientRepo, "origin:"+ref, "/usr/share/doc/c.txt"); got != "new-in-v2" {
+		t.Fatalf("c.txt = %q, want %q", got, "new-in-v2")
+	}
 }

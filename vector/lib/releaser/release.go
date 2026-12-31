@@ -254,12 +254,12 @@ func (r *Releaser) Build() (retErr error) {
 		return fmt.Errorf("remove extra ../ from /usr/etc/portage failed: %w", err)
 	}
 
-	// --- Second commit: regular branch (consume, parent=full) ---
+	// --- Second commit: regular branch (consume; chains to its own history) ---
 	if err := r.UnlinkEtc(); err != nil {
 		return fmt.Errorf("unlink /etc (second commit) failed: %w", err)
 	}
 
-	// Resolve parent commit for fullBranch that we just committed via Release().
+	// Verify ostree ref stayed on fullBranch before switching back.
 	if fullBranch != r.ostree.Ref() {
 		return fmt.Errorf(
 			"unexpected ostree ref after full commit: got %s, want %s",
@@ -267,23 +267,16 @@ func (r *Releaser) Build() (retErr error) {
 			fullBranch,
 		)
 	}
-	parentRev, err := r.ostree.LastCommit()
-	if err != nil {
-		return fmt.Errorf("unable to run ostree rev-parse for parent branch: %w", err)
-	}
-
-	r.Print(
-		"Parent commit (last commit of: %s) for second commit: %s\n",
-		fullBranch, parentRev,
-	)
 
 	r.Print("Switching back to normal branch %s for second commit\n", originalRef)
 	setRefs(originalRef)
 
+	// Omit ParentRev so ostree chains r.ref to its own previous commit
+	// (fixing ostree log, --depth=5 pruning, and ref^ incremental deltas).
+	// Cross-branch dedup with fullBranch is automatic via the SHA256 object store.
 	if err := r.Release(CommitOptions{
 		Branch:        r.ref,
 		ParentBranch:  fullBranch,
-		ParentRev:     parentRev,
 		Consume:       true,
 		DeferFinalize: true,
 	}); err != nil {

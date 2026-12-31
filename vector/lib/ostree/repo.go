@@ -328,8 +328,8 @@ func (o *Ostree) GenerateStaticDelta() error {
 	args := []string{
 		"--repo=" + repoDir,
 		"static-delta", "generate",
+		"--if-not-exists",
 		"--to=" + revNew,
-		"--inline",
 		"--min-fallback-size=0",
 		"--disable-bsdiff",
 		"--max-chunk-size=64",
