@@ -589,6 +589,9 @@ func TestConstants(t *testing.T) {
 	if rootPassword != "matrix" {
 		t.Errorf("rootPassword: got %q, want %q", rootPassword, "matrix")
 	}
+	if vmLoginStepTimeout < 30*time.Second {
+		t.Errorf("vmLoginStepTimeout = %v, want >= 30s for nested-KVM logins", vmLoginStepTimeout)
+	}
 }
 
 // --- budgetRemaining ---

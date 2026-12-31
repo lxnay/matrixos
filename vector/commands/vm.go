@@ -36,6 +36,7 @@ func qemuSystemBinary() string {
 
 const (
 	rootPassword       = "matrix"
+	vmLoginStepTimeout = 30 * time.Second
 	vmMaxBufferedOut   = 1 << 20 // 1 MiB rolling buffer cap
 	maxSmbiosCredBytes = 64000   // well below the 64 KiB SMBIOS structure limit
 )
@@ -802,7 +803,7 @@ func (c *VMCommand) runTests(qemuArgs []string) error {
 		return err
 	}
 
-	remainingPasswordTime := budgetRemaining(startTime, c.maxRunTime, 5*time.Second)
+	remainingPasswordTime := budgetRemaining(startTime, c.maxRunTime, vmLoginStepTimeout)
 	if remainingPasswordTime <= 0 {
 		return fmt.Errorf("no time left to wait for password prompt: %v", remainingPasswordTime)
 	}
@@ -814,7 +815,7 @@ func (c *VMCommand) runTests(qemuArgs []string) error {
 		return err
 	}
 
-	remainingPromptTime := budgetRemaining(startTime, c.maxRunTime, 5*time.Second)
+	remainingPromptTime := budgetRemaining(startTime, c.maxRunTime, vmLoginStepTimeout)
 	if remainingPromptTime <= 0 {
 		return fmt.Errorf("no time left to wait for shell prompt: %v", remainingPromptTime)
 	}
