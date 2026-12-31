@@ -35,21 +35,20 @@ OSTree already skips unchanged files by SHA256 hash. A ~1.x GB weekly `20-gnome`
 
 ### P0 — Immediate: Reliability, R2 Push Speed, Rollback-Safe Static Deltas
 
-- [ ] **P0.1 + P0.2 (single revertible commit)**:
+- [x] **P0.1 + P0.2 (single revertible commit `2e2ea81`)**:
   - **Regular-branch parent lineage** (`vector/lib/releaser/release.go`): Stop setting `ParentRev = fullRev` on the stripped/regular branch commit so `r.ref` chains to its own previous release instead of `<ref>-full`. Keep `ParentBranch` in the commit body for provenance. Cross-branch SHA256 deduplication with `-full` remains automatic.
   - **Chunked static deltas** (`vector/lib/ostree/repo.go`): Remove `--inline` from `GenerateStaticDelta()` so `--max-chunk-size=64` actually emits separate 64 MB chunk files (`superblock`, `0`, `1`, …) instead of a monolithic multi-GB `superblock` that caused the Feb 2026 `felicia`/R2 issues. Add `--if-not-exists` for idempotent retries.
   - **Safe opt-in rollout**: Keep `Releaser.GenerateStaticDeltas=false` in `conf/matrixos.conf` so production/default behavior is unchanged until validated on `felicia` via local override (`conf/matrixos.conf.d/99-local.conf`).
   - **Tests**: Unit assertions on `GenerateStaticDelta()` flags and a real local-HTTP integration test (`ostree pull --require-static-deltas`) verifying chunked part files and v1 → v2 delta pull under `ostree 2025.7`.
-  - **Rollback**: Flip `GenerateStaticDeltas=false` and/or `git revert` the single commit.
-- [ ] **P0.3 — Incremental `--no-traverse` R2 push** (`dev/cdn_pusher.example.sh`, `dev/cdn_pusher_example_test.bats`):
+  - **Rollback**: Flip `GenerateStaticDeltas=false` and/or `git revert 2e2ea81`.
+- [x] **P0.3 — Incremental `--no-traverse` R2 push** (`3e36314` + `-cnewer`/guard hardening; `dev/cdn_pusher.example.sh`, `dev/cdn_pusher_example_test.bats`):
   - Track the last successful push with `${LOCAL_OSTREE_REPO}/.last-r2-push`, created *before* uploading objects/deltas and atomically moved into place *only after* `summary{,.sig}` succeeds.
-  - Default weekly pushes upload only files newer than `.last-r2-push` via `rclone copy --files-from-raw --no-traverse` (zero R2 bucket `LIST` calls across 100k+ immutable objects).
+  - Default weekly pushes upload only files whose `ctime` is newer than `.last-r2-push` (`find -cnewer`) via `rclone copy --files-from-raw --no-traverse` (zero R2 bucket `LIST` calls across 100k+ immutable objects).
   - Support `MATRIXOS_R2_FULL_SYNC=1` (and first-time runs with no stamp file) for periodic GC `rclone sync --delete-during`.
   - Exclude `.last-r2-push` and `.last-r2-push.*` from metadata sync.
   - Mirror the updated logic to the private `~/repos/felicia.polsa.me/bin/matrixos-push.sh` pusher (external repo, updated separately).
-- [ ] **P0.4 — Update `README.md`**:
-  - Add **KDE Plasma** (`matrixos/amd64/dev/kde`) to `## Available Desktops`.
-  - Replace the `bootc` migration contributor invite with OSTree tooling/flavor contributions.
+- [x] **P0.4 — Update `README.md` and sync stale flavor docs** (`README.md`, `build/README.md`, `AGENTS.md`, `docs/designs/rootless-build.md`):
+  - Add **KDE Plasma** (`matrixos/amd64/dev/kde`) and `22-kde` across docs, update AppImage feature bullets, and replace the `bootc` migration invite with OSTree tooling and custom flavor contributions.
 
 ### P1 — Clean Customization & Derived Flavors (No `bootc`, Full Rootless Support)
 

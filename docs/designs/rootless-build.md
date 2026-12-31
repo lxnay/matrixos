@@ -75,7 +75,7 @@ Host-side code (`vector` QA/validation, releaser service/hook code, `release/hoo
   - `--xattrs-include='*.*'` preserves `security.capability` (stored by Linux as v3 namespaced xattrs tied to the userns root UID).
   - `--numeric-owner` prevents host `/etc/passwd`/`/etc/group` from scrambling IDs.
   - `--exclude='./dev/?*' --exclude='dev/?*'` keeps the empty `/dev` directory while skipping device nodes that fail `mknod` with `EPERM` inside user namespaces.
-- `Seeder.ExecutePrepper` runs via `runner.UserNSRun` so `tar -xpf`, `cp -a --preserve=links --reflink=auto`, `rm -rf`, and `_move_chroot_dir_away` all execute inside the mapped userns, preserving copy-on-write reflinks and hardlinks (`preppers_lib.check_hardlink_preservation`) across `00-bedrock` → `10-server` → `20-gnome` / `21-cosmic`.
+- `Seeder.ExecutePrepper` runs via `runner.UserNSRun` so `tar -xpf`, `cp -a --preserve=links --reflink=auto`, `rm -rf`, and `_move_chroot_dir_away` all execute inside the mapped userns, preserving copy-on-write reflinks and hardlinks (`preppers_lib.check_hardlink_preservation`) across `00-bedrock` → `10-server` / `20-gnome` / `21-cosmic` / `22-kde`.
 
 ### Unified `build/init/init.sh` Mounts
 

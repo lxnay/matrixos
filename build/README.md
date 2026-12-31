@@ -25,6 +25,9 @@ While typically invoked via `./dev/build.sh seeds`, `vector build seeds` can be 
 # Build only the bedrock and server layers, resuming if it failed previously
 ./vector/vector build seeds --only-seeders=00-bedrock,10-server --resume --verbose
 
+# Force a fresh rebuild of a seeder from scratch (wipes existing chroot dir)
+./vector/vector build seeds --only-seeders=22-kde --force --verbose
+
 # Skip the bedrock layer
 ./vector/vector build seeds --skip-seeders=00-bedrock
 
@@ -67,7 +70,7 @@ The build system is designed for rapid iteration:
 ## Directory Structure
 
 * `init/`: Contains `init.sh`, the initialization script for the matrixOS toolkit.
-* `seeders/`: Contains the layer definitions (e.g., `00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`).
+* `seeders/`: Contains the layer definitions (e.g., `00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`, `22-kde`).
 * `seeders/common/`: Shared scripts and Portage configuration used across all seeders.
 * `seeders/lib/`: Shell libraries for preppers and chroot operations.
 
@@ -77,3 +80,4 @@ The build system is designed for rapid iteration:
 * **10-server**: Adds virtualization support (libvirt), hardware drivers (NVIDIA), and system services.
 * **20-gnome**: The desktop layer. Installs GNOME Shell, GUI applications, and desktop-specific configurations.
 * **21-cosmic**: The COSMIC Desktop layer. Installs System76 COSMIC Desktop.
+* **22-kde**: The KDE Plasma Desktop layer. Installs KDE Plasma and desktop-specific configurations.

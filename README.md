@@ -278,8 +278,8 @@ No `sudo` for builds, no Docker, no host prep. One self-contained AppImage to bu
 </table>
 
 - **Minimal host setup** — Builds run in a Stage 0 microVM using your system QEMU/KVM (preflight tells you the exact install command if missing).
-- **Point-and-click pipeline** — Pick stages, flavors, bootloader, LUKS2, GPG signing, and VM limits.
-- **Boot & Test** — Launch images in UEFI QEMU or convert raw images to `.img.qcow2`.
+- **Point-and-click pipeline** — Pick stages, flavors, bootloader, LUKS2, GPG signing, VM limits, custom compile flags (`CFLAGS`/`CXXFLAGS`/`CPU_FLAGS_X86`), per-seed extra packages, and `--force-seeds`.
+- **Boot & Test** — Launch images in UEFI QEMU (with GPU/network/audio/9p/TPM hardware options) or convert raw images to `.img.qcow2`.
 - **Safe USB flashing** — Removable USB drives only, automatic unmount, streaming decompression.
 - **Shells & cleanup** — Open a chroot or Stage 0 shell anytime, grow disk, and prune workspace caches.
 
@@ -327,10 +327,10 @@ See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs
 
 The pipeline flows through three stages: **Seeder → Releaser → Imager**.
 
-- **`build/seeders/`** — Build layers (`00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`) and Portage configs.
+- **`build/seeders/`** — Build layers (`00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`, `22-kde`) and Portage configs.
 - **`release/`** — Release `hooks/` and systemd `services/` (`OSNAME/ARCH/SEEDER_NAME.{sh,conf}`).
 - **`image/`** — Image creation `hooks/` and bootloader configs.
-- **`conf/matrixos.conf`** — Base build config, paths, keys, and `[Seeder]` resource limits.
+- **`conf/matrixos.conf`** — Base build config, paths, keys, `[Seeder]` resource limits, custom compile-flag overrides, and `[Seeder.ExtraPackages]`.
 
 > [!IMPORTANT]
 > If you fork this repository to customize builds, update `GitRepo` in `conf/matrixos.conf` to point to your fork.
@@ -352,7 +352,7 @@ sudo vector kargs add rd.driver.blacklist=nouveau
 
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-- **Code**: Improving OSTree release/imager tooling, adding desktop flavors, or enhancing CLI/GUI workflows.
+- **Code**: Improving OSTree release/imager tooling, custom flavors, or CLI/GUI workflows.
 - **Resources**: Mirrors for images/OSTree repo and compute power for builds.
 - **Donations**: Please donate to [Gentoo Linux](https://gentoo.org/donate).
 

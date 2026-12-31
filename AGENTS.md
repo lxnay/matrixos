@@ -5,7 +5,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 ## Repository Layout & Boundaries
 
 - `vector/` — Go CLI (`vector/vector.go`, `vector/commands/`, `vector/lib/`) and VM smoke-test suite (`vector/tests/`). User-facing commands: `upgrade`, `flash`, `setupOS`, `readwrite`, `jailbreak`, `branch`, `kargs`, `cfg`; build/dev commands: `build seeds|release|releases|image|images|all`, `dev enter|janitor|check|vm`. Host-side BATS tests must live in `vector/tests/`, not `vector/tests/vm-suite/` (`vector dev vm` packs `vm-suite/` wholesale into `TESTDATA`).
-- `build/` — Seeder layers (`build/seeders/00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`), shared shell libs (`build/seeders/lib/{preppers_lib.sh,chroots_lib.sh}`), and PID-1 unshare entrypoint (`build/init/init.sh`).
+- `build/` — Seeder layers (`build/seeders/00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`, `22-kde`), shared shell libs (`build/seeders/lib/{preppers_lib.sh,chroots_lib.sh}`), and PID-1 unshare entrypoint (`build/init/init.sh`).
 - `release/` — Releaser hooks (`release/hooks/`) and service configs (`release/services/`), `OSNAME/ARCH/SEEDER_NAME.{sh,conf}`.
 - `image/` — Bootloader configs (`image/boot/`), imager hooks (`image/hooks/`), and image tests (`image/tests/`).
 - `conf/` — INI configs: `conf/matrixos.conf` (build/base config) and `conf/client.conf` (deployed-system overlay with `ParentConfig=matrixos.conf`), plus `*.conf.d/*.conf` overrides. Root discovery walks up from CWD for `.matrixos` (falling back to `/etc/matrixos/conf` when `config.SystemSearchPathEnabled` is true).
