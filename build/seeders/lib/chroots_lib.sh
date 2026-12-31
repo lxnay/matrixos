@@ -638,9 +638,13 @@ chroots_lib.emerge_common_rebuild_args() {
 # chroots_lib._seeder_features returns Portage FEATURES scoped to ephemeral
 # seed chroot merges. Disabling merge-sync avoids per-package syncfs() stalls
 # and unnecessary SSD write amplification while keeping merge-sync enabled
-# in /etc/portage/make.conf for deployed/jailbroken systems.
+# in /etc/portage/make.conf for deployed/jailbroken systems. Disabling
+# merge-wait unlocks parallel-install merge concurrency (Portage still
+# serializes @system packages via merge.is_system_pkg), and disabling news,
+# binpkg-logs, and unmerge-logs skips ephemeral news checks and per-package
+# emerge/unmerge log files.
 chroots_lib._seeder_features() {
-    echo "${FEATURES:+${FEATURES} }-merge-sync"
+    echo "${FEATURES:+${FEATURES} }-merge-sync -merge-wait -news -binpkg-logs -unmerge-logs"
 }
 
 chroots_lib.generic_build() {

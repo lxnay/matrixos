@@ -385,27 +385,31 @@ exit 0' > "${STUB_BIN}/env-update"
 
 # --- _seeder_features ---
 
-@test "_seeder_features disables merge-sync and preserves caller FEATURES" {
+@test "_seeder_features sets ephemeral seeder FEATURES trims and preserves caller FEATURES" {
+    local trims="-merge-sync -merge-wait -news -binpkg-logs -unmerge-logs"
+
     run env -u FEATURES bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
     [ "$status" -eq 0 ]
-    [ "$output" = "-merge-sync" ]
+    [ "$output" = "${trims}" ]
 
     run env FEATURES="" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
     [ "$status" -eq 0 ]
-    [ "$output" = "-merge-sync" ]
+    [ "$output" = "${trims}" ]
 
     run env FEATURES="keepwork" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
     [ "$status" -eq 0 ]
-    [ "$output" = "keepwork -merge-sync" ]
+    [ "$output" = "keepwork ${trims}" ]
 
-    run env FEATURES="merge-sync" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
+    run env FEATURES="merge-sync merge-wait" bash -c 'source "$1" && chroots_lib._seeder_features' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh"
     [ "$status" -eq 0 ]
-    [ "$output" = "merge-sync -merge-sync" ]
+    [ "$output" = "merge-sync merge-wait ${trims}" ]
 }
 
 # --- generic_build with stubbed emerge ---
 
 @test "generic_build calls emerge with common args" {
+    local trims="-merge-sync -merge-wait -news -binpkg-logs -unmerge-logs"
+
     # Stub emerge to just echo its args and FEATURES.
     cat > "${STUB_BIN}/emerge" << 'EOF'
 #!/bin/bash
@@ -421,7 +425,7 @@ exit 0' > "${STUB_BIN}/env-update"
 
     run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_build --newuse dev-libs/foo
     [ "$status" -eq 0 ]
-    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=${trims}"$'\n'* ]]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
     [[ "$output" == *"--buildpkg"* ]]
     [[ "$output" == *"--newuse"* ]]
@@ -429,12 +433,14 @@ exit 0' > "${STUB_BIN}/env-update"
 
     run env FEATURES="keepwork" bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_build dev-libs/foo
     [ "$status" -eq 0 ]
-    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=keepwork -merge-sync"$'\n'* ]]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=keepwork ${trims}"$'\n'* ]]
 }
 
 # --- generic_forced_rebuild with stubbed emerge ---
 
 @test "generic_forced_rebuild calls emerge with rebuild args" {
+    local trims="-merge-sync -merge-wait -news -binpkg-logs -unmerge-logs"
+
     cat > "${STUB_BIN}/emerge" << 'EOF'
 #!/bin/bash
 echo "FEATURES=${FEATURES:-}"
@@ -448,7 +454,7 @@ exit 0' > "${STUB_BIN}/env-update"
 
     run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.generic_forced_rebuild --oneshot dev-libs/bar
     [ "$status" -eq 0 ]
-    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=${trims}"$'\n'* ]]
     [[ "$output" == *"EMERGE_CALLED:"* ]]
     [[ "$output" == *"--oneshot"* ]]
     [[ "$output" == *"dev-libs/bar"* ]]
@@ -458,7 +464,9 @@ exit 0' > "${STUB_BIN}/env-update"
 
 # --- detect_broken_packages with stubbed revdep-rebuild ---
 
-@test "detect_broken_packages disables merge-sync via FEATURES" {
+@test "detect_broken_packages applies seeder FEATURES trims" {
+    local trims="-merge-sync -merge-wait -news -binpkg-logs -unmerge-logs"
+
     cat > "${STUB_BIN}/revdep-rebuild" << 'EOF'
 #!/bin/bash
 echo "FEATURES=${FEATURES:-}"
@@ -472,7 +480,7 @@ exit 0' > "${STUB_BIN}/env-update"
 
     run env -u FEATURES bash -c 'source "$1" && shift && "$@"' _ "${BATS_TEST_DIRNAME}/chroots_lib.sh" chroots_lib.detect_broken_packages
     [ "$status" -eq 0 ]
-    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=-merge-sync"$'\n'* ]]
+    [[ $'\n'"${output}"$'\n' == *$'\n'"FEATURES=${trims}"$'\n'* ]]
     [[ "$output" == *"REVDEP_CALLED:"* ]]
 }
 
