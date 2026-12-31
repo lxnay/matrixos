@@ -342,25 +342,29 @@ preppers_lib.is_prep_phase_done() {
     test -f "${prep_path}"
 }
 
-preppers_lib.sanity_check_latest_bedrock() {
-    local latest_bedrock="${1}"
-    if [ -z "${latest_bedrock}" ]; then
-        echo "Unable to find latest bedrock chroot dir." >&2
+preppers_lib.sanity_check_latest_parent() {
+    local latest_parent="${1}"
+    if [ -z "${latest_parent}" ]; then
+        echo "Unable to find latest parent chroot dir." >&2
         return 1
     fi
 
-    if [ ! -d "${latest_bedrock}" ]; then
-        echo "Latest bedrock ${latest_bedrock} does not exist." >&2
+    if [ ! -d "${latest_parent}" ]; then
+        echo "Latest parent ${latest_parent} does not exist." >&2
         return 1
     fi
     # More sanity checks.
     local d=
     for d in /dev /proc sys; do
-        if [ ! -d "${latest_bedrock}/${d}" ]; then
-            echo "Latest bedrock ${latest_bedrock}/${d} does not exist." >&2
+        if [ ! -d "${latest_parent}/${d}" ]; then
+            echo "Latest parent ${latest_parent}/${d} does not exist." >&2
             return 1
         fi
     done
+}
+
+preppers_lib.sanity_check_latest_bedrock() {
+    preppers_lib.sanity_check_latest_parent "${@}"
 }
 
 preppers_lib.create_build_metadata_file() {
@@ -370,14 +374,25 @@ preppers_lib.create_build_metadata_file() {
         return 1
     fi
 
-    local bedrock_chroot_dir="${2}"
-    if [ -z "${bedrock_chroot_dir}" ]; then
-        echo "preppers_lib.create_build_metadata_file missing bedrock_chroot_dir parameter." >&2
+    local parent_chroot_dir="${2}"
+    if [ -z "${parent_chroot_dir}" ]; then
+        echo "preppers_lib.create_build_metadata_file missing parent_chroot_dir parameter." >&2
         return 1
     fi
 
-    local bedrock_name
-    bedrock_name=$(basename "${bedrock_chroot_dir}")
+    local parent_name
+    parent_name=$(basename "${parent_chroot_dir}")
+
+    # Preserve BEDROCK_ORIGIN when cloning a derived parent (e.g. 20-gnome).
+    local bedrock_name="${parent_name}"
+    local parent_metadata="${parent_chroot_dir}/${SEEDER_BUILD_METADATA_FILE}"
+    if [ -f "${parent_metadata}" ]; then
+        local inherited_bedrock=""
+        inherited_bedrock=$(grep -m1 '^BEDROCK_ORIGIN=' "${parent_metadata}" 2>/dev/null | cut -d= -f2- || true)
+        if [ -n "${inherited_bedrock}" ]; then
+            bedrock_name="${inherited_bedrock}"
+        fi
+    fi
 
     local build_metadata="${chroot_dir}/${SEEDER_BUILD_METADATA_FILE}"
     local build_metadata_dir
@@ -386,6 +401,7 @@ preppers_lib.create_build_metadata_file() {
     mkdir -p "${build_metadata_dir}"
     echo "Writing build metadata to ${build_metadata} ..."
     echo "BEDROCK_ORIGIN=${bedrock_name}" > "${build_metadata}"
+    echo "PARENT_ORIGIN=${parent_name}" >> "${build_metadata}"
     # SEEDER_CHROOT_NAME should be available, we just run in a subshell.
     if [ -n "${SEEDER_CHROOT_NAME}" ]; then
         echo "SEED_NAME=${SEEDER_CHROOT_NAME}" >> "${build_metadata}"
@@ -413,11 +429,11 @@ preppers_lib._cp_reflink_copy() {
     cp -a --preserve=links --reflink=auto "${src}" "${dst}"
 }
 
-preppers_lib._rsync_from_bedrock() {
+preppers_lib._clone_from_parent() {
     local chroot_dir="${1}"
-    local latest_bedrock="${2}"
-    if [ -z "${latest_bedrock}" ]; then
-        echo "preppers_lib._rsync_from_bedrock missing parameter." >&2
+    local parent_chroot_dir="${2}"
+    if [ -z "${parent_chroot_dir}" ]; then
+        echo "preppers_lib._clone_from_parent missing parameter." >&2
         return 1
     fi
     if [ -z "${chroot_dir}" ]; then
@@ -430,16 +446,16 @@ preppers_lib._rsync_from_bedrock() {
 
     # Active mounts check already done by sanity_check_chroot_dir.
     echo "Using cp --reflink=auto copy mode ..."
-    preppers_lib._cp_reflink_copy "${latest_bedrock}" "${chroot_dir}"
-    preppers_lib.check_hardlink_preservation "${latest_bedrock}" "${chroot_dir}"
-    preppers_lib.create_build_metadata_file "${chroot_dir}" "${latest_bedrock}"
+    preppers_lib._cp_reflink_copy "${parent_chroot_dir}" "${chroot_dir}"
+    preppers_lib.check_hardlink_preservation "${parent_chroot_dir}" "${chroot_dir}"
+    preppers_lib.create_build_metadata_file "${chroot_dir}" "${parent_chroot_dir}"
 }
 
-preppers_lib.rsync_from_bedrock() {
+preppers_lib.clone_from_parent() {
     local chroot_dir="${1}"
-    local latest_bedrock="${2}"
-    if [ -z "${latest_bedrock}" ]; then
-        echo "preppers_lib.rsync_from_bedrock missing parameter." >&2
+    local parent_chroot_dir="${2}"
+    if [ -z "${parent_chroot_dir}" ]; then
+        echo "preppers_lib.clone_from_parent missing parameter." >&2
         return 1
     fi
     if [ -z "${chroot_dir}" ]; then
@@ -447,20 +463,54 @@ preppers_lib.rsync_from_bedrock() {
         return 1
     fi
 
-    # Lock bedrock.
+    # Lock parent chroot.
     local seeder_name
-    seeder_name=$(preppers_lib.seeder_chroot_dir_to_name "${latest_bedrock}")
-    preppers_lib.execute_with_seeder_lock "preppers_lib._rsync_from_bedrock" "${seeder_name}" \
-        "${chroot_dir}" "${latest_bedrock}"
+    seeder_name=$(preppers_lib.seeder_chroot_dir_to_name "${parent_chroot_dir}")
+    preppers_lib.execute_with_seeder_lock "preppers_lib._clone_from_parent" "${seeder_name}" \
+        "${chroot_dir}" "${parent_chroot_dir}"
 }
 
-_prepper_dir="$(dirname "${0}")"
-_seeders_dir="$(dirname "${_prepper_dir}")"
+preppers_lib._rsync_from_bedrock() {
+    preppers_lib._clone_from_parent "${@}"
+}
+
+preppers_lib.rsync_from_bedrock() {
+    preppers_lib.clone_from_parent "${@}"
+}
+
+preppers_lib.find_latest_parent_chroot_dir() {
+    local parent_seeder="${1:-}"
+    if ! [[ "${parent_seeder}" =~ ^[0-9]+-[a-zA-Z0-9_-]+$ ]]; then
+        echo "preppers_lib.find_latest_parent_chroot_dir: invalid parent seeder '${parent_seeder}'" >&2
+        return 1
+    fi
+
+    local seeders_dir=""
+    if [ -n "${MATRIXOS_DEV_DIR:-}" ]; then
+        seeders_dir="${MATRIXOS_DEV_DIR%/}/build/seeders"
+    else
+        seeders_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    fi
+
+    local params_file="${seeders_dir}/${parent_seeder}/params.sh"
+    if [ ! -f "${params_file}" ]; then
+        echo "preppers_lib.find_latest_parent_chroot_dir: missing ${params_file}" >&2
+        return 1
+    fi
+
+    local parent_short="${parent_seeder#*-}"
+    local fn_name="${parent_short}_params.find_latest_chroot_dir"
+    (
+        # Source parent params in a subshell to avoid poisoning caller env.
+        source "${params_file}"
+        if ! declare -F "${fn_name}" >/dev/null 2>&1; then
+            echo "preppers_lib.find_latest_parent_chroot_dir: missing function ${fn_name} in ${params_file}" >&2
+            return 1
+        fi
+        "${fn_name}" "${parent_seeder}"
+    )
+}
 
 preppers_lib.find_latest_bedrock_chroot_dir() {
-    (
-        # Import the bedrock params in a subshell to avoid poisoning.
-        source "${_seeders_dir}"/00-bedrock/params.sh
-        bedrock_params.find_latest_chroot_dir "00-bedrock"
-    )
+    preppers_lib.find_latest_parent_chroot_dir "00-bedrock"
 }

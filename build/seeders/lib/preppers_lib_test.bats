@@ -443,7 +443,7 @@ EOF
     [[ "$output" == *"/some/signed-file"* ]]
 }
 
-# --- _rsync_from_bedrock (with stubs) ---
+# --- _rsync_from_bedrock / clone_from_parent ---
 
 @test "_rsync_from_bedrock fails with empty parameters" {
     run preppers_lib._rsync_from_bedrock "" ""
@@ -453,4 +453,90 @@ EOF
 @test "rsync_from_bedrock fails with empty parameters" {
     run preppers_lib.rsync_from_bedrock "" ""
     [ "$status" -eq 1 ]
+}
+
+@test "sanity_check_latest_parent validates parent chroot structure" {
+    run preppers_lib.sanity_check_latest_parent ""
+    [ "$status" -eq 1 ]
+
+    run preppers_lib.sanity_check_latest_parent "${TEST_TMPDIR}/missing"
+    [ "$status" -eq 1 ]
+
+    local pd="${TEST_TMPDIR}/gnome-20261228"
+    mkdir -p "$pd/proc" "$pd/sys"
+    run preppers_lib.sanity_check_latest_parent "$pd"
+    [ "$status" -eq 1 ]
+
+    mkdir -p "$pd/dev"
+    run preppers_lib.sanity_check_latest_parent "$pd"
+    [ "$status" -eq 0 ]
+}
+
+@test "create_build_metadata_file preserves BEDROCK_ORIGIN and records PARENT_ORIGIN" {
+    local chroot_dir="${TEST_TMPDIR}/custom-chroot"
+    local parent_dir="${TEST_TMPDIR}/gnome-20261228"
+    mkdir -p "$chroot_dir" "$parent_dir"
+    printf 'BEDROCK_ORIGIN=bedrock-20261228\nSEED_NAME=gnome-20261228\n' > "${parent_dir}/${SEEDER_BUILD_METADATA_FILE}"
+
+    run preppers_lib.create_build_metadata_file "$chroot_dir" "$parent_dir"
+    [ "$status" -eq 0 ]
+
+    local metadata_file="${chroot_dir}/${SEEDER_BUILD_METADATA_FILE}"
+    grep -qx "BEDROCK_ORIGIN=bedrock-20261228" "$metadata_file"
+    grep -qx "PARENT_ORIGIN=gnome-20261228" "$metadata_file"
+    grep -qx "SEED_NAME=${SEEDER_CHROOT_NAME}" "$metadata_file"
+}
+
+@test "find_latest_parent_chroot_dir validates input and resolves parent params" {
+    export MATRIXOS_DEV_DIR="${TEST_TMPDIR}/repo"
+    mkdir -p "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome" "${MATRIXOS_DEV_DIR}/build/seeders/00-bedrock"
+
+    run preppers_lib.find_latest_parent_chroot_dir ""
+    [ "$status" -eq 1 ]
+
+    run preppers_lib.find_latest_parent_chroot_dir "../evil"
+    [ "$status" -eq 1 ]
+
+    run preppers_lib.find_latest_parent_chroot_dir "gnome"
+    [ "$status" -eq 1 ]
+
+    run preppers_lib.find_latest_parent_chroot_dir "99-missing"
+    [ "$status" -eq 1 ]
+
+    cat > "${MATRIXOS_DEV_DIR}/build/seeders/20-gnome/params.sh" <<'EOF'
+gnome_params.find_latest_chroot_dir() {
+    echo "/chroots/gnome-20261228:${1}"
+}
+EOF
+    cat > "${MATRIXOS_DEV_DIR}/build/seeders/00-bedrock/params.sh" <<'EOF'
+bedrock_params.find_latest_chroot_dir() {
+    echo "/chroots/bedrock-20261228:${1}"
+}
+EOF
+
+    run preppers_lib.find_latest_parent_chroot_dir "20-gnome"
+    [ "$status" -eq 0 ]
+    [ "$output" = "/chroots/gnome-20261228:20-gnome" ]
+
+    run preppers_lib.find_latest_bedrock_chroot_dir
+    [ "$status" -eq 0 ]
+    [ "$output" = "/chroots/bedrock-20261228:00-bedrock" ]
+}
+
+@test "clone_from_parent clones hardlinks and inherits BEDROCK_ORIGIN" {
+    local parent_dir="${TEST_TMPDIR}/gnome-20261228"
+    local dst_dir="${TEST_TMPDIR}/custom-20261228"
+    mkdir -p "$parent_dir/dev" "$parent_dir/proc" "$parent_dir/sys"
+    echo "shared" > "$parent_dir/a"
+    ln "$parent_dir/a" "$parent_dir/b"
+    printf 'BEDROCK_ORIGIN=bedrock-20261228\nPARENT_ORIGIN=bedrock-20261228\n' > "${parent_dir}/${SEEDER_BUILD_METADATA_FILE}"
+
+    run preppers_lib.clone_from_parent "" ""
+    [ "$status" -eq 1 ]
+
+    run preppers_lib.clone_from_parent "$dst_dir" "$parent_dir"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %i "$dst_dir/a")" = "$(stat -c %i "$dst_dir/b")" ]
+    grep -qx "BEDROCK_ORIGIN=bedrock-20261228" "${dst_dir}/${SEEDER_BUILD_METADATA_FILE}"
+    grep -qx "PARENT_ORIGIN=gnome-20261228" "${dst_dir}/${SEEDER_BUILD_METADATA_FILE}"
 }
