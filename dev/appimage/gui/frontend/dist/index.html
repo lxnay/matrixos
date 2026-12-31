@@ -39,6 +39,10 @@
           <span>Flavors</span>
           <div class="chips" id="flavors"></div>
         </div>
+        <div class="field" id="variantsField" hidden>
+          <span>Variants</span>
+          <div class="chips" id="variants"></div>
+        </div>
         <div class="checks-grid">
           <label><input type="checkbox" id="resume"> Resume seeders</label>
           <label title="Delete existing targeted seed chroot(s) before seeding fresh (preserves binpkgs/distfiles; mutually exclusive with Resume seeders)."><input type="checkbox" id="forceSeeds"> Force seeds</label>
@@ -156,6 +160,42 @@
           <input type="password" id="encryptionKey" placeholder="Passphrase">
         </label>
       </div>
+
+      <details class="card collapsible-card" id="customProfileCard">
+        <summary><h2>Personal Image Tweaks</h2></summary>
+        <div class="collapsible-body">
+          <div class="field">
+            <label for="customDir">Custom Profile Dir (optional, <code>--custom-dir</code>)</label>
+            <div class="input-row">
+              <input type="text" id="customDir" placeholder="Folder with profile.conf, usr/, opt/, etc/, flatpaks.txt">
+              <button type="button" class="btn btn-small" id="btn-custom-dir-browse" data-browse="customDir">Browse</button>
+            </div>
+            <div id="customDirHint" class="field-hint" hidden></div>
+          </div>
+          <div class="two-col">
+            <label class="field">
+              <span>Hostname</span>
+              <input type="text" id="customHostname" placeholder="optional">
+            </label>
+            <label class="field">
+              <span>Flatpak Mode</span>
+              <select id="customFlatpakMode">
+                <option value="">Default (bundle)</option>
+                <option value="bundle">bundle (offline)</option>
+                <option value="firstboot">firstboot (online)</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Extra Kernel Args</span>
+            <input type="text" id="customKargs" placeholder="e.g. amd_pstate=active">
+          </label>
+          <label class="field">
+            <span>Flatpak Apps</span>
+            <textarea id="customFlatpaks" rows="2" placeholder="One or more app IDs, e.g. org.mozilla.firefox com.obsproject.Studio"></textarea>
+          </label>
+        </div>
+      </details>
 
       <div class="card">
         <h2>Stage 0 VM &amp; Storage</h2>

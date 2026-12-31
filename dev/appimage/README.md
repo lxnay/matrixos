@@ -24,7 +24,12 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 - **Build**: runs the full matrixOS pipeline inside an isolated Stage 0 Debian
   Trixie MicroVM with persistent btrfs cache, graphical Stage 0 RAM & vCPU
   sliders (defaulting to **1/2 of currently available host RAM** and **1/2 of
-  host CPUs**, saved/loaded in `[AppImage]` of your `.ini` profile), live
+  host CPUs**, saved/loaded in `[AppImage]` of your `.ini` profile), automatic
+  **Variants** detection/selection (hidden when none exist; supports including
+  or excluding variants alongside base flavors, or variant-only `releases`),
+  collapsible **Personal Image Tweaks** (`--custom-dir` profile folder with
+  live validation summary plus inline hostname, extra kernel args, Flatpak mode,
+  and Flatpak app IDs), live
   embedded console, one-click **Open Output Folder** buttons, and an actionable
   completion summary (**Open Output Folder**, **Open Log**, **Copy Output
   Path**, plus **Boot** / **Flash** quick-jump actions on finished artifacts).
@@ -253,10 +258,11 @@ Use `--output-dir <dir>` to write artifacts somewhere else.
 # Headless environment check (no display required):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless --action=check
 
-# Headless build with a saved INI config:
+# Headless build with a saved INI config (and optional --custom-dir profile):
 ./out/appimage/matrixOS-Builder-x86_64.AppImage --headless \
     --action=build \
     --config=/path/to/matrixos-builder.conf \
+    --custom-dir=/path/to/my-profile \
     --out=/path/to/images
 
 # Selective cleanup (add host-binpkgs,host-distfiles,host-downloads to clear Portage caches):

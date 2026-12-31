@@ -862,3 +862,57 @@ EOF
     [ "$(sed -n '4p' "${log}")" = "vector:build releases --only-seeders=00-bedrock" ]
     [ "$(sed -n '5p' "${log}")" = "vector:build images --local-ostree" ]
 }
+
+@test "_parse_run_env validates ONLY_VARIANTS and SKIP_VARIANTS and filters CLI args" {
+    cat > "${TMPDIR_TEST}/run.env" <<'EOF'
+ACTION=build
+SUBCMD=all
+ONLY_VARIANTS=gnome-htpc,server-nas
+SKIP_VARIANTS=kde-lite
+EOF
+    _parse_run_env "${TMPDIR_TEST}/run.env"
+    [ "${ONLY_VARIANTS}" = "gnome-htpc,server-nas" ]
+    [ "${SKIP_VARIANTS}" = "kde-lite" ]
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" == *"--only-variants=gnome-htpc,server-nas"* ]]
+    [[ "${CLI_ARGS[*]}" == *"--skip-variants=kde-lite"* ]]
+
+    SUBCMD=releases
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" == *"--only-variants=gnome-htpc,server-nas"* ]]
+    [[ "${CLI_ARGS[*]}" == *"--skip-variants=kde-lite"* ]]
+
+    SUBCMD=seeds
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" != *"variants"* ]]
+
+    SUBCMD=images
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" != *"variants"* ]]
+
+    cat > "${TMPDIR_TEST}/bad-var.env" <<'EOF'
+ACTION=build
+SUBCMD=all
+ONLY_VARIANTS=gnome-htpc;id
+EOF
+    run _parse_run_env "${TMPDIR_TEST}/bad-var.env"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"invalid ONLY_VARIANTS"* ]]
+}
+
+@test "_setup_custom_profile copies profile files and skips symlinks" {
+    local src="${TMPDIR_TEST}/src"
+    local overlay="${TMPDIR_TEST}/overlay"
+    local merged="${TMPDIR_TEST}/merged"
+    mkdir -p "${src}/usr" "${src}/opt" "${overlay}"
+    ln -s /tmp "${src}/etc"
+    echo "[Profile]" > "${overlay}/profile.conf"
+    ln -s /etc/passwd "${overlay}/flatpaks.txt"
+
+    _setup_custom_profile "${src}" "${overlay}" "${merged}"
+    [ -f "${merged}/profile.conf" ]
+    [ ! -e "${merged}/flatpaks.txt" ]
+    [ -d "${merged}/usr" ]
+    [ -d "${merged}/opt" ]
+    [ ! -e "${merged}/etc" ]
+}

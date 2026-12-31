@@ -10,6 +10,8 @@ CFG_DIR=/mnt/host-cfg
 OUT_DIR=/mnt/host-out
 REPO_SHARE=/mnt/host-repo
 PRIV_SHARE=/mnt/host-priv
+CUSTOM_SHARE=/mnt/host-custom
+CUSTOM_MERGED=/run/matrixos-custom-profile
 WORKSPACE=/workspace
 MATRIXOS_DIR="${WORKSPACE}/matrixos"
 
@@ -17,6 +19,8 @@ MATRIXOS_DIR="${WORKSPACE}/matrixos"
 ACTION=""
 SUBCMD="all"
 ONLY_SEEDERS=""
+ONLY_VARIANTS=""
+SKIP_VARIANTS=""
 RESUME="false"
 FORCE_SEEDS="false"
 FORCE_RELEASE="false"
@@ -76,10 +80,14 @@ _cleanup_and_exit() {
     sync || true
     local mp=""
     for mp in \
+        "${CUSTOM_MERGED}/usr" \
+        "${CUSTOM_MERGED}/opt" \
+        "${CUSTOM_MERGED}/etc" \
         "${MATRIXOS_DIR}/private" \
         "${MATRIXOS_DIR}/out/seeder/binpkgs" \
         "${MATRIXOS_DIR}/out/seeder/distfiles" \
         "${MATRIXOS_DIR}/out/seeder/downloads" \
+        "${CUSTOM_SHARE}" \
         "${WORKSPACE}" \
         "${OUT_DIR}"; do
         if [[ ! -L "${mp}" ]] && mountpoint -q "${mp}" 2>/dev/null; then
@@ -213,6 +221,9 @@ _mount_shares() {
     if _has_9p_tag hostpriv; then
         _mount_9p hostpriv "${PRIV_SHARE}" ro || _die "failed to mount hostpriv 9p share"
     fi
+    if _has_9p_tag hostcustom; then
+        _mount_9p hostcustom "${CUSTOM_SHARE}" ro || _die "failed to mount hostcustom 9p share"
+    fi
 }
 
 _parse_run_env() {
@@ -237,6 +248,8 @@ _parse_run_env() {
             ACTION) ACTION="${val}" ;;
             SUBCMD) SUBCMD="${val}" ;;
             ONLY_SEEDERS) ONLY_SEEDERS="${val}" ;;
+            ONLY_VARIANTS) ONLY_VARIANTS="${val}" ;;
+            SKIP_VARIANTS) SKIP_VARIANTS="${val}" ;;
             RESUME) RESUME="${val}" ;;
             FORCE_SEEDS) FORCE_SEEDS="${val}" ;;
             FORCE_RELEASE) FORCE_RELEASE="${val}" ;;
@@ -329,6 +342,13 @@ _parse_run_env() {
     if ! [[ "${ONLY_SEEDERS}" =~ ${list_re} ]]; then
         _die "invalid ONLY_SEEDERS value"
     fi
+    local variant_list_re='^[a-z0-9][a-z0-9_-]{0,62}(,[a-z0-9][a-z0-9_-]{0,62})*$'
+    if [[ -n "${ONLY_VARIANTS}" ]] && ! [[ "${ONLY_VARIANTS}" =~ ${variant_list_re} ]]; then
+        _die "invalid ONLY_VARIANTS value"
+    fi
+    if [[ -n "${SKIP_VARIANTS}" ]] && ! [[ "${SKIP_VARIANTS}" =~ ${variant_list_re} ]]; then
+        _die "invalid SKIP_VARIANTS value"
+    fi
     local branch_re='^([a-zA-Z0-9._/][a-zA-Z0-9._/-]*)?$'
     if ! [[ "${GIT_BRANCH}" =~ ${branch_re} ]] || [[ "${GIT_BRANCH}" == *..* ]]; then
         _die "invalid GIT_BRANCH value"
@@ -344,6 +364,8 @@ _build_cli_args() {
     case "${SUBCMD}" in
         all)
             if [[ -n "${ONLY_SEEDERS}" ]]; then CLI_ARGS+=("--only-seeders=${ONLY_SEEDERS}"); fi
+            if [[ -n "${ONLY_VARIANTS}" ]]; then CLI_ARGS+=("--only-variants=${ONLY_VARIANTS}"); fi
+            if [[ -n "${SKIP_VARIANTS}" ]]; then CLI_ARGS+=("--skip-variants=${SKIP_VARIANTS}"); fi
             if [[ "${RESUME}" == "true" ]]; then CLI_ARGS+=("--resume"); fi
             if [[ "${FORCE_SEEDS}" == "true" ]]; then CLI_ARGS+=("--force-seeds"); fi
             if [[ "${FORCE_RELEASE}" == "true" ]]; then CLI_ARGS+=("--force-release"); fi
@@ -357,6 +379,8 @@ _build_cli_args() {
             ;;
         releases)
             if [[ -n "${ONLY_SEEDERS}" ]]; then CLI_ARGS+=("--only-seeders=${ONLY_SEEDERS}"); fi
+            if [[ -n "${ONLY_VARIANTS}" ]]; then CLI_ARGS+=("--only-variants=${ONLY_VARIANTS}"); fi
+            if [[ -n "${SKIP_VARIANTS}" ]]; then CLI_ARGS+=("--skip-variants=${SKIP_VARIANTS}"); fi
             ;;
         images)
             CLI_ARGS+=("--local-ostree")
@@ -473,11 +497,47 @@ _mount_host_caches() {
     fi
 }
 
+_setup_custom_profile() {
+    local src_share="${1:-${CUSTOM_SHARE}}"
+    local cfg_overlay="${2:-${CFG_DIR}/custom-profile}"
+    local merged_dir="${3:-${CUSTOM_MERGED}}"
+    local mounted=false
+    if [[ "${src_share}" == "${CUSTOM_SHARE}" ]]; then
+        if mountpoint -q "${src_share}" 2>/dev/null; then
+            mounted=true
+        fi
+    elif [[ -d "${src_share}" ]]; then
+        mounted=true
+    fi
+    if [[ "${mounted}" != "true" ]] || [[ ! -d "${cfg_overlay}" ]]; then
+        return 0
+    fi
+    mkdir -p -m 0755 -- "${merged_dir}"
+    local f=""
+    for f in profile.conf flatpaks.txt; do
+        if [[ -f "${cfg_overlay}/${f}" ]] && [[ ! -L "${cfg_overlay}/${f}" ]]; then
+            install -m 0644 -- "${cfg_overlay}/${f}" "${merged_dir}/${f}"
+        fi
+    done
+    local sub=""
+    for sub in usr opt etc; do
+        if [[ -d "${src_share}/${sub}" ]] && [[ ! -L "${src_share}/${sub}" ]]; then
+            mkdir -p -m 0755 -- "${merged_dir}/${sub}"
+            if [[ "${src_share}" == "${CUSTOM_SHARE}" ]] && ! mountpoint -q "${merged_dir}/${sub}" 2>/dev/null; then
+                mount --bind "${src_share}/${sub}" "${merged_dir}/${sub}"
+                mount -o remount,bind,ro "${merged_dir}/${sub}"
+            fi
+        fi
+    done
+    _log "Prepared merged custom profile at ${merged_dir}."
+}
+
 _apply_config_and_keys() {
     if [[ -f "${CFG_DIR}/99-appimage.conf" ]]; then
         mkdir -p -- "${MATRIXOS_DIR}/conf/matrixos.conf.d"
         install -m 0600 -- "${CFG_DIR}/99-appimage.conf" "${MATRIXOS_DIR}/conf/matrixos.conf.d/99-appimage.conf"
     fi
+    _setup_custom_profile
     _mount_host_caches
     # Ensure private/ exists even for unsigned builds (required by qa.go checks).
     mkdir -p -- "${MATRIXOS_DIR}/private"

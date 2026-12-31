@@ -15,7 +15,9 @@ import (
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/imager"
+	"matrixos/vector/lib/releaser"
 	"matrixos/vector/lib/seeder"
+	"matrixos/vector/lib/validation"
 )
 
 const (
@@ -58,12 +60,33 @@ var (
 	gitRepoRe = regexp.MustCompile(`^(https?|git|ssh|file)://\S+$`)
 )
 
+// VariantSummary describes a discovered release variant overlay.
+type VariantSummary struct {
+	Name       string `json:"name"`
+	BaseSeeder string `json:"baseSeeder"`
+}
+
+// CustomProfileSummary reports validation status and detected contents of a custom profile dir.
+type CustomProfileSummary struct {
+	Valid        bool     `json:"valid"`
+	Error        string   `json:"error,omitempty"`
+	Hostname     string   `json:"hostname,omitempty"`
+	Kargs        []string `json:"kargs,omitempty"`
+	FlatpakMode  string   `json:"flatpakMode,omitempty"`
+	FlatpakCount int      `json:"flatpakCount,omitempty"`
+	HasUsr       bool     `json:"hasUsr"`
+	HasOpt       bool     `json:"hasOpt"`
+	HasEtc       bool     `json:"hasEtc"`
+}
+
 // BuilderConfig holds both matrixOS INI overrides and AppImage Stage 0 VM
 // settings. It loads/saves standard INI files compatible with conf/matrixos.conf.
 type BuilderConfig struct {
 	// Pipeline selection
 	Subcommand      string            `json:"subcommand"` // all, seeds, releases, images
 	Flavors         []string          `json:"flavors"`
+	OnlyVariants    []string          `json:"onlyVariants,omitempty"`
+	SkipVariants    []string          `json:"skipVariants,omitempty"`
 	Resume          bool              `json:"resume"`
 	ForceSeeds      bool              `json:"forceSeeds"`
 	ForceRelease    bool              `json:"forceRelease"`
@@ -93,6 +116,13 @@ type BuilderConfig struct {
 	ImageTests         bool   `json:"imageTests"`
 	Encryption         bool   `json:"encryption"`
 	EncryptionKey      string `json:"encryptionKey"`
+
+	// Personal image tweaks (--custom-dir + inline profile overrides)
+	CustomDir         string `json:"customDir,omitempty"`
+	CustomHostname    string `json:"customHostname,omitempty"`
+	CustomKargs       string `json:"customKargs,omitempty"`
+	CustomFlatpakMode string `json:"customFlatpakMode,omitempty"`
+	CustomFlatpaks    string `json:"customFlatpaks,omitempty"`
 
 	// Stage 0 VM, Boot & Test VM, and host storage
 	VMMemoryGiB   int      `json:"vmMemoryGiB"`
@@ -152,13 +182,17 @@ func loadMatrixConfigFromDir(dir string) (*config.IniConfig, string) {
 	return ini, markerDir
 }
 
-func detectFlavorsFromConfig(ini *config.IniConfig) []string {
+func detectSeedersFromConfig(ini *config.IniConfig) ([]seeder.SeederInfo, error) {
 	det, err := seeder.NewSeederDetector(ini)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	det.SetStderr(io.Discard)
-	infos, err := det.Detect(nil, nil)
+	return det.Detect(nil, nil)
+}
+
+func detectFlavorsFromConfig(ini *config.IniConfig) []string {
+	infos, err := detectSeedersFromConfig(ini)
 	if err != nil || len(infos) == 0 {
 		return nil
 	}
@@ -191,6 +225,68 @@ func DiscoverFlavors(localRepoPath string) []string {
 		}
 	}
 	return nil
+}
+
+func detectVariantsFromConfig(ini *config.IniConfig) []VariantSummary {
+	infos, err := detectSeedersFromConfig(ini)
+	if err != nil {
+		return nil
+	}
+	variants, err := releaser.DetectVariants(ini, infos)
+	if err != nil || len(variants) == 0 {
+		return nil
+	}
+	out := make([]VariantSummary, len(variants))
+	for i, v := range variants {
+		out[i] = VariantSummary{Name: v.Name, BaseSeeder: v.BaseSeeder}
+	}
+	return out
+}
+
+// DiscoverVariants returns validated release variants discovered from localRepoPath,
+// a detected host checkout, or the bundled AppImage repo snapshot.
+func DiscoverVariants(localRepoPath string) []VariantSummary {
+	if trimmed := strings.TrimSpace(localRepoPath); trimmed != "" {
+		if ini, _ := loadMatrixConfigFromDir(trimmed); ini != nil {
+			return detectVariantsFromConfig(ini)
+		}
+	}
+	if ini, _, _ := loadBaseMatrixConfig(); ini != nil {
+		return detectVariantsFromConfig(ini)
+	}
+	return nil
+}
+
+// InspectCustomProfileDir validates a host custom profile directory via imager.LoadCustomProfile.
+func InspectCustomProfileDir(dir string) CustomProfileSummary {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return CustomProfileSummary{}
+	}
+	if hasControlChars(trimmed) {
+		return CustomProfileSummary{Error: "custom profile path contains forbidden control character"}
+	}
+	cleanDir, exists, err := validateSafeHostDir(trimmed)
+	if err != nil {
+		return CustomProfileSummary{Error: err.Error()}
+	}
+	if !exists {
+		return CustomProfileSummary{Error: fmt.Sprintf("directory does not exist: %s", cleanDir)}
+	}
+	p, err := imager.LoadCustomProfile(cleanDir)
+	if err != nil {
+		return CustomProfileSummary{Error: err.Error()}
+	}
+	return CustomProfileSummary{
+		Valid:        true,
+		Hostname:     p.Hostname,
+		Kargs:        p.Kargs,
+		FlatpakMode:  p.FlatpakMode,
+		FlatpakCount: len(p.Flatpaks),
+		HasUsr:       p.HasUsr,
+		HasOpt:       p.HasOpt,
+		HasEtc:       p.HasEtc,
+	}
 }
 
 func detectLocalPrivateKeysDir(base *config.IniConfig, root string) string {
@@ -226,6 +322,11 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 		}
 		if privDir := detectLocalPrivateKeysDir(base, root); privDir != "" {
 			cfg.PrivateKeysDir = privDir
+		}
+		if customDir, err := imager.NewImagerConfig(base).CustomDir(); err == nil && customDir != "" {
+			if filesystems.DirectoryExists(customDir) {
+				cfg.CustomDir = customDir
+			}
 		}
 	}
 	if flavors := detectFlavorsFromConfig(base); len(flavors) > 0 {
@@ -484,6 +585,51 @@ func (c BuilderConfig) Validate(action string) error {
 			return fmt.Errorf("invalid flavor %q", f)
 		}
 	}
+	onlySet := make(map[string]bool, len(c.OnlyVariants))
+	for _, v := range c.OnlyVariants {
+		if err := releaser.ValidateVariantName(v); err != nil {
+			return err
+		}
+		onlySet[v] = true
+	}
+	for _, v := range c.SkipVariants {
+		if err := releaser.ValidateVariantName(v); err != nil {
+			return err
+		}
+		if onlySet[v] {
+			return fmt.Errorf("variant %q cannot be in both onlyVariants and skipVariants", v)
+		}
+	}
+	for _, s := range []string{
+		c.CustomDir, c.CustomHostname, c.CustomKargs, c.CustomFlatpakMode,
+	} {
+		if hasControlChars(s) {
+			return fmt.Errorf("custom profile value contains forbidden control character")
+		}
+	}
+	if strings.ContainsRune(c.CustomFlatpaks, 0) {
+		return fmt.Errorf("custom profile value contains forbidden control character")
+	}
+	if h := strings.TrimSpace(c.CustomHostname); h != "" {
+		if err := validation.ValidateHostname(h); err != nil {
+			return err
+		}
+	}
+	if c.CustomKargs != "" {
+		if err := imager.ValidateKargs(c.CustomKargs); err != nil {
+			return err
+		}
+	}
+	if m := strings.TrimSpace(c.CustomFlatpakMode); m != "" {
+		if err := imager.ValidateFlatpakMode(m); err != nil {
+			return err
+		}
+	}
+	if c.CustomFlatpaks != "" {
+		if _, err := imager.ParseFlatpaks(c.CustomFlatpaks); err != nil {
+			return err
+		}
+	}
 	for _, check := range []struct {
 		val string
 		fn  func(string) error
@@ -583,6 +729,36 @@ func (c BuilderConfig) onlySeedersCSV() string {
 	return strings.Join(unique, ",")
 }
 
+// normalizeCSVList trims, deduplicates (preserving order), and joins values with commas.
+func normalizeCSVList(vals []string) string {
+	seen := make(map[string]bool, len(vals))
+	var out []string
+	for _, v := range vals {
+		t := strings.TrimSpace(v)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return strings.Join(out, ",")
+}
+
+func hasInlineCustomTweaks(c BuilderConfig) bool {
+	if strings.TrimSpace(c.CustomHostname) != "" || strings.TrimSpace(c.CustomKargs) != "" {
+		return true
+	}
+	if strings.TrimSpace(c.CustomFlatpaks) != "" {
+		apps, err := imager.ParseFlatpaks(c.CustomFlatpaks)
+		return err != nil || len(apps) > 0
+	}
+	return false
+}
+
+func subcommandBuildsImages(c BuilderConfig) bool {
+	return c.Subcommand == "images" || (c.Subcommand == "all" && !c.SkipImages)
+}
+
 // RenderRunEnv renders a strict KEY=VALUE file parsed safely by stage0-init.sh.
 func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 	if err := c.Validate(action); err != nil {
@@ -605,6 +781,12 @@ func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 		"VERBOSE=" + strconv.FormatBool(c.Verbose),
 		"GIT_REPO=" + gitRepo,
 		"GIT_BRANCH=" + c.GitBranch,
+	}
+	if ov := normalizeCSVList(c.OnlyVariants); ov != "" {
+		lines = append(lines, "ONLY_VARIANTS="+ov)
+	}
+	if sv := normalizeCSVList(c.SkipVariants); sv != "" {
+		lines = append(lines, "SKIP_VARIANTS="+sv)
 	}
 	if action == "clean" {
 		s0, err := validateStage0CleanTargets(c.CleanTargets)
@@ -693,6 +875,9 @@ func RenderDropInConf(c BuilderConfig) (string, error) {
 	}
 	if c.ImageSize != "" {
 		fmt.Fprintf(&b, "ImageSize=%s\n", c.ImageSize)
+	}
+	if cd := strings.TrimSpace(c.CustomDir); cd != "" {
+		fmt.Fprintf(&b, "CustomDir=%s\n", cd)
 	}
 	fmt.Fprintf(&b, "CreateQcow2=%t\n", c.CreateQcow2)
 	fmt.Fprintf(&b, "ImageTests=%t\n", c.ImageTests)
@@ -794,6 +979,7 @@ func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string
 		setStr(&cfg.Bootloader, im, "Bootloader", false)
 		setStr(&cfg.BootFilesystemType, im, "BootFilesystemType", false)
 		setStr(&cfg.ImageSize, im, "ImageSize", false)
+		setStr(&cfg.CustomDir, im, "CustomDir", true)
 		setBool(&cfg.CreateQcow2, im, "CreateQcow2")
 		setBool(&cfg.ImageTests, im, "ImageTests")
 		setBool(&cfg.Encryption, im, "Encryption")
@@ -814,17 +1000,36 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 		return
 	}
 	setStr(&cfg.Subcommand, sec, "Subcommand", false)
-	if v := sec["Flavors"]; v != "" {
+	parseCSVField := func(key string) ([]string, bool) {
+		v, ok := sec[key]
+		if !ok {
+			return nil, false
+		}
 		var list []string
 		for _, part := range strings.Split(v, ",") {
 			if p := strings.TrimSpace(part); p != "" {
 				list = append(list, p)
 			}
 		}
+		return list, true
+	}
+	if list, ok := parseCSVField("OnlyVariants"); ok {
+		cfg.OnlyVariants = list
+	}
+	if list, ok := parseCSVField("SkipVariants"); ok {
+		cfg.SkipVariants = list
+	}
+	if list, ok := parseCSVField("Flavors"); ok {
 		if len(list) > 0 {
 			cfg.Flavors = list
+		} else if cfg.Subcommand == "releases" && len(cfg.OnlyVariants) > 0 {
+			cfg.Flavors = nil
 		}
 	}
+	setStr(&cfg.CustomHostname, sec, "CustomHostname", true)
+	setStr(&cfg.CustomKargs, sec, "CustomKargs", true)
+	setStr(&cfg.CustomFlatpakMode, sec, "CustomFlatpakMode", true)
+	setStr(&cfg.CustomFlatpaks, sec, "CustomFlatpaks", true)
 	setBool(&cfg.Resume, sec, "Resume")
 	setBool(&cfg.ForceSeeds, sec, "ForceSeeds")
 	setBool(&cfg.ForceRelease, sec, "ForceRelease")
@@ -859,6 +1064,26 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	b.WriteString("\n[AppImage]\n")
 	fmt.Fprintf(&b, "Subcommand=%s\n", cfg.Subcommand)
 	fmt.Fprintf(&b, "Flavors=%s\n", strings.Join(cfg.Flavors, ","))
+	if ov := normalizeCSVList(cfg.OnlyVariants); ov != "" {
+		fmt.Fprintf(&b, "OnlyVariants=%s\n", ov)
+	}
+	if sv := normalizeCSVList(cfg.SkipVariants); sv != "" {
+		fmt.Fprintf(&b, "SkipVariants=%s\n", sv)
+	}
+	if h := strings.TrimSpace(cfg.CustomHostname); h != "" {
+		fmt.Fprintf(&b, "CustomHostname=%s\n", h)
+	}
+	if k := strings.Join(strings.Fields(cfg.CustomKargs), " "); k != "" {
+		fmt.Fprintf(&b, "CustomKargs=%s\n", k)
+	}
+	if m := strings.TrimSpace(cfg.CustomFlatpakMode); m != "" {
+		fmt.Fprintf(&b, "CustomFlatpakMode=%s\n", m)
+	}
+	if cfg.CustomFlatpaks != "" {
+		if apps, err := imager.ParseFlatpaks(cfg.CustomFlatpaks); err == nil && len(apps) > 0 {
+			fmt.Fprintf(&b, "CustomFlatpaks=%s\n", strings.Join(apps, " "))
+		}
+	}
 	fmt.Fprintf(&b, "Resume=%t\n", cfg.Resume)
 	fmt.Fprintf(&b, "ForceSeeds=%t\n", cfg.ForceSeeds)
 	fmt.Fprintf(&b, "ForceRelease=%t\n", cfg.ForceRelease)

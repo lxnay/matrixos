@@ -21,6 +21,7 @@ import (
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/imager"
 )
 
 const stage0ExitPrefix = "__MATRIXOS_STAGE0_EXIT="
@@ -90,6 +91,7 @@ type QemuOptions struct {
 	OutputShare   string
 	LocalRepoDir  string
 	PrivateDir    string
+	CustomDir     string
 	BinpkgsDir    string
 	DistfilesDir  string
 	DownloadsDir  string
@@ -642,6 +644,122 @@ func appendStage0CacheOverrides(dropIn, binpkgs, distfiles, downloads string) st
 	return dropIn + "\n[Seeder]\n" + strings.Join(lines, "\n") + "\n"
 }
 
+func appendStage0ImagerOverrides(dropIn, guestCustomDir, rawCustomDir string) string {
+	if guestCustomDir != "" {
+		return dropIn + "\n[Imager]\nCustomDir=" + guestCustomDir + "\n"
+	}
+	if strings.TrimSpace(rawCustomDir) != "" {
+		return dropIn + "\n[Imager]\nCustomDir=\n"
+	}
+	return dropIn
+}
+
+func writeStagedCustomProfile(stagedDir string, baseProfile *imager.CustomProfile, cfg BuilderConfig) error {
+	if err := os.MkdirAll(stagedDir, 0o755); err != nil {
+		return fmt.Errorf("failed to create staged custom profile dir: %w", err)
+	}
+	hostname := strings.TrimSpace(cfg.CustomHostname)
+	if hostname == "" && baseProfile != nil {
+		hostname = baseProfile.Hostname
+	}
+	var kargs []string
+	if baseProfile != nil {
+		kargs = append(kargs, baseProfile.Kargs...)
+	}
+	kargs = append(kargs, strings.Fields(cfg.CustomKargs)...)
+
+	flatpakMode := strings.TrimSpace(cfg.CustomFlatpakMode)
+	if flatpakMode == "" && baseProfile != nil {
+		flatpakMode = baseProfile.FlatpakMode
+	}
+
+	var profLines []string
+	if hostname != "" {
+		profLines = append(profLines, "Hostname="+hostname)
+	}
+	if len(kargs) > 0 {
+		profLines = append(profLines, "Kargs="+strings.Join(kargs, " "))
+	}
+	if flatpakMode != "" {
+		profLines = append(profLines, "FlatpakMode="+flatpakMode)
+	}
+	if baseProfile != nil {
+		if baseProfile.FlatpakRemoteName != "" {
+			profLines = append(profLines, "FlatpakRemoteName="+baseProfile.FlatpakRemoteName)
+		}
+		if baseProfile.FlatpakRemoteURL != "" {
+			profLines = append(profLines, "FlatpakRemoteURL="+baseProfile.FlatpakRemoteURL)
+		}
+	}
+	if len(profLines) > 0 {
+		content := "[Profile]\n" + strings.Join(profLines, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(stagedDir, "profile.conf"), []byte(content), 0o644); err != nil {
+			return fmt.Errorf("failed to write staged profile.conf: %w", err)
+		}
+	}
+	var rawApps strings.Builder
+	if baseProfile != nil && len(baseProfile.Flatpaks) > 0 {
+		rawApps.WriteString(strings.Join(baseProfile.Flatpaks, "\n"))
+		rawApps.WriteByte('\n')
+	}
+	if strings.TrimSpace(cfg.CustomFlatpaks) != "" {
+		rawApps.WriteString(cfg.CustomFlatpaks)
+		rawApps.WriteByte('\n')
+	}
+	if rawApps.Len() > 0 {
+		apps, err := imager.ParseFlatpaks(rawApps.String())
+		if err != nil {
+			return err
+		}
+		if len(apps) > 0 {
+			if err := os.WriteFile(filepath.Join(stagedDir, "flatpaks.txt"), []byte(strings.Join(apps, "\n")+"\n"), 0o644); err != nil {
+				return fmt.Errorf("failed to write staged flatpaks.txt: %w", err)
+			}
+		}
+	}
+	if _, err := imager.LoadCustomProfile(stagedDir); err != nil {
+		return fmt.Errorf("staged custom profile invalid: %w", err)
+	}
+	return nil
+}
+
+// stageCustomProfile prepares the host 9p share and/or cfgShare/custom-profile
+// overlay for Stage 0 image builds.
+func stageCustomProfile(cfgShare string, cfg BuilderConfig) (hostCustomDir, guestCustomDir string, err error) {
+	if !subcommandBuildsImages(cfg) {
+		return "", "", nil
+	}
+	var baseProfile *imager.CustomProfile
+	var cleanCustom string
+	if raw := strings.TrimSpace(cfg.CustomDir); raw != "" {
+		var exists bool
+		cleanCustom, exists, err = validateSafeHostDir(raw)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid custom profile directory: %w", err)
+		}
+		if !exists {
+			return "", "", fmt.Errorf("custom profile directory does not exist: %s", cleanCustom)
+		}
+		if baseProfile, err = imager.LoadCustomProfile(cleanCustom); err != nil {
+			return "", "", err
+		}
+	}
+	hasOverrides := hasInlineCustomTweaks(cfg) || (cleanCustom != "" && strings.TrimSpace(cfg.CustomFlatpakMode) != "")
+	if cleanCustom == "" && !hasOverrides {
+		return "", "", nil
+	}
+	if cleanCustom != "" && !hasOverrides {
+		return cleanCustom, "/mnt/host-custom", nil
+	}
+	if err := writeStagedCustomProfile(filepath.Join(cfgShare, "custom-profile"), baseProfile, cfg); err != nil {
+		return "", "", err
+	}
+	if cleanCustom == "" {
+		return "", "/mnt/host-cfg/custom-profile", nil
+	}
+	return cleanCustom, "/run/matrixos-custom-profile", nil
+}
+
 // append9pShare appends a QEMU virtio-9p-pci share with comma-escaped path.
 func append9pShare(args []string, id, tag, path string, readOnly, mappedXattr bool) []string {
 	secModel := "security_model=none"
@@ -732,6 +850,13 @@ func BuildQemuArgs(opts QemuOptions) ([]string, error) {
 	}
 	if opts.PrivateDir != "" {
 		args = append9pShare(args, "fs_priv", "hostpriv", opts.PrivateDir, true, false)
+	}
+	if opts.CustomDir != "" {
+		absCustom := opts.CustomDir
+		if a, err := filepath.Abs(opts.CustomDir); err == nil {
+			absCustom = a
+		}
+		args = append9pShare(args, "fs_custom", "hostcustom", absCustom, true, false)
 	}
 	for _, cache := range []struct {
 		id  string
@@ -1005,6 +1130,14 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		return nil, fmt.Errorf("failed to write run.env: %w", err)
 	}
 	var binpkgsDir, distfilesDir, downloadsDir string
+	var hostCustomDir, guestCustomDir string
+	if action == "build" {
+		hostCustomDir, guestCustomDir, err = stageCustomProfile(cfgShare, cfg)
+		if err != nil {
+			p.close()
+			return nil, err
+		}
+	}
 	if action == "build" || action == "check" || interactive {
 		b, dist, dl, err := resolveHostSeederCaches(cfg)
 		if err != nil {
@@ -1046,6 +1179,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 			return nil, err
 		}
 		dropIn = appendStage0CacheOverrides(dropIn, binpkgsDir, distfilesDir, downloadsDir)
+		dropIn = appendStage0ImagerOverrides(dropIn, guestCustomDir, cfg.CustomDir)
 		if err := os.WriteFile(filepath.Join(cfgShare, "99-appimage.conf"), []byte(dropIn), 0o600); err != nil {
 			p.close()
 			return nil, fmt.Errorf("failed to write 99-appimage.conf: %w", err)
@@ -1087,6 +1221,7 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 		OutputShare:   cfg.OutputDir,
 		LocalRepoDir:  localRepoDir,
 		PrivateDir:    privateDir,
+		CustomDir:     hostCustomDir,
 		BinpkgsDir:    binpkgsDir,
 		DistfilesDir:  distfilesDir,
 		DownloadsDir:  downloadsDir,

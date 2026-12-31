@@ -1095,3 +1095,164 @@ func TestConfigForceSeedsRoundTripRunEnvAndValidation(t *testing.T) {
 		t.Fatal("expected error when both Resume and ForceSeeds are true")
 	}
 }
+
+func TestConfigVariantsAndCustomProfileRoundTripAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "variants-custom.ini")
+
+	cfg := DefaultConfig()
+	cfg.OnlyVariants = []string{"gnome-htpc", "gnome-htpc", "server-nas"}
+	cfg.SkipVariants = []string{"kde-lite"}
+	cfg.CustomDir = filepath.Join(dir, "my-profile")
+	cfg.CustomHostname = "living-box"
+	cfg.CustomKargs = "amd_pstate=active quiet"
+	cfg.CustomFlatpakMode = "firstboot"
+	cfg.CustomFlatpaks = "org.mozilla.firefox\ncom.obsproject.Studio # streaming\n"
+
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if strings.Join(loaded.OnlyVariants, ",") != "gnome-htpc,server-nas" {
+		t.Errorf("OnlyVariants = %v, want [gnome-htpc server-nas]", loaded.OnlyVariants)
+	}
+	if strings.Join(loaded.SkipVariants, ",") != "kde-lite" {
+		t.Errorf("SkipVariants = %v, want [kde-lite]", loaded.SkipVariants)
+	}
+	if loaded.CustomDir != cfg.CustomDir || loaded.CustomHostname != "living-box" ||
+		loaded.CustomKargs != "amd_pstate=active quiet" || loaded.CustomFlatpakMode != "firstboot" ||
+		loaded.CustomFlatpaks != "org.mozilla.firefox com.obsproject.Studio" {
+		t.Fatalf("unexpected loaded custom profile fields: %+v", loaded)
+	}
+
+	env, err := RenderRunEnv("build", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv: %v", err)
+	}
+	for _, want := range []string{"ONLY_VARIANTS=gnome-htpc,server-nas\n", "SKIP_VARIANTS=kde-lite\n"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("RenderRunEnv missing %q:\n%s", want, env)
+		}
+	}
+
+	dropIn, err := RenderDropInConf(cfg)
+	if err != nil {
+		t.Fatalf("RenderDropInConf: %v", err)
+	}
+	if !strings.Contains(dropIn, "CustomDir="+cfg.CustomDir+"\n") {
+		t.Errorf("RenderDropInConf missing CustomDir:\n%s", dropIn)
+	}
+
+	// Reject overlap and invalid values.
+	bad := DefaultConfig()
+	bad.OnlyVariants = []string{"gnome-htpc"}
+	bad.SkipVariants = []string{"gnome-htpc"}
+	if err := bad.Validate("build"); err == nil {
+		t.Error("expected error for overlapping OnlyVariants and SkipVariants")
+	}
+	bad = DefaultConfig()
+	bad.OnlyVariants = []string{"../evil"}
+	if err := bad.Validate("build"); err == nil {
+		t.Error("expected error for invalid variant name")
+	}
+	bad = DefaultConfig()
+	bad.CustomHostname = "-invalid"
+	if err := bad.Validate("build"); err == nil {
+		t.Error("expected error for invalid CustomHostname")
+	}
+	bad = DefaultConfig()
+	bad.CustomKargs = "quiet\x07"
+	if err := bad.Validate("build"); err == nil {
+		t.Error("expected error for control char in CustomKargs")
+	}
+	bad = DefaultConfig()
+	bad.CustomFlatpakMode = "bogus"
+	if err := bad.Validate("build"); err == nil {
+		t.Error("expected error for invalid CustomFlatpakMode")
+	}
+	bad = DefaultConfig()
+	bad.CustomFlatpaks = "--user"
+	if err := bad.Validate("build"); err == nil {
+		t.Error("expected error for invalid CustomFlatpaks")
+	}
+
+	// Variant-only releases round-trip must preserve empty Flavors.
+	voPath := filepath.Join(dir, "variant-only.ini")
+	vo := DefaultConfig()
+	vo.Subcommand = "releases"
+	vo.Flavors = nil
+	vo.OnlyVariants = []string{"gnome-htpc"}
+	if err := SaveConfig(voPath, vo); err != nil {
+		t.Fatalf("SaveConfig(variant-only): %v", err)
+	}
+	voLoaded, err := LoadConfig(voPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(variant-only): %v", err)
+	}
+	if voLoaded.Subcommand != "releases" || len(voLoaded.Flavors) != 0 || strings.Join(voLoaded.OnlyVariants, ",") != "gnome-htpc" {
+		t.Fatalf("variant-only round-trip lost empty Flavors: sub=%q flavors=%v onlyVariants=%v",
+			voLoaded.Subcommand, voLoaded.Flavors, voLoaded.OnlyVariants)
+	}
+
+	// Comment-only CustomFlatpaks must not trigger inline staging.
+	commentOnly := DefaultConfig()
+	commentOnly.CustomFlatpaks = "# just a note\n"
+	if hasInlineCustomTweaks(commentOnly) {
+		t.Error("comment-only CustomFlatpaks should not count as inline tweaks")
+	}
+}
+
+func TestDiscoverVariantsAndInspectCustomProfile(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".matrixos"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{
+		"conf",
+		"build/seeders/20-gnome",
+		"release/variants/gnome-htpc",
+	} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := "[matrixOS]\nRoot=.\nOsName=matrixos\n[Seeder]\nSeedersDir=build/seeders\nChrootSeedersDir=/build/seeders\nSeederDisabledFileName=.disabled\nChrootExecutableName=chroot.sh\nPrepperExecutableName=prepper.sh\nPostBuildExecutableName=post.sh\n[Releaser]\nVariantsDir=release/variants\n[Ostree]\nFullBranchSuffix=full\n"
+	if err := os.WriteFile(filepath.Join(repo, "conf", "matrixos.conf"), []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "build", "seeders", "20-gnome", "chroot.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "build", "seeders", "20-gnome", "prepper.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "release", "variants", "gnome-htpc", "variant.conf"), []byte("[Variant]\nBaseSeeder=20-gnome\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	variants := DiscoverVariants(repo)
+	if len(variants) != 1 || variants[0].Name != "gnome-htpc" || variants[0].BaseSeeder != "20-gnome" {
+		t.Fatalf("DiscoverVariants = %+v, want [{gnome-htpc 20-gnome}]", variants)
+	}
+
+	profile := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(profile, "usr", "local", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "profile.conf"), []byte("[Profile]\nHostname=htpc\nKargs=quiet\nFlatpakMode=firstboot\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "flatpaks.txt"), []byte("org.mozilla.firefox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := InspectCustomProfileDir(profile)
+	if !sum.Valid || !sum.HasUsr || sum.Hostname != "htpc" || sum.FlatpakMode != "firstboot" || sum.FlatpakCount != 1 {
+		t.Fatalf("InspectCustomProfileDir = %+v", sum)
+	}
+	if bad := InspectCustomProfileDir(filepath.Join(profile, "missing")); bad.Valid || bad.Error == "" {
+		t.Fatalf("expected invalid summary for missing dir, got %+v", bad)
+	}
+}

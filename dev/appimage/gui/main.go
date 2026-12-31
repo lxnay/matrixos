@@ -71,6 +71,7 @@ func runHeadless(args []string) int {
 	cacheDir := fsFlags.String("cache", "", "Host cache directory storing workspace.img")
 	localRepo := fsFlags.String("local-repo", "", "Optional local matrixOS git repo to share read-only")
 	privKeys := fsFlags.String("private-keys", "", "Optional local private/ keys dir to share read-only")
+	customDir := fsFlags.String("custom-dir", "", "Optional host custom profile dir (--custom-dir) to share read-only")
 	memGiB := fsFlags.Int("mem", 0, "Stage 0 RAM in GiB")
 	cpus := fsFlags.Int("cpus", 0, "Stage 0 vCPU count")
 	diskGiB := fsFlags.Int("disk-gib", 0, "Sparse workspace.img size in GiB")
@@ -108,6 +109,9 @@ func runHeadless(args []string) int {
 	}
 	if *localRepo != "" {
 		cfg.LocalRepoPath = *localRepo
+	}
+	if seen["custom-dir"] {
+		cfg.CustomDir = *customDir
 	}
 	if seen["private-keys"] {
 		cfg.PrivateKeysDir = *privKeys

@@ -387,3 +387,18 @@ func TestAppGrowWorkspaceGuards(t *testing.T) {
 		t.Fatalf("expected already running error, got %v", err)
 	}
 }
+
+func TestAppListVariantsAndInspectCustomProfile(t *testing.T) {
+	a := NewApp()
+	if got := a.ListVariants(""); len(got) != 0 {
+		// Default repo has no release/variants yet, or returns valid entries.
+		for _, v := range got {
+			if v.Name == "" || v.BaseSeeder == "" {
+				t.Fatalf("unexpected empty variant summary: %+v", v)
+			}
+		}
+	}
+	if sum := a.InspectCustomProfile(""); sum.Valid || sum.Error != "" {
+		t.Fatalf("expected empty summary for empty path, got %+v", sum)
+	}
+}

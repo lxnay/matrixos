@@ -23,6 +23,7 @@
   let lastCleanupUsage = null;
   let lastCleanupUsageKey = "";
   let knownFlavors = [];
+  let knownVariants = [];
   let extraPackagesByFlavor = {};
   let imagerOptions = null;
   let seederOptions = null;
@@ -34,6 +35,8 @@
   let imgReqId = 0;
   let usbReqId = 0;
   let flavorReqId = 0;
+  let variantReqId = 0;
+  let customProfileReqId = 0;
   const RESOURCE_REFRESH_INTERVAL_MS = 60 * 1000;
   let preflightReqId = 0;
   let preflightInFlight = false;
@@ -220,9 +223,12 @@
 
   function readForm() {
     const flavors = currentFlavorSelection() || [];
+    const variantSel = collectVariantSelection();
     return {
       subcommand: $("subcommand").value,
       flavors,
+      onlyVariants: variantSel.onlyVariants,
+      skipVariants: variantSel.skipVariants,
       resume: $("resume").checked,
       forceSeeds: $("forceSeeds").checked,
       forceRelease: $("forceRelease").checked,
@@ -248,6 +254,11 @@
       imageTests: $("imageTests").checked,
       encryption: $("encryption").checked,
       encryptionKey: $("encryptionKey").value,
+      customDir: $("customDir").value.trim(),
+      customHostname: $("customHostname").value.trim(),
+      customKargs: $("customKargs").value.trim(),
+      customFlatpakMode: $("customFlatpakMode").value,
+      customFlatpaks: $("customFlatpaks").value.trim(),
       vmMemoryGiB: readStrictKnobInt("vmMemoryGiB", 0),
       vmCPUs: readStrictKnobInt("vmCPUs", 0),
       bootMemoryGiB: readStrictKnobInt("bootMemoryGiB", -1, true),
@@ -453,6 +464,7 @@
     const sub = $("subcommand").value;
     const allowFlavors = sub !== "images";
     const allowSeed = sub === "all" || sub === "seeds";
+    const allowImages = sub === "images" || (sub === "all" && !$("skipImages").checked);
     for (const el of document.querySelectorAll("#flavors input")) el.disabled = !allowFlavors;
     $("resume").disabled = !allowSeed;
     $("forceSeeds").disabled = !allowSeed;
@@ -463,9 +475,140 @@
     if ($("extraPkgFlavor") && !$("extraPkgFlavor").value && $("extraPkgInput")) {
       $("extraPkgInput").disabled = true;
     }
+    for (const id of ["customDir", "btn-custom-dir-browse", "customHostname", "customFlatpakMode", "customKargs", "customFlatpaks"]) {
+      if ($(id)) $(id).disabled = !allowImages;
+    }
     $("forceRelease").disabled = sub !== "all";
     $("forceImages").disabled = sub !== "all";
     $("skipImages").disabled = sub !== "all";
+    syncVariantChips();
+  }
+
+  function syncVariantChips() {
+    const sub = $("subcommand").value;
+    const allowVariants = sub === "all" || sub === "releases";
+    const checkedFlavors = new Set(Array.from(document.querySelectorAll("#flavors input:checked")).map((el) => el.value));
+    const variantOnlyRelease = sub === "releases" && checkedFlavors.size === 0;
+    for (const el of document.querySelectorAll("#variants input")) {
+      const base = el.dataset.baseSeeder || "";
+      const baseOk = variantOnlyRelease || checkedFlavors.has(base);
+      el.disabled = !allowVariants || !baseOk;
+      const chip = el.closest(".chip");
+      if (chip) chip.classList.toggle("is-disabled", el.disabled);
+      if (!allowVariants) {
+        el.title = "Variants apply only to Full Pipeline or Releases only.";
+      } else if (!baseOk) {
+        el.title = `Select base flavor ${base} to include this variant`;
+      } else {
+        el.title = `Base flavor: ${base}`;
+      }
+      if (chip) chip.title = el.title;
+    }
+  }
+
+  function collectVariantSelection() {
+    if (knownVariants.length === 0) return { onlyVariants: [], skipVariants: [] };
+    const sub = $("subcommand").value;
+    if (sub !== "all" && sub !== "releases") return { onlyVariants: [], skipVariants: [] };
+    const checkedFlavors = new Set(Array.from(document.querySelectorAll("#flavors input:checked")).map((el) => el.value));
+    const inputs = Array.from(document.querySelectorAll("#variants input"));
+    if (sub === "releases" && checkedFlavors.size === 0) {
+      return {
+        onlyVariants: inputs.filter((el) => el.checked).map((el) => el.value),
+        skipVariants: [],
+      };
+    }
+    const skipVariants = [];
+    for (const el of inputs) {
+      if (checkedFlavors.has(el.dataset.baseSeeder || "") && !el.checked) {
+        skipVariants.push(el.value);
+      }
+    }
+    return { onlyVariants: [], skipVariants };
+  }
+
+  function renderVariants(variants, onlyList, skipList) {
+    const field = $("variantsField");
+    const container = $("variants");
+    if (!field || !container) return;
+    container.textContent = "";
+    const list = Array.isArray(variants) ? variants.filter((v) => v && v.name) : [];
+    knownVariants = list;
+    if (list.length === 0) {
+      field.hidden = true;
+      return;
+    }
+    const onlySet = new Set(Array.isArray(onlyList) ? onlyList : []);
+    const skipSet = new Set(Array.isArray(skipList) ? skipList : []);
+    for (const v of list) {
+      const label = document.createElement("label");
+      label.className = "chip";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = v.name;
+      input.dataset.baseSeeder = v.baseSeeder || "";
+      if (onlySet.size > 0) {
+        input.checked = onlySet.has(v.name) && !skipSet.has(v.name);
+      } else {
+        input.checked = !skipSet.has(v.name);
+      }
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(" " + v.name));
+      container.appendChild(label);
+    }
+    field.hidden = false;
+    syncVariantChips();
+  }
+
+  async function refreshVariants(localRepoPath, onlyList, skipList) {
+    if (!goApp() || !goApp().ListVariants) return;
+    const reqId = ++variantReqId;
+    try {
+      const variants = await goApp().ListVariants(localRepoPath || "");
+      if (reqId !== variantReqId) return;
+      renderVariants(variants, onlyList, skipList);
+    } catch (_) {
+      // Keep existing variant chips on discovery error.
+    }
+  }
+
+  async function inspectCustomProfile(dir) {
+    const hint = $("customDirHint");
+    if (!hint) return;
+    const trimmed = String(dir || "").trim();
+    if (!trimmed) {
+      hint.hidden = true;
+      hint.textContent = "";
+      hint.classList.remove("low-space");
+      return;
+    }
+    if (!goApp() || !goApp().InspectCustomProfile) return;
+    const reqId = ++customProfileReqId;
+    try {
+      const sum = await goApp().InspectCustomProfile(trimmed);
+      if (reqId !== customProfileReqId) return;
+      if (!sum || !sum.valid) {
+        hint.hidden = false;
+        hint.textContent = (sum && sum.error) || "Invalid custom profile directory.";
+        hint.classList.add("low-space");
+        return;
+      }
+      const parts = [];
+      if (sum.hasUsr) parts.push("usr/");
+      if (sum.hasOpt) parts.push("opt/");
+      if (sum.hasEtc) parts.push("etc/");
+      if (sum.hostname) parts.push(`hostname=${sum.hostname}`);
+      if (Array.isArray(sum.kargs) && sum.kargs.length > 0) parts.push(`${sum.kargs.length} karg(s)`);
+      if (sum.flatpakCount > 0) parts.push(`${sum.flatpakCount} flatpak(s) (${sum.flatpakMode || "bundle"})`);
+      hint.hidden = false;
+      hint.textContent = parts.length > 0 ? `Detected: ${parts.join(", ")}` : "Valid empty profile directory.";
+      hint.classList.remove("low-space");
+    } catch (err) {
+      if (reqId !== customProfileReqId) return;
+      hint.hidden = false;
+      hint.textContent = `Inspect failed: ${err}`;
+      hint.classList.add("low-space");
+    }
   }
 
   function renderChrootSelect() {
@@ -634,7 +777,15 @@
     return inputs.filter((el) => el.checked).map((el) => el.value);
   }
 
-  function renderFlavors(flavors, selectedList) {
+  function shouldCheckFlavor(flavor, selectedSet, subcommand, onlyVariants) {
+    if (selectedSet.size > 0) return selectedSet.has(flavor);
+    if (subcommand === "releases" && Array.isArray(onlyVariants) && onlyVariants.length > 0) {
+      return false;
+    }
+    return true;
+  }
+
+  function renderFlavors(flavors, selectedList, subcommand, onlyVariants) {
     const container = $("flavors");
     if (!container) return;
     container.textContent = "";
@@ -653,13 +804,15 @@
       return;
     }
     const selected = new Set(selectedList || []);
+    const effSub = subcommand || ($("subcommand") && $("subcommand").value) || "all";
     for (const f of list) {
       const label = document.createElement("label");
       label.className = "chip";
       const input = document.createElement("input");
       input.type = "checkbox";
       input.value = f;
-      input.checked = selected.size === 0 || selected.has(f);
+      input.checked = shouldCheckFlavor(f, selected, effSub, onlyVariants);
+      input.addEventListener("change", syncVariantChips);
       label.appendChild(input);
       label.appendChild(document.createTextNode(" " + f));
       container.appendChild(label);
@@ -669,7 +822,7 @@
     syncStageFlags();
   }
 
-  async function refreshFlavors(localRepoPath, selectedList) {
+  async function refreshFlavors(localRepoPath, selectedList, subcommand, onlyVariants) {
     if (!goApp() || !goApp().ListFlavors) return;
     const reqId = ++flavorReqId;
     try {
@@ -682,7 +835,7 @@
           effectiveSelected = prev;
         }
       }
-      renderFlavors(flavors, effectiveSelected);
+      renderFlavors(flavors, effectiveSelected, subcommand, onlyVariants);
     } catch (_) {
       // Keep existing flavor chips on discovery error.
     }
@@ -805,10 +958,11 @@
   }
 
   function applyForm(cfg) {
-    $("subcommand").value = cfg.subcommand || "all";
+    const sub = cfg.subcommand || "all";
+    $("subcommand").value = sub;
     const selected = new Set(cfg.flavors || []);
     for (const el of document.querySelectorAll("#flavors input")) {
-      el.checked = selected.size === 0 || selected.has(el.value);
+      el.checked = shouldCheckFlavor(el.value, selected, sub, cfg.onlyVariants);
     }
     $("resume").checked = !!cfg.resume;
     $("forceSeeds").checked = !!cfg.forceSeeds;
@@ -837,6 +991,13 @@
     $("encryption").checked = !!cfg.encryption;
     $("encryptionKey").value = cfg.encryptionKey || "";
     $("encKeyField").hidden = !cfg.encryption;
+    $("customDir").value = cfg.customDir || "";
+    $("customHostname").value = cfg.customHostname || "";
+    $("customFlatpakMode").value = cfg.customFlatpakMode || "";
+    $("customKargs").value = cfg.customKargs || "";
+    $("customFlatpaks").value = cfg.customFlatpaks || "";
+    inspectCustomProfile(cfg.customDir || "");
+    renderVariants(knownVariants, cfg.onlyVariants, cfg.skipVariants);
     $("vmMemoryGiB").value = cfg.vmMemoryGiB || defaultVMMemoryGiB;
     $("vmCPUs").value = cfg.vmCPUs || defaultVMCPUs;
     $("bootMemoryGiB").value = cfg.bootMemoryGiB || defaultBootMemoryGiB;
@@ -1746,6 +1907,8 @@
     });
 
     $("subcommand").addEventListener("change", syncStageFlags);
+    $("skipImages").addEventListener("change", syncStageFlags);
+    $("customDir").addEventListener("change", () => inspectCustomProfile($("customDir").value));
     $("resume").addEventListener("change", () => {
       if ($("resume").checked) $("forceSeeds").checked = false;
     });
@@ -1839,6 +2002,7 @@
       lastCleanupUsage = null;
       lastCleanupUsageKey = "";
       refreshFlavors(repo);
+      refreshVariants(repo);
       refreshDefaultBootloader(repo);
       refreshCleanupUsage();
     });
@@ -1863,8 +2027,12 @@
               lastCleanupUsage = null;
               lastCleanupUsageKey = "";
               refreshFlavors(picked);
+              refreshVariants(picked);
               refreshDefaultBootloader(picked);
               refreshCleanupUsage();
+            }
+            if (target === "customDir") {
+              inspectCustomProfile(picked);
             }
           }
         } catch (err) {
@@ -1878,7 +2046,10 @@
         const res = await goApp().LoadConfigFile();
         if (res && res.loaded) {
           resetWorkspaceCacheState();
-          await refreshFlavors(res.config.localRepoPath, res.config.flavors);
+          await Promise.all([
+            refreshFlavors(res.config.localRepoPath, res.config.flavors, res.config.subcommand, res.config.onlyVariants),
+            refreshVariants(res.config.localRepoPath, res.config.onlyVariants, res.config.skipVariants),
+          ]);
           applyForm(res.config);
           appendLineTo($("terminal"), `[ui] Loaded configuration profile: ${res.path}`);
           refreshOutputImages();
@@ -1915,8 +2086,13 @@
       if (buildRunning || cleanRunning) return;
       const cfg = readForm();
       if (action === "build" && cfg.subcommand !== "images" && cfg.flavors.length === 0) {
-        appendLineTo($("terminal"), "[error] Select at least one flavor.");
-        return;
+        const hasVariantOnly = cfg.subcommand === "releases" && Array.isArray(cfg.onlyVariants) && cfg.onlyVariants.length > 0;
+        if (!hasVariantOnly) {
+          appendLineTo($("terminal"), cfg.subcommand === "releases"
+            ? "[error] Select at least one flavor or variant."
+            : "[error] Select at least one flavor.");
+          return;
+        }
       }
       if (action === "build" && goApp().CheckCompileFlagsConflict) {
         try {
@@ -2313,7 +2489,10 @@
       if (cfg && cfg.vmCPUs) defaultVMCPUs = cfg.vmCPUs;
       if (cfg && cfg.bootMemoryGiB) defaultBootMemoryGiB = cfg.bootMemoryGiB;
       if (cfg && cfg.bootCPUs) defaultBootCPUs = cfg.bootCPUs;
-      await refreshFlavors(cfg.localRepoPath, cfg.flavors);
+      await Promise.all([
+        refreshFlavors(cfg.localRepoPath, cfg.flavors, cfg.subcommand, cfg.onlyVariants),
+        refreshVariants(cfg.localRepoPath, cfg.onlyVariants, cfg.skipVariants),
+      ]);
       setHostLimits(pf);
       applyForm(cfg);
       renderPreflight(pf);

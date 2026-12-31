@@ -226,6 +226,17 @@ func (a *App) ListFlavors(localRepoPath string) []string {
 	return DiscoverFlavors(localRepoPath)
 }
 
+// ListVariants returns validated release variants discovered from localRepoPath,
+// a detected host checkout, or the embedded repo snapshot.
+func (a *App) ListVariants(localRepoPath string) []VariantSummary {
+	return DiscoverVariants(localRepoPath)
+}
+
+// InspectCustomProfile validates a host custom profile directory and returns its summary.
+func (a *App) InspectCustomProfile(dir string) CustomProfileSummary {
+	return InspectCustomProfileDir(dir)
+}
+
 // GetStatus reports whether a Stage 0 job is currently running.
 func (a *App) GetStatus() StatusSnapshot {
 	running, action := a.runner.IsRunning()

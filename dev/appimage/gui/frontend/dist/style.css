@@ -216,6 +216,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   font-size: 12px;
   cursor: pointer;
 }
+.chip.is-disabled { opacity: 0.55; cursor: not-allowed; }
 
 .checks-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
 .checks-stack { display: flex; flex-direction: column; justify-content: center; gap: 6px; }

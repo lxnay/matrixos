@@ -1043,3 +1043,101 @@ func TestRunCleanRejectsCleanChrootsOnHostOnlyTarget(t *testing.T) {
 		t.Fatalf("expected stage0-images.json removed on WipeWorkspaceCache, got err=%v", err)
 	}
 }
+
+func TestStageCustomProfileAndQemuShare(t *testing.T) {
+	// Seeds-only disables custom profile staging and clears CustomDir in drop-in.
+	cfgShare := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Subcommand = "seeds"
+	cfg.CustomDir = "/tmp/unmounted"
+	hostDir, guestDir, err := stageCustomProfile(cfgShare, cfg)
+	if err != nil || hostDir != "" || guestDir != "" {
+		t.Fatalf("seeds stageCustomProfile = (%q, %q, %v)", hostDir, guestDir, err)
+	}
+	if got := appendStage0ImagerOverrides("[Seeder]\n", guestDir, cfg.CustomDir); !strings.Contains(got, "\n[Imager]\nCustomDir=\n") {
+		t.Fatalf("expected CustomDir cleared for seeds:\n%s", got)
+	}
+
+	// Dir-only returns /mnt/host-custom.
+	profileDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(profileDir, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "profile.conf"), []byte("[Profile]\nHostname=base-host\nKargs=quiet\nFlatpakRemoteName=custom\nFlatpakRemoteURL=https://example.com/custom.flatpakrepo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "flatpaks.txt"), []byte("org.mozilla.firefox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Subcommand = "images"
+	cfg.CustomDir = profileDir
+	hostDir, guestDir, err = stageCustomProfile(cfgShare, cfg)
+	if err != nil || hostDir != profileDir || guestDir != "/mnt/host-custom" {
+		t.Fatalf("dir-only stageCustomProfile = (%q, %q, %v)", hostDir, guestDir, err)
+	}
+
+	// Dir + inline overrides merges and returns /run/matrixos-custom-profile.
+	cfg.CustomHostname = "override-host"
+	cfg.CustomKargs = "amd_pstate=active"
+	cfg.CustomFlatpakMode = "firstboot"
+	cfg.CustomFlatpaks = "com.obsproject.Studio"
+	hostDir, guestDir, err = stageCustomProfile(cfgShare, cfg)
+	if err != nil || hostDir != profileDir || guestDir != "/run/matrixos-custom-profile" {
+		t.Fatalf("merged stageCustomProfile = (%q, %q, %v)", hostDir, guestDir, err)
+	}
+	profBytes, err := os.ReadFile(filepath.Join(cfgShare, "custom-profile", "profile.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Hostname=override-host\n",
+		"Kargs=quiet amd_pstate=active\n",
+		"FlatpakMode=firstboot\n",
+		"FlatpakRemoteName=custom\n",
+		"FlatpakRemoteURL=https://example.com/custom.flatpakrepo\n",
+	} {
+		if !strings.Contains(string(profBytes), want) {
+			t.Errorf("merged profile.conf missing %q:\n%s", want, profBytes)
+		}
+	}
+	fpBytes, err := os.ReadFile(filepath.Join(cfgShare, "custom-profile", "flatpaks.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(fpBytes) != "org.mozilla.firefox\ncom.obsproject.Studio\n" {
+		t.Errorf("merged flatpaks.txt = %q", string(fpBytes))
+	}
+
+	// Inline-only returns empty hostDir and /mnt/host-cfg/custom-profile.
+	cfgShare2 := t.TempDir()
+	cfgInline := DefaultConfig()
+	cfgInline.Subcommand = "images"
+	cfgInline.CustomHostname = "solo-host"
+	hostDir, guestDir, err = stageCustomProfile(cfgShare2, cfgInline)
+	if err != nil || hostDir != "" || guestDir != "/mnt/host-cfg/custom-profile" {
+		t.Fatalf("inline-only stageCustomProfile = (%q, %q, %v)", hostDir, guestDir, err)
+	}
+
+	// BuildQemuArgs mounts hostcustom read-only when CustomDir is set.
+	args, err := BuildQemuArgs(QemuOptions{
+		Assets: AssetPaths{
+			Kernel:  "/a/vmlinuz",
+			Initrd:  "/a/initrd.img",
+			Rootfs:  "/a/rootfs.squashfs",
+			QemuBin: "/usr/bin/qemu-system-x86_64",
+		},
+		WorkspaceDisk: "/cache/workspace.img",
+		ConfigShare:   cfgShare,
+		OutputShare:   "/out",
+		CustomDir:     profileDir,
+		MemoryGiB:     4,
+		CPUs:          2,
+	})
+	if err != nil {
+		t.Fatalf("BuildQemuArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "mount_tag=hostcustom") || !strings.Contains(joined, "readonly=on") {
+		t.Errorf("expected readonly hostcustom 9p share in %s", joined)
+	}
+}
