@@ -330,7 +330,7 @@ See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs
 - **Fast, no-seeding image customization (`--custom-dir`)** — Drop `profile.conf` (hostname, `kargs`), `usr/`/`opt/` (`systemd-sysext`), `etc/` (OSTree 3-way merge), and `flatpaks.txt` (bundled offline or first-boot) into a folder and build from any prebuilt OSTree branch. Everything survives `vector upgrade` and `vector branch`. See [docs/custom-images.md](docs/custom-images.md).
 - **Full OS / flavor builds** — The pipeline flows through three stages: **Seeder → Releaser → Imager**.
   - **`build/seeders/`** — Build layers (`00-bedrock`, `10-server`, `20-gnome`, `21-cosmic`, `22-kde`) and Portage configs.
-  - **`release/`** — Release `hooks/` and systemd `services/` (`OSNAME/ARCH/SEEDER_NAME.{sh,conf}`).
+  - **`release/`** — Release `hooks/`, systemd `services/` (`OSNAME/ARCH/SEEDER_NAME.{sh,conf}`), and optional multi-variant overlays under `release/variants/` (1 seed → N OSTree branches; see [docs/release-variants.md](docs/release-variants.md)).
   - **`image/`** — Image creation `hooks/` and bootloader configs.
   - **`conf/matrixos.conf`** — Base build config, paths, keys, `[Seeder]` resource limits, custom compile-flag overrides, `[Seeder.ExtraPackages]`, and `Imager.CustomDir`.
 

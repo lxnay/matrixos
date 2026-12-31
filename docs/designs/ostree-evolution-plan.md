@@ -68,8 +68,11 @@ OSTree already skips unchanged files by SHA256 hash. A ~1.x GB weekly `20-gnome`
 
 ### P2 — Optional / Future Enhancements
 
-- [ ] **P2.1 — Releaser multi-variant overlays (1 Seed → N OSTree Branches)**:
-  - Build only if multiple first-party boot-level personas emerge (`gnome-htpc`, `server-k3s`, `server-nas`) where a `BaseSeeder` + additive `rootfs/` + additive `services.conf` + fallback `image/` configs avoids duplicating seeders.
+- [x] **P2.1 — Releaser multi-variant overlays (1 Seed → N OSTree Branches)**:
+  - Implemented under `Releaser.VariantsDir` (default `release/variants/<variant-name>/`, ignored when absent): `variant.conf` (`[Variant]` with `BaseSeeder` and optional `Hostname`), plus optional additive `rootfs/`, `services.conf` (now also supporting `unmask` before `enable`), and executable `hook.sh` (with `BASE_REF` and `VARIANT_NAME`).
+  - Reuses extracted canonical helpers (`filesystems.MergeDirIntoRoot`, `filesystems.WriteConfinedFile`, `validation.ValidateHostname`, `ostree.BranchShortname`, `ostree.ReplaceBranchShortname`).
+  - Isolated `<chroot>--<variant>.ostree_rootfs` staging dirs work automatically with existing cleaners; CLI adds `--only-variants`/`--skip-variants` (`vector build releases`) and `--variant` (`vector build release`); Imager falls back to base flavor `image/{boot,hooks,tests}/` configs automatically when variant overrides are absent.
+  - Documented in `docs/release-variants.md` with unit and real-binary `ostree`/`systemctl --root=` integration tests.
 - [ ] **P2.2 — Static-delta-only R2 experiment**:
   - After P0.1–P0.3 soak on `felicia`, optionally benchmark omitting loose `*.filez` from R2 (retaining `deltas/`, `refs/`, `config`, `*.commit`, `*.commitmeta`, `summary{,.sig}`) if R2 storage cost warrants it.
 - [ ] **P2.3 — Signed UKIs (`ukify`) + native `libostree` `composefs` + `fs-verity`**:
