@@ -114,6 +114,7 @@ Switch desktops anytime without reinstalling — each ships as its own OSTree br
 | --- | --- | --- |
 | **GNOME** | `matrixos/amd64/dev/gnome` | Default and most tested. |
 | **COSMIC** | `matrixos/amd64/dev/cosmic` | [System76 COSMIC](https://system76.com/cosmic) desktop. |
+| **KDE Plasma** | `matrixos/amd64/dev/kde` | KDE Plasma desktop. |
 
 ## System Requirements
 
@@ -351,7 +352,7 @@ sudo vector kargs add rd.driver.blacklist=nouveau
 
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-- **Code**: Helping with the migration to `bootc` or improving CLI/GUI tooling.
+- **Code**: Improving OSTree release/imager tooling, adding desktop flavors, or enhancing CLI/GUI workflows.
 - **Resources**: Mirrors for images/OSTree repo and compute power for builds.
 - **Donations**: Please donate to [Gentoo Linux](https://gentoo.org/donate).
 
