@@ -40,4 +40,3 @@ func TestRunSystemctlRoot(t *testing.T) {
 		t.Fatalf("expected wrapped systemctl error, got %v", err)
 	}
 }
-
