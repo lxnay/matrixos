@@ -109,7 +109,7 @@ func (r *Releaser) MaybeOstreeInit() error {
 	objectsDir := filepath.Join(repoDir, "objects")
 	if filesystems.DirectoryExists(objectsDir) {
 		r.Print("ostree repository %s already present.\n", repoDir)
-		return nil
+		return r.ostree.ApplyArchiveZlibLevel()
 	}
 
 	r.Print("Creating ostree repository %s ...\n", repoDir)

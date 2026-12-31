@@ -65,6 +65,9 @@ type IOstree interface {
 	GpgArgs() ([]string, error)
 	// SetGpg enables or disables GPG verification in the local ostree repository.
 	SetGpg(enabled bool) error
+	// ApplyArchiveZlibLevel applies Ostree.ArchiveZlibLevel (if set) to the
+	// local ostree repository config. Callers must hold LockRepo.
+	ApplyArchiveZlibLevel() error
 
 	// PrepareFilesystemHierarchy prepares the filesystem hierarchy for OSTree.
 	PrepareFilesystemHierarchy(rootfs string) error

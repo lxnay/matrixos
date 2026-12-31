@@ -68,6 +68,9 @@ type MockOstree struct {
 	SetGpgCalled bool
 	SetGpgArg    bool
 
+	ApplyArchiveZlibLevelErr    error
+	ApplyArchiveZlibLevelCalled bool
+
 	InitRepoErr    error
 	InitRepoCalled bool
 
@@ -147,6 +150,10 @@ func (m *MockOstree) SetGpg(enabled bool) error {
 	m.SetGpgCalled = true
 	m.SetGpgArg = enabled
 	return m.SetGpgErr
+}
+func (m *MockOstree) ApplyArchiveZlibLevel() error {
+	m.ApplyArchiveZlibLevelCalled = true
+	return m.ApplyArchiveZlibLevelErr
 }
 func (m *MockOstree) SetVerbose(_ bool) {}
 func (m *MockOstree) PrepareFilesystemHierarchy(string) error {

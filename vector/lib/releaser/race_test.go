@@ -49,6 +49,11 @@ func (t *trackingOstree) SetGpg(enabled bool) error {
 	return nil
 }
 
+func (t *trackingOstree) ApplyArchiveZlibLevel() error {
+	t.enter()
+	return nil
+}
+
 func (t *trackingOstree) Commit(opts ostree.CommitOptions) error {
 	t.enter()
 	return nil

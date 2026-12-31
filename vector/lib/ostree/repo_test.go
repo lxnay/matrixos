@@ -589,30 +589,160 @@ func TestLocalRefs(t *testing.T) {
 	}
 }
 
+func TestApplyArchiveZlibLevel(t *testing.T) {
+	t.Run("unset or empty is a no-op", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			items map[string][]string
+		}{
+			{"missing key", map[string][]string{"Ostree.RepoDir": {"/repo"}}},
+			{"empty value", map[string][]string{"Ostree.RepoDir": {"/repo"}, "Ostree.ArchiveZlibLevel": {""}}},
+			{"whitespace value", map[string][]string{"Ostree.RepoDir": {"/repo"}, "Ostree.ArchiveZlibLevel": {"   "}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o, err := NewOstree(NewOstreeOptions{Config: &config.MockConfig{Items: tc.items}})
+				if err != nil {
+					t.Fatalf("NewOstree: %v", err)
+				}
+				called := false
+				o.runner = func(cmd *runner.Cmd) error {
+					called = true
+					return nil
+				}
+				if err := o.ApplyArchiveZlibLevel(); err != nil {
+					t.Fatalf("ApplyArchiveZlibLevel: %v", err)
+				}
+				if called {
+					t.Fatal("expected no ostree call when Ostree.ArchiveZlibLevel is unset/empty")
+				}
+			})
+		}
+	})
+
+	t.Run("valid levels configure ostree repo", func(t *testing.T) {
+		for _, lvl := range []string{"1", "3", "9"} {
+			cfg := &config.MockConfig{Items: map[string][]string{
+				"Ostree.RepoDir":          {"/repo"},
+				"Ostree.ArchiveZlibLevel": {lvl},
+			}}
+			o, err := NewOstree(NewOstreeOptions{Config: cfg})
+			if err != nil {
+				t.Fatalf("NewOstree: %v", err)
+			}
+			var gotArgs []string
+			o.runner = func(cmd *runner.Cmd) error {
+				gotArgs = append([]string(nil), cmd.Args...)
+				return nil
+			}
+			if err := o.ApplyArchiveZlibLevel(); err != nil {
+				t.Fatalf("ApplyArchiveZlibLevel(%s): %v", lvl, err)
+			}
+			want := "--repo=/repo config set archive.zlib-level " + lvl
+			if got := strings.Join(gotArgs, " "); got != want {
+				t.Fatalf("args = %q, want %q", got, want)
+			}
+		}
+	})
+
+	t.Run("invalid levels fail without invoking ostree", func(t *testing.T) {
+		for _, bad := range []string{"0", "10", "-1", "abc"} {
+			cfg := &config.MockConfig{Items: map[string][]string{
+				"Ostree.RepoDir":          {"/repo"},
+				"Ostree.ArchiveZlibLevel": {bad},
+			}}
+			o, err := NewOstree(NewOstreeOptions{Config: cfg})
+			if err != nil {
+				t.Fatalf("NewOstree: %v", err)
+			}
+			called := false
+			o.runner = func(cmd *runner.Cmd) error {
+				called = true
+				return nil
+			}
+			if err := o.ApplyArchiveZlibLevel(); err == nil {
+				t.Fatalf("expected error for invalid level %q", bad)
+			}
+			if called {
+				t.Fatalf("ostree should not run for invalid level %q", bad)
+			}
+		}
+	})
+
+	t.Run("propagates command error", func(t *testing.T) {
+		cfg := &config.MockConfig{Items: map[string][]string{
+			"Ostree.RepoDir":          {"/repo"},
+			"Ostree.ArchiveZlibLevel": {"3"},
+		}}
+		o, err := NewOstree(NewOstreeOptions{Config: cfg})
+		if err != nil {
+			t.Fatalf("NewOstree: %v", err)
+		}
+		o.runner = func(cmd *runner.Cmd) error {
+			return fmt.Errorf("config boom")
+		}
+		if err := o.ApplyArchiveZlibLevel(); err == nil || !strings.Contains(err.Error(), "config boom") {
+			t.Fatalf("expected config boom error, got %v", err)
+		}
+	})
+}
+
 func TestInitRepo_Integration(t *testing.T) {
 	checkOstreeAvailable(t)
 
-	dir := t.TempDir()
-	cfg := &config.MockConfig{
-		Items: map[string][]string{
-			"Ostree.RepoDir": {dir},
-		},
-	}
-	o, err := NewOstree(NewOstreeOptions{Config: cfg})
-	if err != nil {
-		t.Fatalf("NewOstree failed: %v", err)
-	}
+	t.Run("without ArchiveZlibLevel leaves zlib-level unset", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.MockConfig{
+			Items: map[string][]string{
+				"Ostree.RepoDir": {dir},
+			},
+		}
+		o, err := NewOstree(NewOstreeOptions{Config: cfg})
+		if err != nil {
+			t.Fatalf("NewOstree failed: %v", err)
+		}
 
-	if err := o.InitRepo(); err != nil {
-		t.Fatalf("InitRepo failed: %v", err)
-	}
+		if err := o.InitRepo(); err != nil {
+			t.Fatalf("InitRepo failed: %v", err)
+		}
 
-	// Verify the repo config exists and contains lock-timeout-secs=-1.
-	data, err := os.ReadFile(filepath.Join(dir, "config"))
-	if err != nil {
-		t.Fatalf("reading ostree config: %v", err)
-	}
-	if !strings.Contains(string(data), "lock-timeout-secs=-1") {
-		t.Errorf("expected lock-timeout-secs=-1 in repo config, got:\n%s", data)
-	}
+		data, err := os.ReadFile(filepath.Join(dir, "config"))
+		if err != nil {
+			t.Fatalf("reading ostree config: %v", err)
+		}
+		if !strings.Contains(string(data), "lock-timeout-secs=-1") {
+			t.Errorf("expected lock-timeout-secs=-1 in repo config, got:\n%s", data)
+		}
+		if strings.Contains(string(data), "zlib-level") {
+			t.Errorf("did not expect zlib-level in repo config when unset, got:\n%s", data)
+		}
+	})
+
+	t.Run("with ArchiveZlibLevel writes zlib-level", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.MockConfig{
+			Items: map[string][]string{
+				"Ostree.RepoDir":          {dir},
+				"Ostree.ArchiveZlibLevel": {"3"},
+			},
+		}
+		o, err := NewOstree(NewOstreeOptions{Config: cfg})
+		if err != nil {
+			t.Fatalf("NewOstree failed: %v", err)
+		}
+
+		if err := o.InitRepo(); err != nil {
+			t.Fatalf("InitRepo failed: %v", err)
+		}
+
+		data, err := os.ReadFile(filepath.Join(dir, "config"))
+		if err != nil {
+			t.Fatalf("reading ostree config: %v", err)
+		}
+		if !strings.Contains(string(data), "lock-timeout-secs=-1") {
+			t.Errorf("expected lock-timeout-secs=-1 in repo config, got:\n%s", data)
+		}
+		if !strings.Contains(string(data), "zlib-level=3") {
+			t.Errorf("expected zlib-level=3 in repo config, got:\n%s", data)
+		}
+	})
 }

@@ -2,6 +2,8 @@ package ostree
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"matrixos/vector/lib/config"
 )
@@ -20,6 +22,39 @@ func (o *Ostree) SetGpg(enabled bool) error {
 		val = "true"
 	}
 	return o.ostreeRun("--repo="+repoDir, "config", "set", "core.gpg-verify", val)
+}
+
+// ArchiveZlibLevel returns the configured Ostree.ArchiveZlibLevel (1-9).
+// When unset or empty, ok is false and callers should leave OSTree's default intact.
+func (o *Ostree) ArchiveZlibLevel() (level int, ok bool, err error) {
+	raw, err := o.cfg.GetItem("Ostree.ArchiveZlibLevel")
+	if err != nil {
+		return 0, false, nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false, nil
+	}
+	level, err = strconv.Atoi(raw)
+	if err != nil || level < 1 || level > 9 {
+		return 0, false, fmt.Errorf("invalid Ostree.ArchiveZlibLevel %q: must be an integer between 1 and 9", raw)
+	}
+	return level, true, nil
+}
+
+// ApplyArchiveZlibLevel writes archive.zlib-level into the repository config
+// when Ostree.ArchiveZlibLevel is configured. Callers must hold LockRepo.
+func (o *Ostree) ApplyArchiveZlibLevel() error {
+	level, ok, err := o.ArchiveZlibLevel()
+	if err != nil || !ok {
+		return err
+	}
+	repoDir, err := o.RepoDir()
+	if err != nil {
+		return err
+	}
+	o.Print("Setting ostree archive.zlib-level=%d on %s ...\n", level, repoDir)
+	return o.ostreeRun("--repo="+repoDir, "config", "set", "archive.zlib-level", strconv.Itoa(level))
 }
 
 func (o *Ostree) GpgPrivateKeyPath() (string, error) {

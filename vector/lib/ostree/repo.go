@@ -44,6 +44,12 @@ type AddRemoteOptions struct {
 }
 
 func (o *Ostree) InitRepo() error {
+	// Validate ArchiveZlibLevel before running ostree init so invalid config
+	// never leaves a partially initialized repo without core.gpg-verify set.
+	if _, _, err := o.ArchiveZlibLevel(); err != nil {
+		return err
+	}
+
 	repoDir, err := o.RepoDir()
 	if err != nil {
 		return err
@@ -56,7 +62,10 @@ func (o *Ostree) InitRepo() error {
 	// Ensure concurrent writers block rather than fail-fast when the repo lock
 	// is held by another process (e.g. parallel branch releases).
 	// Use "--" to prevent "-1" from being parsed as an option flag.
-	return o.ostreeRun("--repo="+repoDir, "config", "set", "--", "core.lock-timeout-secs", "-1")
+	if err := o.ostreeRun("--repo="+repoDir, "config", "set", "--", "core.lock-timeout-secs", "-1"); err != nil {
+		return err
+	}
+	return o.ApplyArchiveZlibLevel()
 }
 
 // listRemotesFromRepo lists remotes using the instance runner.

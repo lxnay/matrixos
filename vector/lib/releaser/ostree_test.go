@@ -281,6 +281,25 @@ func TestMaybeOstreeInit_AlreadyExists(t *testing.T) {
 	if mock.InitRepoCalled {
 		t.Error("InitRepo should NOT be called when repo already exists")
 	}
+	if !mock.ApplyArchiveZlibLevelCalled {
+		t.Error("ApplyArchiveZlibLevel should be called when repo already exists")
+	}
+}
+
+func TestMaybeOstreeInit_AlreadyExists_ApplyArchiveZlibLevelError(t *testing.T) {
+	r, mock := newOstreeTestReleaser(t)
+
+	repoDir := t.TempDir()
+	mock.RepoDir_ = repoDir
+	mock.ApplyArchiveZlibLevelErr = errors.New("zlib boom")
+	if err := os.MkdirAll(filepath.Join(repoDir, "objects"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := r.MaybeOstreeInit()
+	if err == nil || err.Error() != "zlib boom" {
+		t.Fatalf("expected 'zlib boom', got %v", err)
+	}
 }
 
 func TestMaybeOstreeInit_CreatesNew(t *testing.T) {
@@ -298,6 +317,9 @@ func TestMaybeOstreeInit_CreatesNew(t *testing.T) {
 	}
 	if !mock.SetGpgCalled {
 		t.Error("SetGpg should be called after init")
+	}
+	if mock.ApplyArchiveZlibLevelCalled {
+		t.Error("ApplyArchiveZlibLevel should NOT be called directly when InitRepo runs")
 	}
 }
 
