@@ -92,17 +92,21 @@ func isSameEntry(srcInfo os.FileInfo, dst string) bool {
 	return err == nil && os.SameFile(srcInfo, dstInfo)
 }
 
-// isSameOrSubpath reports whether dst equals src or lies beneath src.
-func isSameOrSubpath(src, dst string) bool {
-	cSrc := CanonicalPath(src)
-	cDst := CanonicalPath(dst)
-	if cSrc == cDst {
+// IsSubpathOrEqual reports whether target equals root or lies beneath root.
+// Both paths should already be cleaned/canonicalized.
+func IsSubpathOrEqual(root, target string) bool {
+	if root == target {
 		return true
 	}
-	if cSrc == string(filepath.Separator) {
-		return strings.HasPrefix(cDst, string(filepath.Separator))
+	if root == string(filepath.Separator) {
+		return strings.HasPrefix(target, string(filepath.Separator))
 	}
-	return strings.HasPrefix(cDst, cSrc+string(filepath.Separator))
+	return strings.HasPrefix(target, root+string(filepath.Separator))
+}
+
+// isSameOrSubpath reports whether dst equals src or lies beneath src.
+func isSameOrSubpath(src, dst string) bool {
+	return IsSubpathOrEqual(CanonicalPath(src), CanonicalPath(dst))
 }
 
 func moveCrossDevice(src, dst string) error {
