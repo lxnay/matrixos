@@ -1,7 +1,6 @@
 package imager
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
@@ -106,8 +106,8 @@ func applyProfileEntries(p *CustomProfile, entries map[string]string, path strin
 		case "Hostname":
 			p.Hostname = v
 		case "Kargs":
-			if err := validateKargsString(v, path); err != nil {
-				return err
+			if err := ValidateKargs(v); err != nil {
+				return fmt.Errorf("%w in %s", err, path)
 			}
 			p.Kargs = strings.Fields(v)
 		case "FlatpakMode":
@@ -129,13 +129,50 @@ func applyProfileEntries(p *CustomProfile, entries map[string]string, path strin
 	return nil
 }
 
-func validateKargsString(raw, path string) error {
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid control character in Kargs of %s", path)
-		}
+// ValidateKargs rejects control characters in a kernel arguments string.
+func ValidateKargs(raw string) error {
+	if strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return errors.New("invalid control character in Kargs")
 	}
 	return nil
+}
+
+// ValidateFlatpakMode checks that mode is either bundle or firstboot.
+func ValidateFlatpakMode(mode string) error {
+	if mode != FlatpakModeBundle && mode != FlatpakModeFirstboot {
+		return fmt.Errorf("invalid FlatpakMode %q (must be %q or %q)",
+			mode, FlatpakModeBundle, FlatpakModeFirstboot)
+	}
+	return nil
+}
+
+// ValidateFlatpakRef validates a single Flatpak application or runtime ref.
+func ValidateFlatpakRef(id string) error {
+	if id == "" || strings.Contains(id, "..") || !customFlatpakRe.MatchString(id) {
+		return fmt.Errorf("invalid Flatpak ref %q", id)
+	}
+	return nil
+}
+
+// ParseFlatpaks parses comment-aware, whitespace/newline-separated Flatpak refs,
+// validating each ref and deduplicating while preserving order.
+func ParseFlatpaks(raw string) ([]string, error) {
+	seen := make(map[string]struct{})
+	var out []string
+	for lineNo, rawLine := range strings.Split(raw, "\n") {
+		line, _, _ := strings.Cut(rawLine, "#")
+		for _, id := range strings.Fields(line) {
+			if err := ValidateFlatpakRef(id); err != nil {
+				return nil, fmt.Errorf("%w at line %d", err, lineNo+1)
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 func validateProfileFields(p *CustomProfile, path string) error {
@@ -144,9 +181,8 @@ func validateProfileFields(p *CustomProfile, path string) error {
 			return fmt.Errorf("in %s: %w", path, err)
 		}
 	}
-	if p.FlatpakMode != FlatpakModeBundle && p.FlatpakMode != FlatpakModeFirstboot {
-		return fmt.Errorf("invalid FlatpakMode %q in %s (must be %q or %q)",
-			p.FlatpakMode, path, FlatpakModeBundle, FlatpakModeFirstboot)
+	if err := ValidateFlatpakMode(p.FlatpakMode); err != nil {
+		return fmt.Errorf("%w in %s", err, path)
 	}
 	if !customRemoteRe.MatchString(p.FlatpakRemoteName) {
 		return fmt.Errorf("invalid FlatpakRemoteName %q in %s", p.FlatpakRemoteName, path)
@@ -161,32 +197,15 @@ func loadCustomFlatpaks(p *CustomProfile, path string) error {
 	if !filesystems.PathExists(path) {
 		return nil
 	}
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("failed to open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	seen := make(map[string]struct{})
-	scanner := bufio.NewScanner(f)
-	for lineNo := 1; scanner.Scan(); lineNo++ {
-		line, _, _ := strings.Cut(scanner.Text(), "#")
-		id := strings.TrimSpace(line)
-		if id == "" {
-			continue
-		}
-		if strings.Contains(id, "..") || !customFlatpakRe.MatchString(id) {
-			return fmt.Errorf("invalid Flatpak ref %q in %s:%d", id, path, lineNo)
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		p.Flatpaks = append(p.Flatpaks, id)
-	}
-	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("failed to read %s: %w", path, err)
 	}
+	refs, err := ParseFlatpaks(string(data))
+	if err != nil {
+		return fmt.Errorf("in %s: %w", path, err)
+	}
+	p.Flatpaks = refs
 	return nil
 }
 

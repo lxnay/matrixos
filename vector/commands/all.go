@@ -42,22 +42,24 @@ type AllCommand struct {
 	fs *flag.FlagSet
 
 	// Flags
-	forceSeeds     bool
-	forceRelease   bool
-	onlyImages     bool
-	forceImages    bool
-	skipImages     bool
-	onBuildServer  bool
-	resumeSeeders  bool
-	buildName      string
-	buildID        string
-	skipSeedersRaw string
-	onlySeedersRaw string
-	disableJanitor bool
-	disableMail    bool
-	mailUser       string
-	cdnPusher      string
-	verbose        bool
+	forceSeeds      bool
+	forceRelease    bool
+	onlyImages      bool
+	forceImages     bool
+	skipImages      bool
+	onBuildServer   bool
+	resumeSeeders   bool
+	buildName       string
+	buildID         string
+	skipSeedersRaw  string
+	onlySeedersRaw  string
+	skipVariantsRaw string
+	onlyVariantsRaw string
+	disableJanitor  bool
+	disableMail     bool
+	mailUser        string
+	cdnPusher       string
+	verbose         bool
 
 	// Replaceable for testing
 	cmdRunner    runner.Func
@@ -140,6 +142,10 @@ func (c *AllCommand) parseArgs(args []string) error {
 		"Comma-separated list of seeders to skip (by name)")
 	c.fs.StringVar(&c.onlySeedersRaw, "only-seeders", "",
 		"Comma-separated allow-list of seeders to accept (by name)")
+	c.fs.StringVar(&c.skipVariantsRaw, "skip-variants", "",
+		"Comma-separated list of release variants to skip (by name)")
+	c.fs.StringVar(&c.onlyVariantsRaw, "only-variants", "",
+		"Comma-separated allow-list of release variants to accept (by name)")
 	c.fs.BoolVar(&c.disableJanitor, "disable-janitor", false,
 		"Disable old artifacts cleanup at the end of the build")
 	c.fs.BoolVar(&c.disableMail, "disable-send-mail", false,
@@ -450,6 +456,7 @@ func (c *AllCommand) buildReleases(builtSeeders []string) ([]string, bool, error
 		args = append(args, "--verbose")
 	}
 	args = append(args, c.seederFilterArgs()...)
+	args = append(args, c.variantFilterArgs()...)
 	if len(onlySeeders) > 0 {
 		onlySeedersFlag := "--only-seeders=" + strings.Join(onlySeeders, ",")
 		args = append(args, onlySeedersFlag)
@@ -562,6 +569,19 @@ func (c *AllCommand) seederFilterArgs() []string {
 	}
 	if c.onlySeedersRaw != "" {
 		args = append(args, "--only-seeders="+c.onlySeedersRaw)
+	}
+	return args
+}
+
+// variantFilterArgs returns the --skip-variants and --only-variants flags
+// forwarded to the releaser sub-process.
+func (c *AllCommand) variantFilterArgs() []string {
+	var args []string
+	if c.skipVariantsRaw != "" {
+		args = append(args, "--skip-variants="+c.skipVariantsRaw)
+	}
+	if c.onlyVariantsRaw != "" {
+		args = append(args, "--only-variants="+c.onlyVariantsRaw)
 	}
 	return args
 }

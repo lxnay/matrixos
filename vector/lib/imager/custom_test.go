@@ -737,3 +737,35 @@ func TestSetupCustomProfile_SymlinkEscapeGuards(t *testing.T) {
 		)
 	})
 }
+
+func TestCustomProfileExportedValidators(t *testing.T) {
+	if err := ValidateKargs("quiet amd_pstate=active"); err != nil {
+		t.Errorf("ValidateKargs valid failed: %v", err)
+	}
+	if err := ValidateKargs("quiet\nrd.shell"); err == nil {
+		t.Error("ValidateKargs should reject control chars")
+	}
+
+	for _, mode := range []string{FlatpakModeBundle, FlatpakModeFirstboot} {
+		if err := ValidateFlatpakMode(mode); err != nil {
+			t.Errorf("ValidateFlatpakMode(%q) failed: %v", mode, err)
+		}
+	}
+	if err := ValidateFlatpakMode("lazy"); err == nil {
+		t.Error("ValidateFlatpakMode should reject unknown mode")
+	}
+
+	got, err := ParseFlatpaks("org.mozilla.firefox com.obsproject.Studio # streaming\n\norg.mozilla.firefox\norg.gimp.GIMP\n")
+	if err != nil {
+		t.Fatalf("ParseFlatpaks failed: %v", err)
+	}
+	want := []string{"org.mozilla.firefox", "com.obsproject.Studio", "org.gimp.GIMP"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("ParseFlatpaks = %v, want %v", got, want)
+	}
+	for _, bad := range []string{"--user", "org.foo/../bar"} {
+		if _, err := ParseFlatpaks(bad); err == nil {
+			t.Errorf("ParseFlatpaks(%q) should fail", bad)
+		}
+	}
+}

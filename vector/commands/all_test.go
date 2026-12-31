@@ -544,3 +544,29 @@ func TestAllBuildSeedsForwardsForceFlag(t *testing.T) {
 		t.Fatalf("expected forwarded --force to trigger SeedsCommand mutual-exclusion error, got: %v", err)
 	}
 }
+
+func TestAllVariantFilterFlagsForwardedToReleases(t *testing.T) {
+	origSelf := selfExecutable
+	defer func() { selfExecutable = origSelf }()
+	selfExecutable = func() (string, error) { return "/opt/vector", nil }
+
+	cmd := NewAllCommand()
+	if err := cmd.parseArgs([]string{"--only-variants=gnome-htpc", "--skip-variants=server-nas"}); err != nil {
+		t.Fatalf("parseArgs failed: %v", err)
+	}
+
+	var gotArgs []string
+	cmd.subprocessFn = func(exe string, args []string) error {
+		gotArgs = args
+		return nil
+	}
+	if _, done, err := cmd.buildReleases([]string{"20-gnome"}); err != nil || done {
+		t.Fatalf("buildReleases: done=%v err=%v", done, err)
+	}
+	joined := strings.Join(gotArgs, " ")
+	for _, want := range []string{"--only-variants=gnome-htpc", "--skip-variants=server-nas"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("build releases args missing %q: %v", want, gotArgs)
+		}
+	}
+}
