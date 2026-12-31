@@ -6,6 +6,8 @@
 
 **Gentoo performance &amp; customizability. OSTree atomic upgrades. Ready for gaming, coding, and building your own OS.**
 
+Spin up your own custom, upgrade-safe Linux OS in minutes — by hand or with your favorite AI coding agent (**Claude Code**, **Codex**, **Antigravity**) using <a href="docs/custom-images.md">declarative image profiles</a> and built-in agent skills.
+
 *`emerge once, deploy everywhere`*
 
 <p>
