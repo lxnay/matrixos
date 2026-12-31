@@ -100,20 +100,46 @@ push_cloudflare_images() {
 }
 
 _push_cloudflare_ostree_objects() {
+    local stamp="${LOCAL_OSTREE_REPO}/.last-r2-push"
+    local full_sync="${MATRIXOS_R2_FULL_SYNC:-0}"
+
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+
+    # Incremental mode (default): zero R2 bucket LIST calls — upload only files
+    # written since the last successful push.
+    if [ "${full_sync}" != "1" ] && [ -f "${stamp}" ]; then
+        local new_files=""
+        new_files="$(mktemp)"
+        local rc=0
+        if (cd "${LOCAL_OSTREE_REPO}" && find objects deltas -type f -newer "${stamp}" -print > "${new_files}"); then
+            if [ -s "${new_files}" ]; then
+                rclone copy "${LOCAL_OSTREE_REPO}" "r2:${R2_BUCKET_NAME}" \
+                    --files-from-raw "${new_files}" \
+                    --no-traverse \
+                    --transfers 64 \
+                    --quiet || rc=$?
+            else
+                echo "No new objects or deltas since last push; skipping upload."
+            fi
+        else
+            rc=$?
+        fi
+        rm -f -- "${new_files}"
+        return "${rc}"
+    fi
+
+    # Full sync (first push or MATRIXOS_R2_FULL_SYNC=1 for periodic GC):
+    # removes objects/deltas pruned locally past KeepObjectsYoungerThan.
     local obj=
     for obj in objects deltas; do
-        local src="${LOCAL_OSTREE_REPO}/${obj}"
-        if [ ! -d "${src}" ]; then
-            mkdir -p "${src}"
-        fi
-        rclone sync "${src}" "r2:${R2_BUCKET_NAME}/${obj}" \
+        rclone sync "${LOCAL_OSTREE_REPO}/${obj}" "r2:${R2_BUCKET_NAME}/${obj}" \
             --delete-during \
             --size-only \
             --transfers 128 \
             --checkers 128 \
             --immutable \
             --fast-list \
-            --quiet
+            --quiet || return 1
     done
 }
 
@@ -124,6 +150,8 @@ _push_cloudflare_ostree_metadata() {
         --exclude "summary" \
         --exclude "summary.sig" \
         --exclude ".lock" \
+        --exclude ".last-r2-push" \
+        --exclude ".last-r2-push.*" \
         --exclude "tmp/**" \
         --fast-list \
         --delete-during \
@@ -143,24 +171,33 @@ push_cloudflare_ostree() {
         export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
         export RCLONE_CONFIG_R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
         export RCLONE_CONFIG_R2_ACL="private"
+
+        # Capture start timestamp before scanning/uploading so files created
+        # mid-push are never skipped, and promote it only after summary{,.sig}.
+        local stamp="${LOCAL_OSTREE_REPO}/.last-r2-push"
+        local start_stamp=""
+        start_stamp="$(mktemp "${LOCAL_OSTREE_REPO}/.last-r2-push.XXXXXX")"
+        trap 'rm -f -- "${start_stamp}"' EXIT
+
         # Sync is ok because this repo persists history of objects for 2 months.
         # See matrixos.git config to confirm.
-        _push_cloudflare_ostree_objects
+        _push_cloudflare_ostree_objects || exit 1
         echo "Push from ${LOCAL_OSTREE_REPO}/objects to Cloudflare R2 ${R2_BUCKET_NAME}/objects DONE!"
 
         echo "Pushing the refs, config, other metadata, excluding summary to ${R2_BUCKET_NAME} Cloudflare R2 ..."
-        _push_cloudflare_ostree_metadata
+        _push_cloudflare_ostree_metadata || exit 1
         echo "Push from ${LOCAL_OSTREE_REPO} (refs, config, other metadata) to Cloudflare R2 ${R2_BUCKET_NAME} DONE!"
 
         echo "Atomic switch, uploading the summary{,.sig} file to ${R2_BUCKET_NAME} Cloudflare R2 ..."
         rclone copy "${LOCAL_OSTREE_REPO}/summary" "r2:${R2_BUCKET_NAME}" \
             --quiet \
-            --s3-no-check-bucket
+            --s3-no-check-bucket || exit 1
         if [[ -f "${LOCAL_OSTREE_REPO}/summary.sig" ]]; then
             rclone copy "${LOCAL_OSTREE_REPO}/summary.sig" "r2:${R2_BUCKET_NAME}" \
             --quiet \
-            --s3-no-check-bucket
+            --s3-no-check-bucket || exit 1
         fi
+        mv -f -- "${start_stamp}" "${stamp}" || exit 1
         echo "Push from ${LOCAL_OSTREE_REPO} summary files to Cloudflare R2 ${R2_BUCKET_NAME} DONE!"
     )
 }

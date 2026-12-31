@@ -156,3 +156,106 @@ teardown() {
     [[ "$output" == *"OSTREE_PUSHED"* ]]
     [[ "$output" == *"IMAGES_PUSHED"* ]]
 }
+
+# --- incremental / full R2 push ---
+
+_install_rclone_stub() {
+    export RCLONE_LOG="${TEST_TMPDIR}/rclone.log"
+    export RCLONE_FILES_LOG="${TEST_TMPDIR}/rclone.files"
+    export PATH="${STUB_BIN}:${PATH}"
+    cat > "${STUB_BIN}/rclone" <<'EOF'
+#!/bin/bash
+echo "$*" >> "${RCLONE_LOG}"
+prev=""
+for arg in "$@"; do
+    if [ "${prev}" = "--files-from-raw" ]; then
+        cat "${arg}" >> "${RCLONE_FILES_LOG}"
+    fi
+    if [ -n "${RCLONE_FAIL_ON:-}" ] && [[ "$*" == *"${RCLONE_FAIL_ON}"* ]]; then
+        exit 1
+    fi
+    prev="${arg}"
+done
+EOF
+    chmod +x "${STUB_BIN}/rclone"
+}
+
+@test "push_cloudflare_ostree runs full sync on first push and writes stamp" {
+    _install_rclone_stub
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/obj1" "${LOCAL_OSTREE_REPO}/summary"
+
+    run push_cloudflare_ostree
+    [ "$status" -eq 0 ]
+    grep -q "sync ${LOCAL_OSTREE_REPO}/objects " "${RCLONE_LOG}"
+    grep -q "sync ${LOCAL_OSTREE_REPO}/deltas " "${RCLONE_LOG}"
+    [ -f "${LOCAL_OSTREE_REPO}/.last-r2-push" ]
+    ! ls "${LOCAL_OSTREE_REPO}"/.last-r2-push.* >/dev/null 2>&1
+}
+
+@test "incremental push uploads only files newer than .last-r2-push with --no-traverse" {
+    _install_rclone_stub
+    export R2_BUCKET_NAME="test-bucket"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas/bb"
+    touch -d '2 hours ago' "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
+    touch -d '1 hour ago' "${LOCAL_OSTREE_REPO}/.last-r2-push"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj"
+    touch "${LOCAL_OSTREE_REPO}/deltas/bb/superblock"
+
+    run _push_cloudflare_ostree_objects
+    [ "$status" -eq 0 ]
+    grep -q "copy ${LOCAL_OSTREE_REPO} r2:test-bucket --files-from-raw " "${RCLONE_LOG}"
+    grep -q -- "--no-traverse" "${RCLONE_LOG}"
+    ! grep -q "sync " "${RCLONE_LOG}"
+    grep -qx "objects/aa/newobj" "${RCLONE_FILES_LOG}"
+    grep -qx "deltas/bb/superblock" "${RCLONE_FILES_LOG}"
+    ! grep -q "oldobj" "${RCLONE_FILES_LOG}"
+}
+
+@test "incremental push skips rclone copy when no files are newer than stamp" {
+    _install_rclone_stub
+    export R2_BUCKET_NAME="test-bucket"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
+    touch -d '2 hours ago' "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
+    touch "${LOCAL_OSTREE_REPO}/.last-r2-push"
+
+    run _push_cloudflare_ostree_objects
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No new objects or deltas since last push"* ]]
+    [ ! -e "${RCLONE_LOG}" ]
+}
+
+@test "MATRIXOS_R2_FULL_SYNC=1 forces rclone sync even with stamp present" {
+    _install_rclone_stub
+    export R2_BUCKET_NAME="test-bucket"
+    export MATRIXOS_R2_FULL_SYNC="1"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/.last-r2-push"
+
+    run _push_cloudflare_ostree_objects
+    [ "$status" -eq 0 ]
+    grep -q "sync ${LOCAL_OSTREE_REPO}/objects r2:test-bucket/objects --delete-during" "${RCLONE_LOG}"
+    grep -q "sync ${LOCAL_OSTREE_REPO}/deltas r2:test-bucket/deltas --delete-during" "${RCLONE_LOG}"
+}
+
+@test "_push_cloudflare_ostree_metadata excludes .last-r2-push stamp files" {
+    _install_rclone_stub
+    export R2_BUCKET_NAME="test-bucket"
+
+    run _push_cloudflare_ostree_metadata
+    [ "$status" -eq 0 ]
+    grep -q -- "--exclude .last-r2-push " "${RCLONE_LOG}"
+    grep -q -- "--exclude .last-r2-push.\* " "${RCLONE_LOG}"
+}
+
+@test "push_cloudflare_ostree does not advance stamp or leave temp file on summary failure" {
+    _install_rclone_stub
+    export RCLONE_FAIL_ON="/summary"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/summary"
+
+    run push_cloudflare_ostree
+    [ "$status" -ne 0 ]
+    [ ! -f "${LOCAL_OSTREE_REPO}/.last-r2-push" ]
+    ! ls "${LOCAL_OSTREE_REPO}"/.last-r2-push.* >/dev/null 2>&1
+}
