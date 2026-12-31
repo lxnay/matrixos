@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"matrixos/vector/lib/config"
+	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/runner"
 )
@@ -112,7 +113,7 @@ func TestLoadCustomProfile_ValidationErrors(t *testing.T) {
 			setup: func(t *testing.T, dir string) {
 				os.WriteFile(filepath.Join(dir, "profile.conf"), []byte("[Profile]\nHostname=-bad_host\n"), 0644)
 			},
-			wantErr: "invalid Hostname",
+			wantErr: "invalid hostname",
 		},
 		{
 			name: "invalid flatpak mode",
@@ -170,7 +171,7 @@ func TestLoadCustomProfile_ValidationErrors(t *testing.T) {
 			setup: func(t *testing.T, dir string) {
 				os.WriteFile(filepath.Join(dir, "profile.conf"), []byte("[Profile]\nHostname="+strings.Repeat("a", 64)+"\n"), 0644)
 			},
-			wantErr: "invalid Hostname",
+			wantErr: "invalid hostname",
 		},
 		{
 			name: "kargs control character",
@@ -462,7 +463,7 @@ func TestMergeDirIntoRoot_RejectsEscapingSymlink(t *testing.T) {
 		os.MkdirAll(filepath.Join(srcEtc, "escape"), 0755)
 		os.WriteFile(filepath.Join(srcEtc, "escape", "pwned"), []byte("x"), 0644)
 
-		err := mergeDirIntoRoot(srcEtc, targetEtc, rootfs)
+		err := filesystems.MergeDirIntoRoot(srcEtc, targetEtc, rootfs)
 		if err == nil || !strings.Contains(err.Error(), "cannot overlay directory") {
 			t.Fatalf("expected non-directory overlay error, got %v", err)
 		}
@@ -484,7 +485,7 @@ func TestMergeDirIntoRoot_RejectsEscapingSymlink(t *testing.T) {
 		os.MkdirAll(srcEtc, 0755)
 		os.WriteFile(filepath.Join(srcEtc, "pwned"), []byte("x"), 0644)
 
-		err := mergeDirIntoRoot(srcEtc, targetEtc, rootfs)
+		err := filesystems.MergeDirIntoRoot(srcEtc, targetEtc, rootfs)
 		if err == nil || !strings.Contains(err.Error(), "escaping rootfs") {
 			t.Fatalf("expected escaping rootfs error, got %v", err)
 		}

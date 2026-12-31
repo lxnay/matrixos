@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"matrixos/vector/lib/config"
 )
 
 // BranchContainsRemote checks if a branch ref contains a remote.
@@ -59,6 +61,38 @@ func IsBranchShortName(branch string) bool {
 	return !strings.Contains(branch, "/")
 }
 
+// BranchShortname returns the final slash-separated branch segment after
+// stripping any leading remote prefix (e.g. "origin:matrixos/amd64/dev/gnome-htpc"
+// -> "gnome-htpc", "gnome" -> "gnome").
+func BranchShortname(ref string) string {
+	clean := CleanRemoteFromRef(ref)
+	if idx := strings.LastIndex(clean, "/"); idx >= 0 {
+		return clean[idx+1:]
+	}
+	return clean
+}
+
+// ReplaceBranchShortname replaces the final slash-separated branch segment of
+// ref with newShortname, preserving any remote prefix and directory segments.
+func ReplaceBranchShortname(ref, newShortname string) (string, error) {
+	if ref == "" {
+		return "", errors.New("missing ref parameter")
+	}
+	if newShortname == "" || strings.ContainsAny(newShortname, "/:") {
+		return "", fmt.Errorf("invalid branch shortname %q", newShortname)
+	}
+	prefix := ""
+	clean := ref
+	if remote := ExtractRemoteFromRef(ref); remote != "" {
+		prefix = remote + ":"
+		clean = CleanRemoteFromRef(ref)
+	}
+	if idx := strings.LastIndex(clean, "/"); idx >= 0 {
+		return prefix + clean[:idx+1] + newShortname, nil
+	}
+	return prefix + newShortname, nil
+}
+
 // BranchShortnameToNormal converts a short branch name to a normal one.
 func BranchShortnameToNormal(relStage, shortname, osName, arch string) (string, error) {
 	if relStage == "" {
@@ -81,15 +115,24 @@ func BranchShortnameToNormal(relStage, shortname, osName, arch string) (string, 
 	return fmt.Sprintf("%s/%s/%s", nameArch, relStage, shortname), nil
 }
 
-func (o *Ostree) FullBranchSuffix() (string, error) {
-	suffix, err := o.cfg.GetItem("Ostree.FullBranchSuffix")
+// FullBranchSuffixFromConfig reads and validates Ostree.FullBranchSuffix from cfg.
+func FullBranchSuffixFromConfig(cfg config.IConfig) (string, error) {
+	if cfg == nil {
+		return "", errors.New("missing config parameter")
+	}
+	suffix, err := cfg.GetItem("Ostree.FullBranchSuffix")
 	if err != nil {
 		return "", err
 	}
+	suffix = strings.TrimSpace(suffix)
 	if suffix == "" {
 		return "", errors.New("missing full branch suffix")
 	}
 	return suffix, nil
+}
+
+func (o *Ostree) FullBranchSuffix() (string, error) {
+	return FullBranchSuffixFromConfig(o.cfg)
 }
 
 // isBranchFullSuffixed checks if a given ref name is a "full" branch.

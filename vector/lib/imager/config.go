@@ -127,22 +127,7 @@ func (c *ImagerConfig) TestsDir() (string, error) {
 // An empty string means no custom profile is configured. Relative paths are
 // resolved against matrixOS.Root.
 func (c *ImagerConfig) CustomDir() (string, error) {
-	v, err := c.cfg.GetItem("Imager.CustomDir")
-	if err != nil {
-		return "", nil
-	}
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return "", nil
-	}
-	if filepath.IsAbs(v) {
-		return filepath.Clean(v), nil
-	}
-	devDir, err := c.DevDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(devDir, v), nil
+	return config.GetOptionalRootPath(c.cfg, "Imager.CustomDir")
 }
 
 func (c *ImagerConfig) LockDir() (string, error) {

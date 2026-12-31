@@ -168,3 +168,69 @@ func TestCleanAndStripRef(t *testing.T) {
 		t.Error("expected error when cleaned ref is empty")
 	}
 }
+
+func TestBranchShortnameAndReplace(t *testing.T) {
+	cases := []struct {
+		ref  string
+		want string
+	}{
+		{"origin:matrixos/amd64/dev/gnome-htpc", "gnome-htpc"},
+		{"matrixos/amd64/gnome", "gnome"},
+		{"gnome", "gnome"},
+	}
+	for _, tc := range cases {
+		if got := BranchShortname(tc.ref); got != tc.want {
+			t.Errorf("BranchShortname(%q) = %q, want %q", tc.ref, got, tc.want)
+		}
+	}
+
+	got, err := ReplaceBranchShortname("origin:matrixos/amd64/dev/gnome-htpc", "gnome")
+	if err != nil || got != "origin:matrixos/amd64/dev/gnome" {
+		t.Errorf("ReplaceBranchShortname = %q (%v), want origin:matrixos/amd64/dev/gnome", got, err)
+	}
+	got, err = ReplaceBranchShortname("matrixos/amd64/gnome-htpc", "gnome")
+	if err != nil || got != "matrixos/amd64/gnome" {
+		t.Errorf("ReplaceBranchShortname = %q (%v), want matrixos/amd64/gnome", got, err)
+	}
+	got, err = ReplaceBranchShortname("gnome-htpc", "gnome")
+	if err != nil || got != "gnome" {
+		t.Errorf("ReplaceBranchShortname = %q (%v), want gnome", got, err)
+	}
+	for _, bad := range []struct{ ref, short string }{
+		{"", "gnome"},
+		{"matrixos/amd64/gnome", ""},
+		{"matrixos/amd64/gnome", "a/b"},
+		{"matrixos/amd64/gnome", "a:b"},
+	} {
+		if _, err := ReplaceBranchShortname(bad.ref, bad.short); err == nil {
+			t.Errorf("expected error for ReplaceBranchShortname(%q, %q)", bad.ref, bad.short)
+		}
+	}
+}
+
+func TestFullBranchSuffixFromConfig(t *testing.T) {
+	got, err := FullBranchSuffixFromConfig(&config.MockConfig{
+		Items: map[string][]string{"Ostree.FullBranchSuffix": {"full"}},
+	})
+	if err != nil || got != "full" {
+		t.Fatalf("got (%q, %v), want (\"full\", nil)", got, err)
+	}
+
+	got, err = FullBranchSuffixFromConfig(&config.MockConfig{
+		Items: map[string][]string{"Ostree.FullBranchSuffix": {"  full  "}},
+	})
+	if err != nil || got != "full" {
+		t.Fatalf("trimmed got (%q, %v), want (\"full\", nil)", got, err)
+	}
+
+	for name, cfg := range map[string]config.IConfig{
+		"nil":        nil,
+		"missing":    &config.MockConfig{Items: map[string][]string{}},
+		"empty":      &config.MockConfig{Items: map[string][]string{"Ostree.FullBranchSuffix": {""}}},
+		"whitespace": &config.MockConfig{Items: map[string][]string{"Ostree.FullBranchSuffix": {"   "}}},
+	} {
+		if _, err := FullBranchSuffixFromConfig(cfg); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}

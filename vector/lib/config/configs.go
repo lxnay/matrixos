@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -52,6 +53,31 @@ func GetRequiredItem(cfg IConfig, key string) (string, error) {
 		return "", fmt.Errorf("invalid %s", key)
 	}
 	return val, nil
+}
+
+// GetOptionalRootPath retrieves an optional path config value for key.
+// Missing or empty values return ("", nil). Relative paths are resolved
+// against matrixOS.Root.
+func GetOptionalRootPath(cfg IConfig, key string) (string, error) {
+	if cfg == nil {
+		return "", fmt.Errorf("missing config parameter")
+	}
+	v, err := cfg.GetItem(key)
+	if err != nil {
+		return "", nil
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(v) {
+		return filepath.Clean(v), nil
+	}
+	devDir, err := GetRequiredItem(cfg, "matrixOS.Root")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(devDir, v), nil
 }
 
 // GetParallelism retrieves a positive integer parallelism value from key.
