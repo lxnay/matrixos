@@ -112,7 +112,7 @@ _push_cloudflare_ostree_objects() {
         local new_files=""
         new_files="$(mktemp)" || return 1
         local rc=0
-        if (cd "${LOCAL_OSTREE_REPO}" && find objects deltas -type f -cnewer "${OSTREE_PUSH_STAMP_NAME}" -print > "${new_files}"); then
+        if (cd "${LOCAL_OSTREE_REPO}" && find objects deltas -type f -cnewer "${OSTREE_PUSH_STAMP_NAME}" -print) > "${new_files}"; then
             if [ -s "${new_files}" ]; then
                 rclone copy "${LOCAL_OSTREE_REPO}" "r2:${R2_BUCKET_NAME}" \
                     --files-from-raw "${new_files}" \
@@ -178,7 +178,9 @@ push_cloudflare_ostree() {
         local stamp="${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
         local start_stamp=""
         start_stamp="$(mktemp "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}.XXXXXX")" || exit 1
-        trap 'rm -f -- "${start_stamp}"' EXIT INT TERM
+        trap 'rm -f -- "${start_stamp}"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
 
         # Sync is ok because this repo persists history of objects for 2 months.
         # See matrixos.git config to confirm.
