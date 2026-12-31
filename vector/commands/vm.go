@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -148,48 +149,22 @@ func (vm *VMDriver) ensurePump() {
 	})
 }
 
-const (
-	testResultPrefix  = "TEST_RESULT:"
-	loginPromptSuffix = " login:"
-)
+const testResultPrefix = "TEST_RESULT:"
 
-func isHostnameChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-		(b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
-}
-
-func isAlnum(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-}
-
-func isValidLoginHostname(host string) bool {
-	if len(host) == 0 || len(host) > 64 || !isAlnum(host[0]) || !isAlnum(host[len(host)-1]) {
-		return false
-	}
-	for i := 1; i < len(host)-1; i++ {
-		if !isHostnameChar(host[i]) {
-			return false
-		}
-	}
-	return true
-}
+var loginPromptRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,62}[a-zA-Z0-9])? login: ?$`)
 
 // matchLoginPrompt matches a start-of-line "<hostname> login:" prompt (tolerating
 // ANSI escape sequences via worker.StripANSI) so custom hostnames work without
 // matching mid-line log noise.
 func matchLoginPrompt(buf string) (end int, ok bool) {
-	lineStart := 0
-	for lineStart < len(buf) {
-		lineEnd := lineStart
-		for lineEnd < len(buf) && buf[lineEnd] != '\n' && buf[lineEnd] != '\r' {
-			lineEnd++
+	for lineStart := 0; lineStart < len(buf); {
+		rel := strings.IndexAny(buf[lineStart:], "\r\n")
+		lineEnd := len(buf)
+		if rel >= 0 {
+			lineEnd = lineStart + rel
 		}
-		clean := worker.StripANSI(buf[lineStart:lineEnd])
-		if idx := strings.Index(clean, loginPromptSuffix); idx > 0 && isValidLoginHostname(clean[:idx]) {
-			after := clean[idx+len(loginPromptSuffix):]
-			if after == "" || after == " " {
-				return lineEnd, true
-			}
+		if loginPromptRe.MatchString(worker.StripANSI(buf[lineStart:lineEnd])) {
+			return lineEnd, true
 		}
 		lineStart = lineEnd + 1
 	}
