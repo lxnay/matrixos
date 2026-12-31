@@ -94,8 +94,11 @@ type IOstree interface {
 	MaybeInitializeRemote() error
 	// Pull pulls the instance ref from its configured remote.
 	Pull() error
-	// Prune prunes the ostree repo for the instance ref.
+	// Prune prunes the ostree repo for the instance ref. Callers must hold LockRepo.
 	Prune() error
+	// PruneBranches prunes the ostree repo restricted to the given branches.
+	// Callers must hold LockRepo.
+	PruneBranches(branches []string) error
 	// GenerateStaticDelta generates a static delta for an ostree repository.
 	GenerateStaticDelta() error
 	// UpdateSummary updates the summary of an ostree repository.

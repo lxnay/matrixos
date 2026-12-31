@@ -75,8 +75,10 @@ type MockOstree struct {
 	CommitCalled bool
 	CommitOpts   CommitOptions
 
-	PruneErr    error
-	PruneCalled bool
+	PruneErr            error
+	PruneCalled         bool
+	PruneBranchesCalled bool
+	PruneBranchesCalls  [][]string
 
 	GenerateStaticDeltaErr    error
 	GenerateStaticDeltaCalled bool
@@ -179,6 +181,14 @@ func (m *MockOstree) MaybeInitializeRemote() error { return nil }
 func (m *MockOstree) Pull() error                  { return nil }
 func (m *MockOstree) Prune() error {
 	m.PruneCalled = true
+	return m.PruneErr
+}
+func (m *MockOstree) PruneBranches(branches []string) error {
+	m.PruneCalled = true
+	m.PruneBranchesCalled = true
+	cp := make([]string, len(branches))
+	copy(cp, branches)
+	m.PruneBranchesCalls = append(m.PruneBranchesCalls, cp)
 	return m.PruneErr
 }
 func (m *MockOstree) GenerateStaticDelta() error {

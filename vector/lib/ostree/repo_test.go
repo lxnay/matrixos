@@ -319,6 +319,65 @@ func TestMiscWrappers_Errors(t *testing.T) {
 	}
 }
 
+func TestPruneBranches(t *testing.T) {
+	cfg := &config.MockConfig{
+		Items: map[string][]string{
+			"Ostree.RepoDir":                {"/repo"},
+			"Ostree.KeepObjectsYoungerThan": {"1 month ago"},
+		},
+	}
+	o, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: "ref-default"})
+	if err != nil {
+		t.Fatalf("NewOstree failed: %v", err)
+	}
+
+	var gotArgs []string
+	var runErr error
+	o.runner = func(cmd *runner.Cmd) error {
+		gotArgs = append([]string(nil), cmd.Args...)
+		return runErr
+	}
+
+	t.Run("multiple branches deduplicated preserving order", func(t *testing.T) {
+		gotArgs = nil
+		if err := o.PruneBranches([]string{"b1-full", "b1", "b1-full", "b2"}); err != nil {
+			t.Fatalf("PruneBranches failed: %v", err)
+		}
+		want := "--repo=/repo prune --depth=5 --refs-only --keep-younger-than=1 month ago --only-branch=b1-full --only-branch=b1 --only-branch=b2"
+		if got := strings.Join(gotArgs, " "); got != want {
+			t.Fatalf("args = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("empty slice rejected without running ostree", func(t *testing.T) {
+		gotArgs = nil
+		if err := o.PruneBranches(nil); err == nil {
+			t.Fatal("expected error for empty branches slice")
+		}
+		if gotArgs != nil {
+			t.Fatalf("ostree should not have run, got args: %v", gotArgs)
+		}
+	})
+
+	t.Run("empty branch element rejected without running ostree", func(t *testing.T) {
+		gotArgs = nil
+		if err := o.PruneBranches([]string{"b1", ""}); err == nil {
+			t.Fatal("expected error for empty branch element")
+		}
+		if gotArgs != nil {
+			t.Fatalf("ostree should not have run, got args: %v", gotArgs)
+		}
+	})
+
+	t.Run("propagates command error", func(t *testing.T) {
+		runErr = fmt.Errorf("prune boom")
+		defer func() { runErr = nil }()
+		if err := o.PruneBranches([]string{"b1"}); err == nil || !strings.Contains(err.Error(), "prune boom") {
+			t.Fatalf("expected prune boom error, got %v", err)
+		}
+	})
+}
+
 func TestRemoteRefs(t *testing.T) {
 	origRunCommand := runCommand
 	defer func() { runCommand = origRunCommand }()

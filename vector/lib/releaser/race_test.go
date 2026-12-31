@@ -59,6 +59,11 @@ func (t *trackingOstree) Prune() error {
 	return nil
 }
 
+func (t *trackingOstree) PruneBranches(branches []string) error {
+	t.enter()
+	return nil
+}
+
 func (t *trackingOstree) GenerateStaticDelta() error {
 	t.enter()
 	return nil

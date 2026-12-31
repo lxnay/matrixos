@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"matrixos/vector/lib/filesystems"
@@ -168,25 +169,44 @@ func (o *Ostree) pullFromRepo(repoDir, remote, ref string) error {
 	return o.ostreeRun("--repo="+repoDir, "pull", remote, ref)
 }
 
-// pruneFromRepo prunes an ostree repo using the instance runner.
-func (o *Ostree) pruneFromRepo(repoDir, ref, keepObjectsYoungerThan string) error {
+// pruneBranchesFromRepo prunes an ostree repo restricted to branches using the instance runner.
+func (o *Ostree) pruneBranchesFromRepo(repoDir string, branches []string, keepObjectsYoungerThan string) error {
 	if repoDir == "" {
 		return errors.New("invalid repoDir parameter")
 	}
-	if ref == "" {
-		return errors.New("invalid ref parameter")
+	if len(branches) == 0 {
+		return errors.New("invalid branches parameter")
 	}
 	if keepObjectsYoungerThan == "" {
 		return errors.New("invalid keepObjectsYoungerThan parameter")
 	}
-	o.Print("Pruning ostree repo for %s and branch %s ...\n", repoDir, ref)
-	return o.ostreeRun(
-		"--repo="+repoDir, "prune",
+	seen := make(map[string]struct{}, len(branches))
+	unique := make([]string, 0, len(branches))
+	for _, b := range branches {
+		if b == "" {
+			return errors.New("invalid branch parameter")
+		}
+		if _, ok := seen[b]; ok {
+			continue
+		}
+		seen[b] = struct{}{}
+		unique = append(unique, b)
+	}
+	if len(unique) == 1 {
+		o.Print("Pruning ostree repo for %s and branch %s ...\n", repoDir, unique[0])
+	} else {
+		o.Print("Pruning ostree repo for %s and branches: %s ...\n", repoDir, strings.Join(unique, ", "))
+	}
+	args := []string{
+		"--repo=" + repoDir, "prune",
 		"--depth=5",
 		"--refs-only",
-		"--keep-younger-than="+keepObjectsYoungerThan,
-		"--only-branch="+ref,
-	)
+		"--keep-younger-than=" + keepObjectsYoungerThan,
+	}
+	for _, b := range unique {
+		args = append(args, "--only-branch="+b)
+	}
+	return o.ostreeRun(args...)
 }
 
 func (o *Ostree) LastCommit() (string, error) {
@@ -218,9 +238,15 @@ func (o *Ostree) Pull() error {
 }
 
 func (o *Ostree) Prune() error {
-	ref := o.ref
-	if ref == "" {
+	if o.ref == "" {
 		return errors.New("invalid ref parameter")
+	}
+	return o.PruneBranches([]string{o.ref})
+}
+
+func (o *Ostree) PruneBranches(branches []string) error {
+	if len(branches) == 0 {
+		return errors.New("invalid branches parameter")
 	}
 	repoDir, err := o.RepoDir()
 	if err != nil {
@@ -230,7 +256,7 @@ func (o *Ostree) Prune() error {
 	if err != nil {
 		return err
 	}
-	return o.pruneFromRepo(repoDir, ref, keepObjectsYoungerThan)
+	return o.pruneBranchesFromRepo(repoDir, branches, keepObjectsYoungerThan)
 }
 
 func (o *Ostree) GenerateStaticDelta() error {

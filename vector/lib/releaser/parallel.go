@@ -2,6 +2,7 @@ package releaser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +18,19 @@ import (
 // mkdirAll is a package-level variable for os.MkdirAll, overridable
 // in tests.
 var mkdirAll = os.MkdirAll
+
+// workerReleaser captures the *Releaser methods used by releaseWorker so tests
+// can stub worker execution cleanly.
+type workerReleaser interface {
+	IRelease
+	SetChrootDir(string)
+	SetImageDir(string) error
+}
+
+// newReleaserForWorker is a package-level factory seam overridable in tests.
+var newReleaserForWorker = func(cfg config.IConfig, ot ostree.IOstree, opts *NewReleaserOptions) (workerReleaser, error) {
+	return NewReleaser(cfg, ot, opts)
+}
 
 // ParallelReleaseOptions configures the parallel release execution
 // engine.
@@ -54,19 +68,52 @@ type ParallelReleaseOptions struct {
 // ParallelRelease builds releases concurrently using a simple
 // semaphore-based worker pool.  Unlike seed parallelism, releases
 // have no inter-dependencies so all seeders are immediately eligible.
+// Repo prune and summary updates are batched once after all workers exit,
+// covering every branch that committed durably (including on partial failure,
+// unless ctx itself was cancelled).
 func ParallelRelease(ctx context.Context, opts *ParallelReleaseOptions) error {
 	var onReleaseDoneMu sync.Mutex
-	return worker.RunPool(ctx, worker.PoolOptions[seeder.SeederInfo]{
+	var committedMu sync.Mutex
+	var committedBranches []string
+	recordCommitted := func(branch string) {
+		committedMu.Lock()
+		committedBranches = append(committedBranches, branch)
+		committedMu.Unlock()
+	}
+
+	poolErr := worker.RunPool(ctx, worker.PoolOptions[seeder.SeederInfo]{
 		Items:       opts.Seeders,
 		Parallelism: opts.Parallelism,
 		Run: func(poolCtx context.Context, _ int, info seeder.SeederInfo) error {
-			return releaseWorker(poolCtx, opts, info, &onReleaseDoneMu)
+			return releaseWorker(poolCtx, opts, info, &onReleaseDoneMu, recordCommitted)
 		},
 	})
+
+	var finErr error
+	if len(committedBranches) > 0 {
+		if ctx.Err() == nil {
+			finErr = FinalizeRepo(opts.Ostree, committedBranches)
+		} else if poolErr == nil {
+			finErr = fmt.Errorf("repo finalize skipped: %w", ctx.Err())
+		}
+	}
+	if poolErr != nil && finErr != nil {
+		return errors.Join(poolErr, finErr)
+	}
+	if poolErr != nil {
+		return poolErr
+	}
+	return finErr
 }
 
 // releaseWorker processes a single seeder release.
-func releaseWorker(ctx context.Context, opts *ParallelReleaseOptions, info seeder.SeederInfo, onReleaseDoneMu *sync.Mutex) (retErr error) {
+func releaseWorker(
+	ctx context.Context,
+	opts *ParallelReleaseOptions,
+	info seeder.SeederInfo,
+	onReleaseDoneMu *sync.Mutex,
+	recordCommitted func(branch string),
+) (retErr error) {
 	seederName := info.Name
 	branchShortname := seeder.SeederNameWithoutOrderPrefix(
 		seederName,
@@ -162,9 +209,11 @@ func releaseWorker(ctx context.Context, opts *ParallelReleaseOptions, info seede
 
 	// Create the releaser instance.
 	relOpts := &NewReleaserOptions{
-		Ref: branch,
+		Ref:               branch,
+		DeferRepoFinalize: true,
+		OnBranchCommitted: recordCommitted,
 	}
-	rel, err := NewReleaser(opts.Config, workerOt, relOpts)
+	rel, err := newReleaserForWorker(opts.Config, workerOt, relOpts)
 	if err != nil {
 		return fmt.Errorf(
 			"failed to initialize releaser: %w", err,

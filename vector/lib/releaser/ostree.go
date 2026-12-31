@@ -250,9 +250,16 @@ func (r *Releaser) Release(opts CommitOptions) error {
 	if err := r.ostree.Commit(commitOpts); err != nil {
 		return fmt.Errorf("ostree commit failed: %w", err)
 	}
+	// Record committed branch before static delta / finalize so a later error
+	// still triggers prune + summary for this durable commit.
+	if r.onBranchCommitted != nil {
+		r.onBranchCommitted(opts.Branch)
+	}
 
-	if err := r.ostree.Prune(); err != nil {
-		return fmt.Errorf("ostree prune failed: %w", err)
+	if !opts.DeferFinalize {
+		if err := r.ostree.Prune(); err != nil {
+			return fmt.Errorf("ostree prune failed: %w", err)
+		}
 	}
 
 	genDeltas, err := r.GenerateStaticDeltas()
@@ -267,9 +274,45 @@ func (r *Releaser) Release(opts CommitOptions) error {
 		r.Print("Skipping static delta generation as requested by flags.\n")
 	}
 
-	if err := r.ostree.UpdateSummary(); err != nil {
-		return fmt.Errorf("ostree update summary failed: %w", err)
+	if !opts.DeferFinalize {
+		if err := r.ostree.UpdateSummary(); err != nil {
+			return fmt.Errorf("ostree update summary failed: %w", err)
+		}
 	}
 
 	return nil
+}
+
+// FinalizeRepo prunes the given committed branches once and updates the repo
+// summary under LockRepo. It is a no-op when branches is empty. UpdateSummary
+// still runs even if PruneBranches fails so durable commits are published.
+func FinalizeRepo(ot ostree.IOstree, branches []string) error {
+	if len(branches) == 0 {
+		return nil
+	}
+	if ot == nil {
+		return errors.New("missing ostree parameter")
+	}
+	repoDir, err := ot.RepoDir()
+	if err != nil {
+		return err
+	}
+	unlock := ostree.LockRepo(repoDir)
+	defer unlock()
+
+	var pruneErr error
+	if err := ot.PruneBranches(branches); err != nil {
+		pruneErr = fmt.Errorf("ostree prune failed: %w", err)
+	}
+	var summaryErr error
+	if err := ot.UpdateSummary(); err != nil {
+		summaryErr = fmt.Errorf("ostree update summary failed: %w", err)
+	}
+	if pruneErr != nil && summaryErr != nil {
+		return errors.Join(pruneErr, summaryErr)
+	}
+	if pruneErr != nil {
+		return pruneErr
+	}
+	return summaryErr
 }

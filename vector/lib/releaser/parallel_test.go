@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -217,4 +218,222 @@ func TestParallelRelease_OnReleaseDoneError(t *testing.T) {
 	// Error could be about NewReleaser failing (mock config
 	// insufficient), or about record failure — either demonstrates
 	// error propagation from the worker.
+}
+
+type fakeWorkerReleaser struct {
+	buildFn func() error
+}
+
+func (f *fakeWorkerReleaser) SetStdout(io.Writer)                          {}
+func (f *fakeWorkerReleaser) SetStderr(io.Writer)                          {}
+func (f *fakeWorkerReleaser) Print(string, ...any)                         {}
+func (f *fakeWorkerReleaser) ExecuteWithReleaseLock(fn func() error) error { return fn() }
+func (f *fakeWorkerReleaser) Build() error                                 { return f.buildFn() }
+func (f *fakeWorkerReleaser) Cleanup()                                     {}
+func (f *fakeWorkerReleaser) SetChrootDir(string)                          {}
+func (f *fakeWorkerReleaser) SetImageDir(string) error                     { return nil }
+
+func installFakeWorkerReleaser(
+	t *testing.T,
+	fn func(cfg config.IConfig, ot ostree.IOstree, opts *NewReleaserOptions) (workerReleaser, error),
+) {
+	t.Helper()
+	orig := newReleaserForWorker
+	newReleaserForWorker = fn
+	t.Cleanup(func() { newReleaserForWorker = orig })
+}
+
+func assertSameBranches(t *testing.T, got, want []string) {
+	t.Helper()
+	g := append([]string(nil), got...)
+	w := append([]string(nil), want...)
+	sort.Strings(g)
+	sort.Strings(w)
+	if strings.Join(g, ",") != strings.Join(w, ",") {
+		t.Fatalf("branches = %v, want %v", g, w)
+	}
+}
+
+func TestParallelRelease_BatchesFinalizeOnceAcrossWorkers(t *testing.T) {
+	baseDir := t.TempDir()
+	chrootDir := filepath.Join(t.TempDir(), "chroot")
+	seeders := testSeeders(baseDir)
+	opts := testParallelOpts(seeders, chrootDir)
+	mockOt := &ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64", RepoDir_: t.TempDir()}
+	opts.Ostree = mockOt
+
+	installFakeWorkerReleaser(t, func(_ config.IConfig, _ ostree.IOstree, ro *NewReleaserOptions) (workerReleaser, error) {
+		if !ro.DeferRepoFinalize {
+			t.Errorf("expected DeferRepoFinalize=true for %s", ro.Ref)
+		}
+		return &fakeWorkerReleaser{buildFn: func() error {
+			ro.OnBranchCommitted(ro.Ref + "-full")
+			ro.OnBranchCommitted(ro.Ref)
+			return nil
+		}}, nil
+	})
+
+	if err := ParallelRelease(context.Background(), opts); err != nil {
+		t.Fatalf("ParallelRelease: %v", err)
+	}
+	if len(mockOt.PruneBranchesCalls) != 1 {
+		t.Fatalf("PruneBranches called %d times, want 1", len(mockOt.PruneBranchesCalls))
+	}
+	assertSameBranches(t, mockOt.PruneBranchesCalls[0], []string{
+		"matrixos/amd64/dev/bedrock-full",
+		"matrixos/amd64/dev/bedrock",
+		"matrixos/amd64/dev/server-full",
+		"matrixos/amd64/dev/server",
+	})
+	if !mockOt.UpdateSummaryCalled {
+		t.Error("UpdateSummary should be called once at end")
+	}
+}
+
+func TestParallelRelease_PartialFailureStillFinalizesCommittedBranches(t *testing.T) {
+	baseDir := t.TempDir()
+	chrootDir := filepath.Join(t.TempDir(), "chroot")
+	seeders := testSeeders(baseDir)
+	opts := testParallelOpts(seeders, chrootDir)
+	opts.Parallelism = 1
+	mockOt := &ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64", RepoDir_: t.TempDir()}
+	opts.Ostree = mockOt
+	workerBoom := errors.New("server stripped boom")
+
+	installFakeWorkerReleaser(t, func(_ config.IConfig, _ ostree.IOstree, ro *NewReleaserOptions) (workerReleaser, error) {
+		return &fakeWorkerReleaser{buildFn: func() error {
+			if strings.HasSuffix(ro.Ref, "/bedrock") {
+				ro.OnBranchCommitted(ro.Ref + "-full")
+				ro.OnBranchCommitted(ro.Ref)
+				return nil
+			}
+			ro.OnBranchCommitted(ro.Ref + "-full")
+			return workerBoom
+		}}, nil
+	})
+
+	err := ParallelRelease(context.Background(), opts)
+	if !errors.Is(err, workerBoom) {
+		t.Fatalf("expected workerBoom in returned error, got %v", err)
+	}
+	if len(mockOt.PruneBranchesCalls) != 1 {
+		t.Fatalf("PruneBranches called %d times, want 1", len(mockOt.PruneBranchesCalls))
+	}
+	assertSameBranches(t, mockOt.PruneBranchesCalls[0], []string{
+		"matrixos/amd64/dev/bedrock-full",
+		"matrixos/amd64/dev/bedrock",
+		"matrixos/amd64/dev/server-full",
+	})
+	if !mockOt.UpdateSummaryCalled {
+		t.Error("UpdateSummary should still run for committed branches on partial failure")
+	}
+}
+
+func TestParallelRelease_PartialFailureJoinsFinalizeError(t *testing.T) {
+	baseDir := t.TempDir()
+	chrootDir := filepath.Join(t.TempDir(), "chroot")
+	seeders := testSeeders(baseDir)[:1]
+	opts := testParallelOpts(seeders, chrootDir)
+	opts.Parallelism = 1
+	summaryBoom := errors.New("summary boom")
+	workerBoom := errors.New("worker boom")
+	mockOt := &ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64", RepoDir_: t.TempDir(), UpdateSummaryErr: summaryBoom}
+	opts.Ostree = mockOt
+
+	installFakeWorkerReleaser(t, func(_ config.IConfig, _ ostree.IOstree, ro *NewReleaserOptions) (workerReleaser, error) {
+		return &fakeWorkerReleaser{buildFn: func() error {
+			ro.OnBranchCommitted(ro.Ref + "-full")
+			return workerBoom
+		}}, nil
+	})
+
+	err := ParallelRelease(context.Background(), opts)
+	if !errors.Is(err, workerBoom) || !errors.Is(err, summaryBoom) {
+		t.Fatalf("expected joined workerBoom + summaryBoom, got %v", err)
+	}
+	var te *worker.TailError
+	if !errors.As(err, &te) {
+		t.Fatalf("expected *worker.TailError preserved via errors.As, got %T: %v", err, err)
+	}
+}
+
+func TestParallelRelease_ParentCtxCancelledAfterAllCompleteReturnsError(t *testing.T) {
+	baseDir := t.TempDir()
+	chrootDir := filepath.Join(t.TempDir(), "chroot")
+	seeders := testSeeders(baseDir)[:1]
+	opts := testParallelOpts(seeders, chrootDir)
+	opts.Parallelism = 1
+	mockOt := &ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64", RepoDir_: t.TempDir()}
+	opts.Ostree = mockOt
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	installFakeWorkerReleaser(t, func(_ config.IConfig, _ ostree.IOstree, ro *NewReleaserOptions) (workerReleaser, error) {
+		return &fakeWorkerReleaser{buildFn: func() error {
+			ro.OnBranchCommitted(ro.Ref + "-full")
+			cancel()
+			return nil
+		}}, nil
+	})
+
+	err := ParallelRelease(ctx, opts)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled when finalize skipped after workers complete, got %v", err)
+	}
+	if mockOt.PruneBranchesCalled || mockOt.UpdateSummaryCalled {
+		t.Error("FinalizeRepo should be skipped when parent ctx is cancelled")
+	}
+}
+
+func TestParallelRelease_CancelledParentContextSkipsFinalize(t *testing.T) {
+	baseDir := t.TempDir()
+	chrootDir := filepath.Join(t.TempDir(), "chroot")
+	seeders := testSeeders(baseDir)[:1]
+	opts := testParallelOpts(seeders, chrootDir)
+	opts.Parallelism = 1
+	mockOt := &ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64", RepoDir_: t.TempDir()}
+	opts.Ostree = mockOt
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	installFakeWorkerReleaser(t, func(_ config.IConfig, _ ostree.IOstree, ro *NewReleaserOptions) (workerReleaser, error) {
+		return &fakeWorkerReleaser{buildFn: func() error {
+			ro.OnBranchCommitted(ro.Ref + "-full")
+			cancel()
+			return context.Canceled
+		}}, nil
+	})
+
+	err := ParallelRelease(ctx, opts)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if mockOt.PruneBranchesCalled || mockOt.UpdateSummaryCalled {
+		t.Error("FinalizeRepo should be skipped when parent ctx is cancelled")
+	}
+}
+
+func TestParallelRelease_NoCommitsSkipsFinalize(t *testing.T) {
+	baseDir := t.TempDir()
+	chrootDir := filepath.Join(t.TempDir(), "chroot")
+	seeders := testSeeders(baseDir)[:1]
+	opts := testParallelOpts(seeders, chrootDir)
+	opts.Parallelism = 1
+	mockOt := &ostree.MockOstree{OsName_: "matrixos", Arch_: "amd64", RepoDir_: t.TempDir()}
+	opts.Ostree = mockOt
+	workerBoom := errors.New("pre-commit boom")
+
+	installFakeWorkerReleaser(t, func(_ config.IConfig, _ ostree.IOstree, ro *NewReleaserOptions) (workerReleaser, error) {
+		return &fakeWorkerReleaser{buildFn: func() error { return workerBoom }}, nil
+	})
+
+	err := ParallelRelease(context.Background(), opts)
+	if !errors.Is(err, workerBoom) {
+		t.Fatalf("expected workerBoom, got %v", err)
+	}
+	if mockOt.PruneBranchesCalled || mockOt.UpdateSummaryCalled {
+		t.Error("FinalizeRepo should be skipped when no branches committed")
+	}
 }

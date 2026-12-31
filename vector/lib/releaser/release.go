@@ -36,10 +36,11 @@ func ValidateReleaseStage(stage string) (ReleaseStage, error) {
 
 // CommitOptions controls how an ostree commit is performed.
 type CommitOptions struct {
-	Branch       string // ostree branch to commit to
-	ParentBranch string // parent branch (empty for root branches)
-	ParentRev    string // parent commit hash (from rev-parse).
-	Consume      bool   // --consume flag for ostree commit
+	Branch        string // ostree branch to commit to
+	ParentBranch  string // parent branch (empty for root branches)
+	ParentRev     string // parent commit hash (from rev-parse).
+	Consume       bool   // --consume flag for ostree commit
+	DeferFinalize bool   // skip per-branch Prune and UpdateSummary (caller runs FinalizeRepo)
 }
 
 // RefFilterFunc decides whether a ref should be skipped.
@@ -48,9 +49,11 @@ type RefFilterFunc func(ref string) bool
 
 // NewReleaserOptions contains options for creating a new Releaser.
 type NewReleaserOptions struct {
-	ChrootDir string // source chroot directory
-	ImageDir  string // destination image directory
-	Ref       string // ostree ref (branch) to operate on
+	ChrootDir         string              // source chroot directory
+	ImageDir          string              // destination image directory
+	Ref               string              // ostree ref (branch) to operate on
+	DeferRepoFinalize bool                // skip FinalizeRepo at end of Build (caller batches it)
+	OnBranchCommitted func(branch string) // invoked after each commit while ostree.LockRepo is held; must not re-enter LockRepo
 }
 
 // IRelease defines the interface for release operations.
@@ -82,9 +85,11 @@ type Releaser struct {
 	runner       runner.Func
 	chrootRunner runner.ChrootRunFunc
 
-	chrootDir string // source chroot directory
-	imageDir  string // destination image directory
-	ref       string // ostree ref (branch) to operate on
+	chrootDir         string              // source chroot directory
+	imageDir          string              // destination image directory
+	ref               string              // ostree ref (branch) to operate on
+	deferRepoFinalize bool                // skip FinalizeRepo at end of Build
+	onBranchCommitted func(branch string) // invoked after each successful ostree commit
 
 	// QA validation instance.
 	qa *validation.QA
@@ -111,14 +116,16 @@ func NewReleaser(cfg config.IConfig, ot ostree.IOstree, opts *NewReleaserOptions
 	}
 
 	return &Releaser{
-		ReleaserConfig: NewReleaserConfig(cfg),
-		ostree:         ot,
-		runner:         runner.Run,
-		chrootRunner:   runner.ChrootRun,
-		qa:             qa,
-		chrootDir:      opts.ChrootDir,
-		imageDir:       opts.ImageDir,
-		ref:            opts.Ref,
+		ReleaserConfig:    NewReleaserConfig(cfg),
+		ostree:            ot,
+		runner:            runner.Run,
+		chrootRunner:      runner.ChrootRun,
+		qa:                qa,
+		chrootDir:         opts.ChrootDir,
+		imageDir:          opts.ImageDir,
+		ref:               opts.Ref,
+		deferRepoFinalize: opts.DeferRepoFinalize,
+		onBranchCommitted: opts.OnBranchCommitted,
 	}, nil
 }
 
@@ -129,7 +136,23 @@ func (r *Releaser) Cleanup() {}
 // The full branch name (with -full suffix) is computed internally via
 // IOstree.BranchToFull.  The regular branch used for the second commit
 // is taken from r.ref.
-func (r *Releaser) Build() error {
+func (r *Releaser) Build() (retErr error) {
+	// Track branches committed during this Build so FinalizeRepo runs once
+	// across both -full and stripped commits (including partial failure after -full).
+	var committed []string
+	if !r.deferRepoFinalize {
+		origOnCommitted := r.onBranchCommitted
+		r.onBranchCommitted = func(branch string) {
+			committed = append(committed, branch)
+			if origOnCommitted != nil {
+				origOnCommitted(branch)
+			}
+		}
+		defer func() {
+			r.onBranchCommitted = origOnCommitted
+		}()
+	}
+
 	// Compute the full branch name (with -full suffix).
 	fullBranch, err := r.ostree.BranchToFull()
 	if err != nil {
@@ -144,6 +167,21 @@ func (r *Releaser) Build() error {
 
 	r.Print("Switching to full branch %s for release build\n", fullBranch)
 	originalRef := r.ref
+	if !r.deferRepoFinalize {
+		// Registered before setRefs(originalRef) so LIFO restores ref first,
+		// then prunes and updates summary once for committed branches.
+		defer func() {
+			if len(committed) == 0 {
+				return
+			}
+			finErr := FinalizeRepo(r.ostree, committed)
+			if retErr != nil && finErr != nil {
+				retErr = errors.Join(retErr, finErr)
+			} else if finErr != nil {
+				retErr = finErr
+			}
+		}()
+	}
 	setRefs(fullBranch)
 	// If we fail, reset the values to their original state.
 	defer setRefs(originalRef)
@@ -191,8 +229,9 @@ func (r *Releaser) Build() error {
 
 	// --- First commit: full branch (no consume) ---
 	if err := r.Release(CommitOptions{
-		Branch:  fullBranch,
-		Consume: false,
+		Branch:        fullBranch,
+		Consume:       false,
+		DeferFinalize: true,
 	}); err != nil {
 		return fmt.Errorf("full branch release failed: %w", err)
 	}
@@ -242,10 +281,11 @@ func (r *Releaser) Build() error {
 	setRefs(originalRef)
 
 	if err := r.Release(CommitOptions{
-		Branch:       r.ref,
-		ParentBranch: fullBranch,
-		ParentRev:    parentRev,
-		Consume:      true,
+		Branch:        r.ref,
+		ParentBranch:  fullBranch,
+		ParentRev:     parentRev,
+		Consume:       true,
+		DeferFinalize: true,
 	}); err != nil {
 		return fmt.Errorf("branch release failed: %w", err)
 	}

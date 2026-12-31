@@ -575,6 +575,114 @@ func TestRelease_ParentRevPassedToCommit(t *testing.T) {
 	}
 }
 
+func TestRelease_DeferFinalize(t *testing.T) {
+	r, mock := releaseTestSetup(t)
+	var committed []string
+	r.onBranchCommitted = func(branch string) {
+		committed = append(committed, branch)
+	}
+
+	opts := CommitOptions{Branch: "matrixos/amd64/dev/kde", DeferFinalize: true}
+	if err := r.Release(opts); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if !mock.CommitCalled {
+		t.Error("Commit should be called")
+	}
+	if !mock.GenerateStaticDeltaCalled {
+		t.Error("GenerateStaticDelta should be called")
+	}
+	if mock.PruneCalled || mock.PruneBranchesCalled {
+		t.Error("Prune/PruneBranches should NOT be called when DeferFinalize=true")
+	}
+	if mock.UpdateSummaryCalled {
+		t.Error("UpdateSummary should NOT be called when DeferFinalize=true")
+	}
+	if len(committed) != 1 || committed[0] != opts.Branch {
+		t.Errorf("committed = %v, want [%s]", committed, opts.Branch)
+	}
+}
+
+func TestRelease_OnBranchCommittedFiresBeforeStaticDeltaError(t *testing.T) {
+	r, mock := releaseTestSetup(t)
+	mock.GenerateStaticDeltaErr = errors.New("delta boom")
+
+	var committed []string
+	r.onBranchCommitted = func(branch string) {
+		committed = append(committed, branch)
+	}
+
+	opts := CommitOptions{Branch: "matrixos/amd64/dev/kde", DeferFinalize: true}
+	err := r.Release(opts)
+	if err == nil || !strings.Contains(err.Error(), "delta boom") {
+		t.Fatalf("expected delta boom error, got %v", err)
+	}
+	if len(committed) != 1 || committed[0] != opts.Branch {
+		t.Errorf("committed = %v, want [%s]", committed, opts.Branch)
+	}
+}
+
+func TestFinalizeRepo(t *testing.T) {
+	t.Run("empty branches is a no-op", func(t *testing.T) {
+		if err := FinalizeRepo(nil, nil); err != nil {
+			t.Fatalf("expected nil for empty branches, got %v", err)
+		}
+	})
+
+	t.Run("nil ostree returns error when branches non-empty", func(t *testing.T) {
+		if err := FinalizeRepo(nil, []string{"b1"}); err == nil {
+			t.Fatal("expected error for nil ostree")
+		}
+	})
+
+	t.Run("prunes all branches once then updates summary", func(t *testing.T) {
+		mock := &ostree.MockOstree{RepoDir_: t.TempDir()}
+		branches := []string{"b1-full", "b1", "b2-full", "b2"}
+		if err := FinalizeRepo(mock, branches); err != nil {
+			t.Fatalf("FinalizeRepo: %v", err)
+		}
+		if len(mock.PruneBranchesCalls) != 1 {
+			t.Fatalf("PruneBranches called %d times, want 1", len(mock.PruneBranchesCalls))
+		}
+		if strings.Join(mock.PruneBranchesCalls[0], ",") != strings.Join(branches, ",") {
+			t.Errorf("PruneBranches args = %v, want %v", mock.PruneBranchesCalls[0], branches)
+		}
+		if !mock.UpdateSummaryCalled {
+			t.Error("UpdateSummary should be called")
+		}
+	})
+
+	t.Run("prune error still updates summary", func(t *testing.T) {
+		mock := &ostree.MockOstree{RepoDir_: t.TempDir(), PruneErr: errors.New("prune boom")}
+		err := FinalizeRepo(mock, []string{"b1"})
+		if err == nil || !strings.Contains(err.Error(), "prune boom") {
+			t.Fatalf("expected prune boom error, got %v", err)
+		}
+		if !mock.UpdateSummaryCalled {
+			t.Error("UpdateSummary should still run when PruneBranches fails")
+		}
+	})
+
+	t.Run("prune and summary errors are joined", func(t *testing.T) {
+		pruneBoom := errors.New("prune boom")
+		summaryBoom := errors.New("summary boom")
+		mock := &ostree.MockOstree{RepoDir_: t.TempDir(), PruneErr: pruneBoom, UpdateSummaryErr: summaryBoom}
+		err := FinalizeRepo(mock, []string{"b1"})
+		if !errors.Is(err, pruneBoom) || !errors.Is(err, summaryBoom) {
+			t.Fatalf("expected joined pruneBoom + summaryBoom, got %v", err)
+		}
+	})
+
+	t.Run("summary error propagates", func(t *testing.T) {
+		mock := &ostree.MockOstree{RepoDir_: t.TempDir(), UpdateSummaryErr: errors.New("summary boom")}
+		err := FinalizeRepo(mock, []string{"b1"})
+		if err == nil || !strings.Contains(err.Error(), "summary boom") {
+			t.Fatalf("expected summary boom error, got %v", err)
+		}
+	})
+}
+
 func TestRelease_ReadsMetadataFile(t *testing.T) {
 	r, mock := releaseTestSetup(t)
 
