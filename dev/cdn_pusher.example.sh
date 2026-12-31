@@ -10,6 +10,7 @@ set -eu
 MATRIXOS_DEV_DIR="${MATRIXOS_DEV_DIR:-/matrixos}"
 
 LOCAL_OSTREE_REPO="${MATRIXOS_DEV_DIR}/ostree/repo"
+OSTREE_PUSH_STAMP_NAME=".last-r2-push"
 LOCAL_IMAGES_DIR="${MATRIXOS_DEV_DIR}/out/images"
 INDEX_FILE="${LOCAL_IMAGES_DIR}/index.html"
 LATEST_FILE="${LOCAL_IMAGES_DIR}/LATEST"
@@ -100,18 +101,18 @@ push_cloudflare_images() {
 }
 
 _push_cloudflare_ostree_objects() {
-    local stamp="${LOCAL_OSTREE_REPO}/.last-r2-push"
     local full_sync="${MATRIXOS_R2_FULL_SYNC:-0}"
 
-    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas" || return 1
 
     # Incremental mode (default): zero R2 bucket LIST calls — upload only files
-    # written since the last successful push.
-    if [ "${full_sync}" != "1" ] && [ -f "${stamp}" ]; then
+    # whose ctime advanced since the last successful push (catches atomic ostree
+    # renames from tmp/ and mtime-preserving pull-local/cp -a imports).
+    if [ "${full_sync}" != "1" ] && [ -f "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" ]; then
         local new_files=""
-        new_files="$(mktemp)"
+        new_files="$(mktemp)" || return 1
         local rc=0
-        if (cd "${LOCAL_OSTREE_REPO}" && find objects deltas -type f -newer "${stamp}" -print > "${new_files}"); then
+        if (cd "${LOCAL_OSTREE_REPO}" && find objects deltas -type f -cnewer "${OSTREE_PUSH_STAMP_NAME}" -print > "${new_files}"); then
             if [ -s "${new_files}" ]; then
                 rclone copy "${LOCAL_OSTREE_REPO}" "r2:${R2_BUCKET_NAME}" \
                     --files-from-raw "${new_files}" \
@@ -150,8 +151,8 @@ _push_cloudflare_ostree_metadata() {
         --exclude "summary" \
         --exclude "summary.sig" \
         --exclude ".lock" \
-        --exclude ".last-r2-push" \
-        --exclude ".last-r2-push.*" \
+        --exclude "${OSTREE_PUSH_STAMP_NAME}" \
+        --exclude "${OSTREE_PUSH_STAMP_NAME}.*" \
         --exclude "tmp/**" \
         --fast-list \
         --delete-during \
@@ -174,10 +175,10 @@ push_cloudflare_ostree() {
 
         # Capture start timestamp before scanning/uploading so files created
         # mid-push are never skipped, and promote it only after summary{,.sig}.
-        local stamp="${LOCAL_OSTREE_REPO}/.last-r2-push"
+        local stamp="${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
         local start_stamp=""
-        start_stamp="$(mktemp "${LOCAL_OSTREE_REPO}/.last-r2-push.XXXXXX")"
-        trap 'rm -f -- "${start_stamp}"' EXIT
+        start_stamp="$(mktemp "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}.XXXXXX")" || exit 1
+        trap 'rm -f -- "${start_stamp}"' EXIT INT TERM
 
         # Sync is ok because this repo persists history of objects for 2 months.
         # See matrixos.git config to confirm.

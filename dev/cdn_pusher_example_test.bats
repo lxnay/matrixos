@@ -193,14 +193,17 @@ EOF
     ! ls "${LOCAL_OSTREE_REPO}"/.last-r2-push.* >/dev/null 2>&1
 }
 
-@test "incremental push uploads only files newer than .last-r2-push with --no-traverse" {
+@test "incremental push uploads only files cnewer than .last-r2-push with --no-traverse" {
     _install_rclone_stub
     export R2_BUCKET_NAME="test-bucket"
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas/bb"
-    touch -d '2 hours ago' "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
-    touch -d '1 hour ago' "${LOCAL_OSTREE_REPO}/.last-r2-push"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
+    sleep 0.05
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    sleep 0.05
     touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj"
-    touch "${LOCAL_OSTREE_REPO}/deltas/bb/superblock"
+    # Backdate mtime to prove -cnewer still catches mtime-preserving imports/renames.
+    touch -d '2 hours ago' "${LOCAL_OSTREE_REPO}/deltas/bb/superblock"
 
     run _push_cloudflare_ostree_objects
     [ "$status" -eq 0 ]
@@ -212,12 +215,31 @@ EOF
     ! grep -q "oldobj" "${RCLONE_FILES_LOG}"
 }
 
+@test "incremental push works when LOCAL_OSTREE_REPO is a relative path" {
+    _install_rclone_stub
+    export R2_BUCKET_NAME="test-bucket"
+    cd "${TEST_TMPDIR}"
+    LOCAL_OSTREE_REPO="matrixos/ostree/repo"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
+    sleep 0.05
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    sleep 0.05
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj"
+
+    run _push_cloudflare_ostree_objects
+    [ "$status" -eq 0 ]
+    grep -qx "objects/aa/newobj" "${RCLONE_FILES_LOG}"
+    ! grep -q "oldobj" "${RCLONE_FILES_LOG}"
+}
+
 @test "incremental push skips rclone copy when no files are newer than stamp" {
     _install_rclone_stub
     export R2_BUCKET_NAME="test-bucket"
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
-    touch -d '2 hours ago' "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
-    touch "${LOCAL_OSTREE_REPO}/.last-r2-push"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
+    sleep 0.05
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
 
     run _push_cloudflare_ostree_objects
     [ "$status" -eq 0 ]
@@ -230,7 +252,7 @@ EOF
     export R2_BUCKET_NAME="test-bucket"
     export MATRIXOS_R2_FULL_SYNC="1"
     mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
-    touch "${LOCAL_OSTREE_REPO}/.last-r2-push"
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
 
     run _push_cloudflare_ostree_objects
     [ "$status" -eq 0 ]
@@ -244,8 +266,23 @@ EOF
 
     run _push_cloudflare_ostree_metadata
     [ "$status" -eq 0 ]
-    grep -q -- "--exclude .last-r2-push " "${RCLONE_LOG}"
-    grep -q -- "--exclude .last-r2-push.\* " "${RCLONE_LOG}"
+    grep -q -- "--exclude ${OSTREE_PUSH_STAMP_NAME} " "${RCLONE_LOG}"
+    grep -q -- "--exclude ${OSTREE_PUSH_STAMP_NAME}.\*" "${RCLONE_LOG}"
+}
+
+@test "push_cloudflare_ostree does not advance stamp or leave temp file on incremental copy failure" {
+    _install_rclone_stub
+    export RCLONE_FAIL_ON="--files-from-raw"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
+    touch -d '1 hour ago' "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    local before_mtime
+    before_mtime="$(stat -c %Y "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}")"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj" "${LOCAL_OSTREE_REPO}/summary"
+
+    run push_cloudflare_ostree
+    [ "$status" -ne 0 ]
+    [ "$(stat -c %Y "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}")" = "${before_mtime}" ]
+    ! ls "${LOCAL_OSTREE_REPO}"/${OSTREE_PUSH_STAMP_NAME}.* >/dev/null 2>&1
 }
 
 @test "push_cloudflare_ostree does not advance stamp or leave temp file on summary failure" {
@@ -256,6 +293,18 @@ EOF
 
     run push_cloudflare_ostree
     [ "$status" -ne 0 ]
-    [ ! -f "${LOCAL_OSTREE_REPO}/.last-r2-push" ]
-    ! ls "${LOCAL_OSTREE_REPO}"/.last-r2-push.* >/dev/null 2>&1
+    [ ! -f "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" ]
+    ! ls "${LOCAL_OSTREE_REPO}"/${OSTREE_PUSH_STAMP_NAME}.* >/dev/null 2>&1
+}
+
+@test "push_cloudflare_ostree does not advance stamp or leave temp file on summary.sig failure" {
+    _install_rclone_stub
+    export RCLONE_FAIL_ON="/summary.sig"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/summary" "${LOCAL_OSTREE_REPO}/summary.sig"
+
+    run push_cloudflare_ostree
+    [ "$status" -ne 0 ]
+    [ ! -f "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" ]
+    ! ls "${LOCAL_OSTREE_REPO}"/${OSTREE_PUSH_STAMP_NAME}.* >/dev/null 2>&1
 }
