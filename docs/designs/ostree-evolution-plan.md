@@ -54,17 +54,17 @@ OSTree already skips unchanged files by SHA256 hash. A ~1.x GB weekly `20-gnome`
 - [x] **P1.1 — Generalize parent-seeder cloning** (`53a9520`; `build/seeders/lib/preppers_lib.sh` + BATS tests):
   - Add `preppers_lib.find_latest_parent_chroot_dir <seeder>` and `preppers_lib.clone_from_parent`, keeping `find_latest_bedrock_chroot_dir` and `rsync_from_bedrock` as thin backwards-compatible wrappers.
   - Lets `30-<custom>` seeds with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` reflink-clone in seconds instead of rebuilding from `00-bedrock`.
-- [ ] **P1.2 — Imager-level declarative customization surviving `vector upgrade`**:
-  - Add an optional declarative profile hook in `vector/lib/imager/` (no Gentoo seeding required; pulls prebuilt OSTree branch and builds an image):
-    - `usr/` overlay packed rootlessly via `mksquashfs` into `/var/lib/extensions/matrixos-custom.raw` (`systemd-sysext`).
-    - `etc/` overlay packed into `/var/lib/confexts/matrixos-custom.raw` (`systemd-confext`).
-    - `flatpaks.txt` installed cleanly via Flatpak preinstall declaration / first-boot oneshot.
-    - Enable `systemd-sysext.service` / `systemd-confext.service`.
-  - Because `/var` persists across `vector upgrade` and `vector branch switch`, these customizations survive upgrades without hacks to `ostree`.
-  - Scope boundary: ideal for self-contained binaries, scripts, units, themes, configs, and Flatpaks; dynamically linked Gentoo packages tracking rolling `glibc`/soname ABIs still belong in a derived Seeder or Flatpak/Distrobox.
-  - Verify end-to-end in `vector dev vm` across a simulated upgrade.
-- [ ] **P1.3 — Agent skill alignment**:
-  - `.agents/skills/matrixos-custom-flavor/SKILL.md` and `.agents/skills/matrixos-seeding/SKILL.md` were added in commit `d5c726b`. Cross-check and update them once P1.1 and P1.2 land.
+- [x] **P1.2 — Imager-level declarative customization surviving `vector upgrade`**:
+  - Added optional declarative profile support (`--custom-dir` on `vector build image`/`images`/`flash`, `Imager.CustomDir` in `conf/matrixos.conf`) implemented in `vector/lib/imager/custom.go` (no Gentoo seeding required; pulls prebuilt OSTree branch):
+    - `profile.conf` (`[Profile]`): `Hostname`, `Kargs`, `FlatpakMode` (`bundle` default / `firstboot` optional), `FlatpakRemoteName`, `FlatpakRemoteURL`.
+    - `usr/` + `opt/` overlays packed rootlessly via `mksquashfs -comp zstd -noappend -all-root` into persistent `<sysroot>/ostree/deploy/<os>/var/lib/extensions/matrixos-custom.raw` (`systemd-sysext` with `ID=matrixos`, `VERSION_ID=_any`, `EXTENSION_RELOAD_MANAGER=1`).
+    - `etc/` merged directly into deployed `<rootfs>/etc` (preserving OSTree's native read-write 3-way `/etc` merge instead of read-only `systemd-confext`).
+    - `flatpaks.txt` bundled offline into persistent `/var/lib/flatpak` by default (`bundle`), or installed on first boot via idempotent `matrixos-custom-flatpaks.service` (`firstboot`).
+    - Enabled `systemd-sysext.service` in `release/services/matrixos/amd64/*.conf` and via host-side `systemctl --root=` (with `SYSTEMCTL_SKIP_SYSV=1`) in Imager; added `squashfs-tools` and `flatpak` to `dev/docker/Dockerfile` and `dev/appimage/Dockerfile` (`stage0-rootfs`).
+    - Added `test.custom_profile` to `vector/tests/vm-suite/main.sh` plus comprehensive unit/integration tests.
+  - Scope boundary: ideal for self-contained binaries, scripts, units, themes, configs, `kargs`, `hostname`, and Flatpaks; dynamically linked Gentoo packages tracking rolling `glibc`/soname ABIs still belong in a derived Seeder (P1.1), `[Seeder.ExtraPackages]`, or Flatpak/Distrobox.
+- [x] **P1.3 — Human docs & agent skill alignment**:
+  - Added user guide `docs/custom-images.md`, linked from `README.md` and `build/README.md`, and updated `.agents/skills/matrixos-custom-flavor/SKILL.md` with `--custom-dir` workflow, decision guide, and gotchas.
 
 ### P2 — Optional / Future Enhancements
 

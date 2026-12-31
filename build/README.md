@@ -81,3 +81,5 @@ The build system is designed for rapid iteration:
 * **20-gnome**: The desktop layer. Installs GNOME Shell, GUI applications, and desktop-specific configurations.
 * **21-cosmic**: The COSMIC Desktop layer. Installs System76 COSMIC Desktop.
 * **22-kde**: The KDE Plasma Desktop layer. Installs KDE Plasma and desktop-specific configurations.
+
+For customizing an already-built OSTree branch without running seeders (hostname, kernel args, `usr/`/`opt/` overlays via `systemd-sysext`, `/etc` files, and bundled or first-boot Flatpaks), see [docs/custom-images.md](../docs/custom-images.md).

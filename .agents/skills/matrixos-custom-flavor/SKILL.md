@@ -1,11 +1,11 @@
 ---
 name: matrixos-custom-flavor
 description: >-
-  End-to-end guide for creating or customizing a matrixOS OSTree flavor or
-  derived seed (e.g., 22-kde or a custom seed built on top of 00-bedrock,
-  10-server, 20-gnome, or 22-kde). Covers decision guide, full file checklist
-  across build/release/image/tests, real Gentoo/Portage and systemd gotchas from
-  22-kde, and the end-to-end verification loop.
+  End-to-end guide for customizing matrixOS images and flavors: fast
+  no-seeding Imager custom profiles (`--custom-dir`), derived seeds built on
+  top of existing flavors (00-bedrock, 10-server, 20-gnome, 22-kde), and full
+  new OSTree flavors. Covers decision guide, gotchas, file checklist, and
+  end-to-end verification.
 ---
 
 # matrixOS Custom Flavor & Derived Seed Guide
@@ -20,9 +20,36 @@ Related skills: [matrixos-seeding](../matrixos-seeding/SKILL.md) and [matrixos-d
 
 | Need | Recommended Approach |
 | --- | --- |
+| Static/self-contained binaries, scripts, AppImages, themes, fonts, `.desktop` files, systemd units, `/etc` configs, Flatpaks, custom `kargs`, and `hostname` (no Gentoo seeding!) | **Imager Custom Profile (`--custom-dir` / `Imager.CustomDir`)** — see Section 1b and [docs/custom-images.md](../../../docs/custom-images.md). Survives `vector upgrade` and `vector branch`. |
 | Quick ad-hoc extra packages on an existing flavor (no new branch) | Set `[Seeder.ExtraPackages]` in `conf/matrixos.conf.d/*.conf` (e.g., `22-kde=app-editors/neovim sys-process/fastfetch`) — injected as `SEEDER_EXTRA_PACKAGES` by `chroots_lib.default_build_everything`. |
-| Custom variant layering a few packages/configs on an existing desktop/server (new OSTree branch) | Create a **derived seed** with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` and a higher numeric prefix (e.g., `30-myflavor`), using `preppers_lib.find_latest_parent_chroot_dir`, `preppers_lib.sanity_check_latest_parent`, and `preppers_lib.clone_from_parent`. |
+| Custom variant layering dynamically linked Gentoo packages tracking rolling `glibc`/soname ABIs on an existing desktop/server (new OSTree branch) | Create a **derived seed** with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` and a higher numeric prefix (e.g., `30-myflavor`), using `preppers_lib.find_latest_parent_chroot_dir`, `preppers_lib.sanity_check_latest_parent`, and `preppers_lib.clone_from_parent`. |
 | Full new desktop environment or base flavor (new OSTree branch) | Create a **`00-bedrock`-based flavor** with `SEEDER_DEPENDS="00-bedrock"` (e.g., `22-kde`), its own Portage `make.profile` / `make.conf`, release hook/services, and image configs. |
+
+### 1b. Fast Path: Imager Custom Profile (`--custom-dir`)
+
+When the user does **not** need custom-compiled Gentoo packages, author a declarative directory instead of a new seeder (see [docs/custom-images.md](../../../docs/custom-images.md)):
+
+```text
+<profile-dir>/
+├── profile.conf    # [Profile]: Hostname, Kargs, FlatpakMode (bundle|firstboot), FlatpakRemoteName, FlatpakRemoteURL
+├── usr/            # packed rootlessly via mksquashfs -> <sysroot>/ostree/deploy/<os>/var/lib/extensions/matrixos-custom.raw
+├── opt/            # packed in the same matrixos-custom.raw sysext
+├── etc/            # merged into deployed <rootfs>/etc (OSTree 3-way merge; writable!)
+└── flatpaks.txt    # one app/ref ID per line (# comments allowed)
+```
+
+Key gotchas to enforce and communicate to the user:
+- **Never include `usr/lib/os-release`** inside `usr/` (breaks `systemd-sysext` matching; rejected fail-fast by `LoadCustomProfile`).
+- **Never ship dynamically linked Gentoo libs** inside `usr/`/`opt/` (they go stale when rolling `glibc`/soname ABIs update — steer those to `[Seeder.ExtraPackages]`, a derived seeder, Flatpak, or Distrobox).
+- **Do not use `systemd-confext` for `/etc`**: upstream mounts `/etc` read-only by default and breaks `vector` / OSTree 3-way `/etc` merge. `etc/` is merged directly into deployed `/etc`.
+- **Flatpak mode**: default `FlatpakMode=bundle` pre-installs into persistent `/var/lib/flatpak` during image build (airgapped/offline ready, needs host `flatpak`); `FlatpakMode=firstboot` writes `/var/lib/matrixos/custom/flatpaks.txt` + `matrixos-custom-flatpaks.service` (smaller image, requires network on first boot). URLs ending in `.flatpakrepo` auto-pass `--from`.
+- **Host tools**: `usr/`/`opt/` need `mksquashfs` (`squashfs-tools`) and `systemctl`; `bundle` Flatpaks need `flatpak`.
+- **Build & verify**:
+  ```bash
+  ./vector/vector build image --ref matrixos/amd64/dev/gnome --custom-dir <profile-dir>
+  ./vector/vector dev vm -image out/images/matrixos_amd64_dev_gnome-<version>.img -memory 4G -snapshot
+  ```
+  `vector/tests/vm-suite/main.sh` (`test.custom_profile`) automatically checks `systemd-sysext.service`, `matrixos-custom`, and writable `/etc` when `/var/lib/extensions/matrixos-custom.raw` is present.
 
 ## 2. Complete File Checklist (`<NN-name>`, e.g., `22-kde`)
 
