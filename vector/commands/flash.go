@@ -44,6 +44,7 @@ type FlashCommand struct {
 	dryRun         bool
 	ref            string
 	repoDir        string
+	customDir      string
 	wholeDevice    string
 	efiDevicePath  string
 	bootDevicePath string
@@ -70,6 +71,10 @@ func (c *FlashCommand) Init(args []string) error {
 	}
 
 	if err := c.initClientConfig(); err != nil {
+		return err
+	}
+
+	if err := applyCustomDirOverlay(c.cfg, c.customDir); err != nil {
 		return err
 	}
 
@@ -108,6 +113,7 @@ func (c *FlashCommand) parseArgs(args []string) error {
 	c.fs.BoolVar(&c.dryRun, "dry-run", false, "Don't make any changes, just show what would happen")
 	c.fs.StringVar(&c.ref, "ref", "", "[DEV] ostree ref to install")
 	c.fs.StringVar(&c.repoDir, "ostree-repo", "", "[DEV] path to ostree repository")
+	c.fs.StringVar(&c.customDir, "custom-dir", "", "Optional path to a declarative custom profile directory (profile.conf, usr/, opt/, etc/, flatpaks.txt)")
 	c.fs.StringVar(&c.wholeDevice, "install-device", "", "Whole block device to wipe and install (e.g. /dev/sda)")
 	c.fs.StringVar(&c.efiDevicePath, "efi-device-path", "", "EFI System Partition path (will not be formatted)")
 	c.fs.StringVar(&c.bootDevicePath, "boot-device-path", "", "Boot device path (DATA WIPED)")
@@ -168,6 +174,11 @@ func (c *FlashCommand) runFlash() error {
 		return err
 	}
 
+	customProfile, err := imager.ValidateCustomProfile(imager.NewImagerConfig(c.cfg), nil)
+	if err != nil {
+		return err
+	}
+
 	// Register cleanups in reverse execution order (LIFO): clean up
 	// imager resources first, close any remaining LUKS mappers second, and
 	// flush buffered printer output last.
@@ -187,6 +198,10 @@ func (c *FlashCommand) runFlash() error {
 	if c.dryRun {
 		c.Printf("\n%sDRY RUN: would install ref %s to the selected devices.%s\n",
 			c.cYellow, ref, c.cReset)
+		if customProfile != nil {
+			c.Printf("%sDRY RUN: would apply custom profile from %s.%s\n",
+				c.cYellow, customProfile.Dir, c.cReset)
+		}
 		c.Printf("No changes made.\n")
 		return nil
 	}

@@ -27,6 +27,7 @@ type ImagesCommand struct {
 	// Flags
 	localOstree         bool
 	includeFullBranches bool
+	customDir           string
 	verbose             bool
 	skipReleasesRaw     string
 	onlyReleasesRaw     string
@@ -57,6 +58,10 @@ func (c *ImagesCommand) Init(args []string) error {
 		return err
 	}
 
+	if err := applyCustomDirOverlay(c.cfg, c.customDir); err != nil {
+		return err
+	}
+
 	if err := c.initOstree(); err != nil {
 		return err
 	}
@@ -80,6 +85,8 @@ func (c *ImagesCommand) parseArgs(args []string) error {
 		"Use the local, already pulled ostree repo instead of fetching from remote")
 	c.fs.BoolVar(&c.includeFullBranches, "include-full-branches", false,
 		"Include *-full branches in the image creation process")
+	c.fs.StringVar(&c.customDir, "custom-dir", "",
+		"Optional path to a declarative custom profile directory (profile.conf, usr/, opt/, etc/, flatpaks.txt)")
 	c.fs.StringVar(&c.skipReleasesRaw, "skip-releases", "",
 		"Comma-separated list of release branches to skip")
 	c.fs.StringVar(&c.onlyReleasesRaw, "only-releases", "",

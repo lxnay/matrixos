@@ -853,3 +853,15 @@ func TestFlashRunImageFile(t *testing.T) {
 		t.Error("expected imager Cleanup() to be called")
 	}
 }
+
+func TestFlashParseArgsCustomDir(t *testing.T) {
+	withRootEuid(t)
+	dir := t.TempDir()
+	cmd := NewFlashCommand()
+	if err := cmd.parseArgs([]string{"--custom-dir", dir}); err != nil {
+		t.Fatalf("parseArgs failed: %v", err)
+	}
+	if cmd.customDir != dir {
+		t.Errorf("customDir: got %q, want %q", cmd.customDir, dir)
+	}
+}

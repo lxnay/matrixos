@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -630,5 +631,52 @@ func TestImageParseArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unexpected positional arguments") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestApplyCustomDirOverlay(t *testing.T) {
+	cfg := defaultImageTestConfig()
+	if err := applyCustomDirOverlay(cfg, ""); err != nil {
+		t.Fatalf("empty customDir should be no-op, got %v", err)
+	}
+	if err := applyCustomDirOverlay(cfg, "/nonexistent/matrixos-custom-dir-xyz"); err == nil {
+		t.Fatal("expected error for missing custom dir")
+	}
+	dir := t.TempDir()
+	if err := applyCustomDirOverlay(cfg, dir); err != nil {
+		t.Fatalf("applyCustomDirOverlay failed: %v", err)
+	}
+	got, err := cfg.GetItem("Imager.CustomDir")
+	if err != nil || got != dir {
+		t.Errorf("Imager.CustomDir: got %q (%v), want %q", got, err, dir)
+	}
+}
+
+func TestImageParseArgsCustomDir(t *testing.T) {
+	dir := t.TempDir()
+	cmd := NewImageCommand()
+	if err := cmd.parseArgs([]string{"--ref", "matrixos/amd64/dev/bedrock", "--custom-dir", dir}); err != nil {
+		t.Fatalf("parseArgs failed: %v", err)
+	}
+	if cmd.customDir != dir {
+		t.Errorf("customDir: got %q, want %q", cmd.customDir, dir)
+	}
+}
+
+func TestFailFastChecks_RejectsInvalidCustomProfile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "profile.conf"), []byte("[Unknown]\nA=1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultImageTestConfig()
+	cfg.Bools = map[string]bool{
+		"Imager.CreateQcow2":   false,
+		"Imager.Productionize": false,
+		"Imager.ImageTests":    false,
+	}
+	cfg.Items["Imager.CustomDir"] = []string{dir}
+	err := failFastChecks(&ostree.MockOstree{}, imager.NewImagerConfig(cfg))
+	if err == nil || !strings.Contains(err.Error(), "unknown section") {
+		t.Fatalf("expected invalid custom profile error from failFastChecks, got %v", err)
 	}
 }

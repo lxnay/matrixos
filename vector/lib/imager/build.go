@@ -348,6 +348,9 @@ func (im *Imager) installSystemComponents() error {
 	if err := im.InstallMemtest(); err != nil {
 		return fmt.Errorf("failed to install memtest: %w", err)
 	}
+	if err := im.SetupCustomProfile(); err != nil {
+		return fmt.Errorf("failed to apply custom profile: %w", err)
+	}
 	if err := im.SetupHooks(); err != nil {
 		return fmt.Errorf("failed to run hooks: %w", err)
 	}

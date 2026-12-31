@@ -448,3 +448,14 @@ func TestImagesParseArgsRejectsPositionalArgs(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestImagesParseArgsCustomDir(t *testing.T) {
+	dir := t.TempDir()
+	cmd := NewImagesCommand()
+	if err := cmd.parseArgs([]string{"--custom-dir", dir}); err != nil {
+		t.Fatalf("parseArgs failed: %v", err)
+	}
+	if cmd.customDir != dir {
+		t.Errorf("customDir: got %q, want %q", cmd.customDir, dir)
+	}
+}

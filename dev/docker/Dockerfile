@@ -36,6 +36,8 @@ RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backp
         udev \
         cryptsetup-bin \
         ostree \
+        squashfs-tools \
+        flatpak \
         mutt \
         msmtp-mta \
         qemu-utils \

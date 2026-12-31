@@ -338,5 +338,11 @@ func (im *Imager) GenerateKernelBootArgs() ([]string, error) {
 		im.PrintWarning("WARNING: no additional kernel cmdline params available, %s does not exist.\n", cmdlineFile)
 	}
 
+	customKargs, err := im.customProfileKargs()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read custom profile kargs: %w", err)
+	}
+	bootArgs = append(bootArgs, customKargs...)
+
 	return bootArgs, nil
 }

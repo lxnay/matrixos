@@ -1,6 +1,7 @@
 package imager
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -672,4 +673,44 @@ func TestInstallSecurebootCertsAdditional(t *testing.T) {
 			t.Fatalf("expected nil error when no certs are present, got: %v", err)
 		}
 	})
+}
+
+func TestGenerateKernelBootArgs_CustomProfileKargs(t *testing.T) {
+	customDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(customDir, "profile.conf"), []byte("[Profile]\nKargs=amd_pstate=active foo=bar\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := baseImageConfig()
+	cfg.Items["matrixOS.Root"] = []string{t.TempDir()}
+	cfg.Items["Imager.CustomDir"] = []string{customDir}
+
+	im := newTestImager(cfg, &ostree.MockOstree{Ref_: "matrixos/amd64/gnome"})
+	im.ref = "matrixos/amd64/gnome"
+	im.efiDevice = "/dev/sda1"
+	im.bootDevice = "/dev/sda2"
+	im.rootDevice = "/dev/sda3"
+	im.imageLayout = &imagePartitionLayout{
+		efiFsUUID:  "1111-2222",
+		bootFsUUID: "3333-4444",
+		rootFsUUID: "5555-6666",
+	}
+	im.SetStdout(&bytes.Buffer{})
+	im.SetStderr(&bytes.Buffer{})
+
+	args, err := im.GenerateKernelBootArgs()
+	if err != nil {
+		t.Fatalf("GenerateKernelBootArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "amd_pstate=active foo=bar") {
+		t.Errorf("expected custom kargs in %q", joined)
+	}
+
+	// Corrupt profile.conf must fail cleanly.
+	if err := os.WriteFile(filepath.Join(customDir, "profile.conf"), []byte("[Bad]\nA=1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := im.GenerateKernelBootArgs(); err == nil {
+		t.Error("expected error for invalid custom profile.conf")
+	}
 }

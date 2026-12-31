@@ -375,6 +375,26 @@ test.flatpak() {
     fi
 }
 
+test.custom_profile() {
+    if [[ ! -f /var/lib/extensions/matrixos-custom.raw ]]; then
+        return 0
+    fi
+    if ! systemctl is-active --quiet systemd-sysext.service; then
+        echo "systemd-sysext.service is not active with matrixos-custom.raw present"
+        return 1
+    fi
+    local ext_list
+    ext_list=$(systemd-sysext list 2>/dev/null || systemd-sysext status 2>/dev/null || true)
+    if ! echo "${ext_list}" | grep -q "matrixos-custom"; then
+        echo "matrixos-custom extension not reported by systemd-sysext: ${ext_list}"
+        return 1
+    fi
+    if [[ ! -w /etc ]]; then
+        echo "/etc is not writable with custom profile active"
+        return 1
+    fi
+}
+
 test.setupOS() {
     vector setupOS \
         --skip-encryption \
@@ -408,6 +428,7 @@ main() {
         test.ostree_status
         test.fs_preservation
         test.flatpak
+        test.custom_profile
         test.setupOS
         test.jailbreak
     )

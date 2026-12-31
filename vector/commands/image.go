@@ -3,6 +3,7 @@ package commands
 import (
 	"flag"
 	"fmt"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ type ImageCommand struct {
 	// Flags
 	ref            string
 	localOstree    bool
+	customDir      string
 	wholeDevice    string
 	efiDevicePath  string
 	bootDevicePath string
@@ -56,6 +58,10 @@ func (c *ImageCommand) Init(args []string) error {
 		return err
 	}
 
+	if err := applyCustomDirOverlay(c.cfg, c.customDir); err != nil {
+		return err
+	}
+
 	if err := c.initOstree(); err != nil {
 		return err
 	}
@@ -77,6 +83,7 @@ func (c *ImageCommand) parseArgs(args []string) error {
 
 	c.fs.StringVar(&c.ref, "ref", "", "The ostree ref name to build on (branch name, with or without remote)")
 	c.fs.BoolVar(&c.localOstree, "local-ostree", false, "Use the local ostree repo instead of fetching from remote")
+	c.fs.StringVar(&c.customDir, "custom-dir", "", "Optional path to a declarative custom profile directory (profile.conf, usr/, opt/, etc/, flatpaks.txt)")
 	c.fs.StringVar(&c.wholeDevice, "install-device", "", "Whole block device path for imaging (e.g. /dev/sda)")
 	c.fs.StringVar(&c.efiDevicePath, "efi-device-path", "", "EFI System Partition path (will not be formatted)")
 	c.fs.StringVar(&c.bootDevicePath, "boot-device-path", "", "Boot device path (DATA WIPED)")
@@ -124,6 +131,22 @@ func (c *ImageCommand) Run() error {
 	return c.RunWithGuard(c.runImage)
 }
 
+func applyCustomDirOverlay(cfg config.IConfig, customDir string) error {
+	if customDir == "" {
+		return nil
+	}
+	absDir, err := filepath.Abs(customDir)
+	if err != nil {
+		return fmt.Errorf("failed to resolve --custom-dir %q: %w", customDir, err)
+	}
+	if !filesystems.DirectoryExists(absDir) {
+		return fmt.Errorf("--custom-dir %s does not exist or is not a directory", absDir)
+	}
+	return cfg.AddOverlay(map[string][]string{
+		"Imager.CustomDir": {absDir},
+	})
+}
+
 func failFastChecks(ot ostree.IOstree, icfg *imager.ImagerConfig) error {
 	if _, err := icfg.CreateQcow2(); err != nil {
 		return err
@@ -135,6 +158,9 @@ func failFastChecks(ot ostree.IOstree, icfg *imager.ImagerConfig) error {
 		return err
 	}
 	if _, err := icfg.Compressor(); err != nil {
+		return err
+	}
+	if _, err := imager.ValidateCustomProfile(icfg, nil); err != nil {
 		return err
 	}
 	_, err := ot.GpgEnabled()
