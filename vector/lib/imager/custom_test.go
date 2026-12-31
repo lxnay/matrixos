@@ -293,12 +293,7 @@ func TestImagerConfig_CustomDirRelative(t *testing.T) {
 }
 
 func TestSetupCustomProfile_SysextEtcAndHostnameIntegration(t *testing.T) {
-	if _, err := exec.LookPath("mksquashfs"); err != nil {
-		t.Skip("mksquashfs not installed")
-	}
-	if _, err := exec.LookPath("unsquashfs"); err != nil {
-		t.Skip("unsquashfs not installed")
-	}
+	requireTools(t, "mksquashfs", "unsquashfs")
 
 	tmp := t.TempDir()
 	customDir := filepath.Join(tmp, "custom")
@@ -400,49 +395,10 @@ func TestSetupCustomProfile_SysextEtcAndHostnameIntegration(t *testing.T) {
 		t.Fatalf("SetupCustomProfile failed: %v", err)
 	}
 
-	// Verify sysext image contents in persistent OSTree /var.
+	// Verify sysext image contents and normalized 0755 modes in persistent OSTree /var.
 	rawPath := filepath.Join(varDir, "lib", "extensions", customExtensionName+".raw")
-	listOut, err := exec.Command("unsquashfs", "-l", rawPath).Output()
-	if err != nil {
-		t.Fatalf("unsquashfs -l failed: %v", err)
-	}
-	listing := string(listOut)
-	for _, want := range []string{
-		"usr/local/bin/hello",
-		"opt/demo/app.txt",
-		"usr/lib/extension-release.d/extension-release.matrixos-custom",
-	} {
-		if !strings.Contains(listing, want) {
-			t.Errorf("squashfs missing %q; listing:\n%s", want, listing)
-		}
-	}
-	relOut, err := exec.Command("unsquashfs", "-cat", rawPath, "usr/lib/extension-release.d/extension-release.matrixos-custom").Output()
-	if err != nil {
-		t.Fatalf("unsquashfs -cat failed: %v", err)
-	}
-	for _, line := range []string{"ID=matrixos", "VERSION_ID=_any", "EXTENSION_RELOAD_MANAGER=1"} {
-		if !strings.Contains(string(relOut), line) {
-			t.Errorf("extension-release missing %q: %s", line, relOut)
-		}
-	}
-
-	// Verify squashfs top-level /usr and /usr/lib modes were normalized to 0755 (not 0700) on the same line.
-	llOut, err := exec.Command("unsquashfs", "-ll", rawPath).Output()
-	if err != nil {
-		t.Fatalf("unsquashfs -ll failed: %v", err)
-	}
-	for _, wantSuffix := range []string{"squashfs-root/usr", "squashfs-root/usr/lib"} {
-		matched := false
-		for _, line := range strings.Split(string(llOut), "\n") {
-			if strings.HasSuffix(line, wantSuffix) && strings.HasPrefix(line, "drwxr-xr-x root/root") {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			t.Errorf("expected normalized 0755 root/root for %s in:\n%s", wantSuffix, llOut)
-		}
-	}
+	assertCustomSysextContents(t, rawPath, "usr/local/bin/hello", "opt/demo/app.txt")
+	assertSquashfsDirMode0755(t, rawPath, "squashfs-root/usr", "squashfs-root/usr/lib")
 
 	// Verify etc/ merge preserved rootfs/etc mode, 0700 subdir mode, existing files,
 	// read-only file replacement, symlink override, and Hostname symlink safety.
@@ -716,9 +672,7 @@ func TestSetupCustomProfile_SymlinkEscapeGuards(t *testing.T) {
 	})
 
 	t.Run("SysextRefusesSymlinkUsrLib", func(t *testing.T) {
-		if _, err := exec.LookPath("mksquashfs"); err != nil {
-			t.Skip("mksquashfs not installed")
-		}
+		requireTools(t, "mksquashfs")
 		tmp := t.TempDir()
 		outside := filepath.Join(tmp, "outside")
 		os.MkdirAll(outside, 0755)
@@ -749,12 +703,7 @@ func TestSetupCustomProfile_SymlinkEscapeGuards(t *testing.T) {
 	})
 
 	t.Run("OptOnlyNormalizesStageAndUsrModes", func(t *testing.T) {
-		if _, err := exec.LookPath("mksquashfs"); err != nil {
-			t.Skip("mksquashfs not installed")
-		}
-		if _, err := exec.LookPath("unsquashfs"); err != nil {
-			t.Skip("unsquashfs not installed")
-		}
+		requireTools(t, "mksquashfs", "unsquashfs")
 		tmp := t.TempDir()
 		customDir := filepath.Join(tmp, "custom")
 		os.MkdirAll(filepath.Join(customDir, "opt", "demo"), 0755)
@@ -782,21 +731,8 @@ func TestSetupCustomProfile_SymlinkEscapeGuards(t *testing.T) {
 			t.Fatalf("SetupCustomProfile failed: %v", err)
 		}
 		rawPath := filepath.Join(rootfsMount, "ostree", "deploy", "matrixos", "var", "lib", "extensions", customExtensionName+".raw")
-		llOut, err := exec.Command("unsquashfs", "-ll", rawPath).Output()
-		if err != nil {
-			t.Fatalf("unsquashfs -ll failed: %v", err)
-		}
-		for _, wantSuffix := range []string{"squashfs-root", "squashfs-root/usr", "squashfs-root/usr/lib", "squashfs-root/usr/lib/extension-release.d"} {
-			matched := false
-			for _, line := range strings.Split(string(llOut), "\n") {
-				if strings.HasSuffix(line, " "+wantSuffix) && strings.HasPrefix(line, "drwxr-xr-x root/root") {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				t.Errorf("expected normalized 0755 root/root for %s in:\n%s", wantSuffix, llOut)
-			}
-		}
+		assertSquashfsDirMode0755(t, rawPath,
+			"squashfs-root", "squashfs-root/usr", "squashfs-root/usr/lib", "squashfs-root/usr/lib/extension-release.d",
+		)
 	})
 }
