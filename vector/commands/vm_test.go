@@ -265,6 +265,51 @@ func TestExpectMatchImmediate(t *testing.T) {
 	}
 }
 
+func TestMatchLoginPrompt(t *testing.T) {
+	cases := []struct {
+		name   string
+		buf    string
+		wantOK bool
+	}{
+		{"default hostname", "matrixos login: ", true},
+		{"custom hostname", "Boot ok\r\nmatrixos-live-test login:", true},
+		{"bare CR custom hostname", "progress\rmy-box login: ", true},
+		{"fqdn 64-char hostname", strings.Repeat("a", 60) + ".org login:", true},
+		{"ansi prefix", "\x1b[2J\x1b[Hmatrixos-live-test login:", true},
+		{"ansi mid prompt", "\x1b[2Jmatrixos \x1b[0mlogin:", true},
+		{"mid-line noise rejected", "starting foo login: bar\n", false},
+		{"noise then real prompt", "starting foo login: bar\nmybox-01 login: ", true},
+		{"empty hostname rejected", " login:", false},
+		{"leading hyphen rejected", "-bad login:", false},
+		{"trailing separator rejected", "bad- login:", false},
+		{"too long hostname rejected", strings.Repeat("a", 65) + " login:", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			end, ok := matchLoginPrompt(tc.buf)
+			if ok != tc.wantOK {
+				t.Fatalf("matchLoginPrompt(%q) ok=%v, want %v", tc.buf, ok, tc.wantOK)
+			}
+			if ok && end <= 0 {
+				t.Fatalf("expected positive match end offset for %q, got %d", tc.buf, end)
+			}
+		})
+	}
+}
+
+func TestExpectLoginPromptAcrossChunks(t *testing.T) {
+	vm, fakeStdout, _ := newTestVMDriver()
+	go func() {
+		_, _ = fakeStdout.Write([]byte("noise foo login: ignored\r\nmatrixos-live"))
+		time.Sleep(30 * time.Millisecond)
+		_, _ = fakeStdout.Write([]byte("-test login: "))
+		fakeStdout.Close()
+	}()
+	if err := vm.ExpectLoginPrompt(2 * time.Second); err != nil {
+		t.Fatalf("ExpectLoginPrompt failed: %v", err)
+	}
+}
+
 func TestExpectMatchAcrossChunks(t *testing.T) {
 	vm, fakeStdout, _ := newTestVMDriver()
 

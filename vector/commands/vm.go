@@ -19,6 +19,7 @@ import (
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/worker"
 )
 
 var goArchToQemu = map[string]string{
@@ -147,7 +148,60 @@ func (vm *VMDriver) ensurePump() {
 	})
 }
 
-const testResultPrefix = "TEST_RESULT:"
+const (
+	testResultPrefix  = "TEST_RESULT:"
+	loginPromptSuffix = " login:"
+)
+
+func isHostnameChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+}
+
+func isAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isValidLoginHostname(host string) bool {
+	if len(host) == 0 || len(host) > 64 || !isAlnum(host[0]) || !isAlnum(host[len(host)-1]) {
+		return false
+	}
+	for i := 1; i < len(host)-1; i++ {
+		if !isHostnameChar(host[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// matchLoginPrompt matches a start-of-line "<hostname> login:" prompt (tolerating
+// ANSI escape sequences via worker.StripANSI) so custom hostnames work without
+// matching mid-line log noise.
+func matchLoginPrompt(buf string) (end int, ok bool) {
+	lineStart := 0
+	for lineStart < len(buf) {
+		lineEnd := lineStart
+		for lineEnd < len(buf) && buf[lineEnd] != '\n' && buf[lineEnd] != '\r' {
+			lineEnd++
+		}
+		clean := worker.StripANSI(buf[lineStart:lineEnd])
+		if idx := strings.Index(clean, loginPromptSuffix); idx > 0 && isValidLoginHostname(clean[:idx]) {
+			after := clean[idx+len(loginPromptSuffix):]
+			if after == "" || after == " " {
+				return lineEnd, true
+			}
+		}
+		lineStart = lineEnd + 1
+	}
+	return 0, false
+}
+
+// ExpectLoginPrompt waits until the VM prints a start-of-line "<hostname> login:" prompt.
+func (vm *VMDriver) ExpectLoginPrompt(timeout time.Duration) error {
+	return vm.expectMatch("<hostname> login:", timeout, func(buf string, _ bool) (int, bool) {
+		return matchLoginPrompt(buf)
+	})
+}
 
 // matchTestResult finds a completed TEST_RESULT:<code> line in buf.
 // It requires the marker to start a line (after \r, \n, or at offset 0),
@@ -794,7 +848,7 @@ func (c *VMCommand) runTests(qemuArgs []string) error {
 	}
 
 	c.Printf("Waiting for login prompt. Remaining budget: %v\n", loginRemainingTime)
-	if err := vm.Expect("matrixos login:", loginRemainingTime); err != nil {
+	if err := vm.ExpectLoginPrompt(loginRemainingTime); err != nil {
 		return fmt.Errorf("boot failed: %w", err)
 	}
 
