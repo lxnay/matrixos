@@ -21,7 +21,7 @@ Related skills: [matrixos-seeding](../matrixos-seeding/SKILL.md) and [matrixos-d
 | Need | Recommended Approach |
 | --- | --- |
 | Quick ad-hoc extra packages on an existing flavor (no new branch) | Set `[Seeder.ExtraPackages]` in `conf/matrixos.conf.d/*.conf` (e.g., `22-kde=app-editors/neovim sys-process/fastfetch`) — injected as `SEEDER_EXTRA_PACKAGES` by `chroots_lib.default_build_everything`. |
-| Custom variant layering a few packages/configs on an existing desktop/server (new OSTree branch) | Create a **derived seed** with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` and a higher numeric prefix (e.g., `30-myflavor`). *(Note: `build/seeders/lib/preppers_lib.sh` currently ships bedrock-specific sync helpers `find_latest_bedrock_chroot_dir` / `rsync_from_bedrock` — verify whether it has been generalized for non-bedrock parents before relying on it.)* |
+| Custom variant layering a few packages/configs on an existing desktop/server (new OSTree branch) | Create a **derived seed** with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` and a higher numeric prefix (e.g., `30-myflavor`), using `preppers_lib.find_latest_parent_chroot_dir`, `preppers_lib.sanity_check_latest_parent`, and `preppers_lib.clone_from_parent`. |
 | Full new desktop environment or base flavor (new OSTree branch) | Create a **`00-bedrock`-based flavor** with `SEEDER_DEPENDS="00-bedrock"` (e.g., `22-kde`), its own Portage `make.profile` / `make.conf`, release hook/services, and image configs. |
 
 ## 2. Complete File Checklist (`<NN-name>`, e.g., `22-kde`)
@@ -30,7 +30,7 @@ Use `<name>` without the numeric prefix (`kde`) for release, image, and OSTree b
 
 ### Seeder (`build/seeders/<NN-name>/`)
 - [ ] `params.sh` — sources `build/seeders/common/params_lib.sh`, sets `SEEDER_DEPENDS`, `SEEDER_CHROOT_NAME="<name>-$(params_lib.get_chroot_date)"`, `SEEDER_CHROOTS_DIR`, `PREFERRED_SEEDER_CHROOT_DIR`, and `<name>_params.{find_latest_chroot_dir,find_all_chroot_dirs,find_partial_chroot_dirs}`.
-- [ ] `prepper.sh` — sources `build/seeders/lib/preppers_lib.sh`, clones parent chroot via `preppers_lib.rsync_from_bedrock` (or generalized parent helper when available), tracks phase completion with `preppers_lib.is_prep_phase_done` / `preppers_lib.touch_done_prep_phase`.
+- [ ] `prepper.sh` — sources `build/seeders/lib/preppers_lib.sh`, clones parent chroot via `preppers_lib.find_latest_parent_chroot_dir <parent-seeder>` + `preppers_lib.sanity_check_latest_parent` + `preppers_lib.clone_from_parent` (bedrock-based flavors may also use the `*_bedrock` wrappers), tracks phase completion with `preppers_lib.is_prep_phase_done` / `preppers_lib.touch_done_prep_phase`.
 - [ ] `chroot.sh` — sources `build/seeders/lib/chroots_lib.sh`, sets `BUILD_KERNEL_PACKAGES` (`sys-kernel/matrixos-initramfs::matrixos`) and `UPSTREAM_PORTAGE_REPOS` (`steam-overlay`, `guru`, etc.), calls `chroots_lib.setup`, and runs `<name>.*` phase wrappers delegating to `chroots_lib.default_buildenv_bootstrap`, `chroots_lib.default_portage_bootstrap`, `chroots_lib.default_build_everything`, `<name>.tweak_nsswitch`, `<name>.tweak_resolved`, and `chroots_lib.default_clean_temporary_artifacts`. Add `chroots_lib.update_dconf` **only** if the flavor ships `/etc/dconf/db`.
 - [ ] `poster.sh` — runs `chroots_lib.default_clean_temporary_artifacts`, `chroots_lib.clean_old_distfiles`, and `chroots_lib.clean_old_binpkgs`.
 - [ ] `packages.conf` — flavor package list (one atom per line).

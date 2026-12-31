@@ -38,21 +38,20 @@ OSTree already skips unchanged files by SHA256 hash. A ~1.x GB weekly `20-gnome`
 - [x] **P0.1 + P0.2 (single revertible commit `2e2ea81`)**:
   - **Regular-branch parent lineage** (`vector/lib/releaser/release.go`): Stop setting `ParentRev = fullRev` on the stripped/regular branch commit so `r.ref` chains to its own previous release instead of `<ref>-full`. Keep `ParentBranch` in the commit body for provenance. Cross-branch SHA256 deduplication with `-full` remains automatic.
   - **Chunked static deltas** (`vector/lib/ostree/repo.go`): Remove `--inline` from `GenerateStaticDelta()` so `--max-chunk-size=64` actually emits separate 64 MB chunk files (`superblock`, `0`, `1`, …) instead of a monolithic multi-GB `superblock` that caused the Feb 2026 `felicia`/R2 issues. Add `--if-not-exists` for idempotent retries.
-  - **Safe opt-in rollout**: Keep `Releaser.GenerateStaticDeltas=false` in `conf/matrixos.conf` so production/default behavior is unchanged until validated on `felicia` via local override (`conf/matrixos.conf.d/99-local.conf`).
-  - **Tests**: Unit assertions on `GenerateStaticDelta()` flags and a real local-HTTP integration test (`ostree pull --require-static-deltas`) verifying chunked part files and v1 → v2 delta pull under `ostree 2025.7`.
-  - **Rollback**: Flip `GenerateStaticDeltas=false` and/or `git revert 2e2ea81`.
-- [x] **P0.3 — Incremental `--no-traverse` R2 push** (`3e36314` + `-cnewer`/guard hardening; `dev/cdn_pusher.example.sh`, `dev/cdn_pusher_example_test.bats`):
+  - **Rollout & rollback**: `Releaser.GenerateStaticDeltas=true` is enabled on `devel` in `c5229f9` for `daily` build soak (before promoting to `main` / weekly `official`).
+    - Disable deltas only: `git revert c5229f9`
+    - Full revert (deltas + regular-branch lineage): `git revert c5229f9 2e2ea81`
+- [x] **P0.3 — Incremental `--no-traverse` R2 push** (`3e36314`, `1bcd30c`, `b314de5`, `b4da62c`; `dev/cdn_pusher.example.sh`, `dev/cdn_pusher_example_test.bats`, mirrored to `felicia.polsa.me` @ `a312fdd`):
   - Track the last successful push with `${LOCAL_OSTREE_REPO}/.last-r2-push`, created *before* uploading objects/deltas and atomically moved into place *only after* `summary{,.sig}` succeeds.
   - Default weekly pushes upload only files whose `ctime` is newer than `.last-r2-push` (`find -cnewer`) via `rclone copy --files-from-raw --no-traverse` (zero R2 bucket `LIST` calls across 100k+ immutable objects).
-  - Support `MATRIXOS_R2_FULL_SYNC=1` (and first-time runs with no stamp file) for periodic GC `rclone sync --delete-during`.
-  - Exclude `.last-r2-push` and `.last-r2-push.*` from metadata sync.
-  - Mirror the updated logic to the private `~/repos/felicia.polsa.me/bin/matrixos-push.sh` pusher (external repo, updated separately).
+  - Auto-run a full GC `rclone sync --delete-during` every 30 days via `.last-r2-full-sync` (override with `MATRIXOS_R2_FULL_SYNC=0|1` or `MATRIXOS_R2_FULL_SYNC_DAYS`).
+  - Exclude `.last-r2-push`, `.last-r2-push.*`, and `.last-r2-full-sync` from metadata sync.
 - [x] **P0.4 — Update `README.md` and sync stale flavor docs** (`README.md`, `build/README.md`, `AGENTS.md`, `docs/designs/rootless-build.md`):
   - Add **KDE Plasma** (`matrixos/amd64/dev/kde`) and `22-kde` across docs, update AppImage feature bullets, and replace the `bootc` migration invite with OSTree tooling and custom flavor contributions.
 
 ### P1 — Clean Customization & Derived Flavors (No `bootc`, Full Rootless Support)
 
-- [ ] **P1.1 — Generalize parent-seeder cloning** (`build/seeders/lib/preppers_lib.sh` + BATS tests):
+- [x] **P1.1 — Generalize parent-seeder cloning** (`53a9520`; `build/seeders/lib/preppers_lib.sh` + BATS tests):
   - Add `preppers_lib.find_latest_parent_chroot_dir <seeder>` and `preppers_lib.clone_from_parent`, keeping `find_latest_bedrock_chroot_dir` and `rsync_from_bedrock` as thin backwards-compatible wrappers.
   - Lets `30-<custom>` seeds with `SEEDER_DEPENDS="20-gnome"` / `"22-kde"` / `"10-server"` reflink-clone in seconds instead of rebuilding from `00-bedrock`.
 - [ ] **P1.2 — Imager-level declarative customization surviving `vector upgrade`**:
