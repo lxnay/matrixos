@@ -11,6 +11,7 @@ MATRIXOS_DEV_DIR="${MATRIXOS_DEV_DIR:-/matrixos}"
 
 LOCAL_OSTREE_REPO="${MATRIXOS_DEV_DIR}/ostree/repo"
 OSTREE_PUSH_STAMP_NAME=".last-r2-push"
+OSTREE_FULL_SYNC_STAMP_NAME=".last-r2-full-sync"
 LOCAL_IMAGES_DIR="${MATRIXOS_DEV_DIR}/out/images"
 INDEX_FILE="${LOCAL_IMAGES_DIR}/index.html"
 LATEST_FILE="${LOCAL_IMAGES_DIR}/LATEST"
@@ -100,15 +101,45 @@ push_cloudflare_images() {
     )
 }
 
+_should_full_sync_ostree() {
+    local full_sync="${MATRIXOS_R2_FULL_SYNC:-auto}"
+    local full_sync_days="${MATRIXOS_R2_FULL_SYNC_DAYS:-30}"
+    if ! [[ "${full_sync_days}" =~ ^[1-9][0-9]*$ ]]; then
+        full_sync_days=30
+    fi
+
+    if [ "${full_sync}" = "1" ]; then
+        return 0
+    fi
+    if [ ! -f "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" ]; then
+        return 0
+    fi
+    if [ "${full_sync}" = "0" ]; then
+        return 1
+    fi
+    if [ ! -f "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}" ]; then
+        return 0
+    fi
+    find "${LOCAL_OSTREE_REPO}" -maxdepth 1 -name "${OSTREE_FULL_SYNC_STAMP_NAME}" \
+        -mtime "+$((full_sync_days - 1))" | grep -q .
+}
+
 _push_cloudflare_ostree_objects() {
-    local full_sync="${MATRIXOS_R2_FULL_SYNC:-0}"
+    local mode="${1:-}"
+    if [ -z "${mode}" ]; then
+        if _should_full_sync_ostree; then
+            mode="full"
+        else
+            mode="incremental"
+        fi
+    fi
 
     mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas" || return 1
 
     # Incremental mode (default): zero R2 bucket LIST calls — upload only files
     # whose ctime advanced since the last successful push (catches atomic ostree
     # renames from tmp/ and mtime-preserving pull-local/cp -a imports).
-    if [ "${full_sync}" != "1" ] && [ -f "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" ]; then
+    if [ "${mode}" = "incremental" ]; then
         local new_files=""
         new_files="$(mktemp)" || return 1
         local rc=0
@@ -153,6 +184,7 @@ _push_cloudflare_ostree_metadata() {
         --exclude ".lock" \
         --exclude "${OSTREE_PUSH_STAMP_NAME}" \
         --exclude "${OSTREE_PUSH_STAMP_NAME}.*" \
+        --exclude "${OSTREE_FULL_SYNC_STAMP_NAME}" \
         --exclude "tmp/**" \
         --fast-list \
         --delete-during \
@@ -184,7 +216,11 @@ push_cloudflare_ostree() {
 
         # Sync is ok because this repo persists history of objects for 2 months.
         # See matrixos.git config to confirm.
-        _push_cloudflare_ostree_objects || exit 1
+        local sync_mode="incremental"
+        if _should_full_sync_ostree; then
+            sync_mode="full"
+        fi
+        _push_cloudflare_ostree_objects "${sync_mode}" || exit 1
         echo "Push from ${LOCAL_OSTREE_REPO}/objects to Cloudflare R2 ${R2_BUCKET_NAME}/objects DONE!"
 
         echo "Pushing the refs, config, other metadata, excluding summary to ${R2_BUCKET_NAME} Cloudflare R2 ..."
@@ -199,6 +235,9 @@ push_cloudflare_ostree() {
             rclone copy "${LOCAL_OSTREE_REPO}/summary.sig" "r2:${R2_BUCKET_NAME}" \
             --quiet \
             --s3-no-check-bucket || exit 1
+        fi
+        if [ "${sync_mode}" = "full" ]; then
+            cp -p -- "${start_stamp}" "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}" || exit 1
         fi
         mv -f -- "${start_stamp}" "${stamp}" || exit 1
         echo "Push from ${LOCAL_OSTREE_REPO} summary files to Cloudflare R2 ${R2_BUCKET_NAME} DONE!"

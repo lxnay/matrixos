@@ -180,7 +180,7 @@ EOF
     chmod +x "${STUB_BIN}/rclone"
 }
 
-@test "push_cloudflare_ostree runs full sync on first push and writes stamp" {
+@test "push_cloudflare_ostree runs full sync on first push and writes both stamps" {
     _install_rclone_stub
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
     touch "${LOCAL_OSTREE_REPO}/objects/aa/obj1" "${LOCAL_OSTREE_REPO}/summary"
@@ -190,6 +190,7 @@ EOF
     grep -q "sync ${LOCAL_OSTREE_REPO}/objects " "${RCLONE_LOG}"
     grep -q "sync ${LOCAL_OSTREE_REPO}/deltas " "${RCLONE_LOG}"
     [ -f "${LOCAL_OSTREE_REPO}/.last-r2-push" ]
+    [ -f "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}" ]
     ! ls "${LOCAL_OSTREE_REPO}"/.last-r2-push.* >/dev/null 2>&1
 }
 
@@ -199,7 +200,7 @@ EOF
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas/bb"
     touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
     sleep 0.05
-    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
     sleep 0.05
     touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj"
     # Backdate mtime to prove -cnewer still catches mtime-preserving imports/renames.
@@ -223,7 +224,7 @@ EOF
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
     touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
     sleep 0.05
-    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
     sleep 0.05
     touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj"
 
@@ -239,7 +240,42 @@ EOF
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
     touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
     sleep 0.05
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
+
+    run _push_cloudflare_ostree_objects
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No new objects or deltas since last push"* ]]
+    [ ! -e "${RCLONE_LOG}" ]
+}
+
+@test "auto mode triggers full sync when .last-r2-full-sync is missing or older than 30 days" {
+    _install_rclone_stub
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" "${LOCAL_OSTREE_REPO}/summary"
+
+    run push_cloudflare_ostree
+    [ "$status" -eq 0 ]
+    grep -q "sync ${LOCAL_OSTREE_REPO}/objects " "${RCLONE_LOG}"
+    [ -f "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}" ]
+
+    : > "${RCLONE_LOG}"
+    touch -d '31 days ago' "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
+    run push_cloudflare_ostree
+    [ "$status" -eq 0 ]
+    grep -q "sync ${LOCAL_OSTREE_REPO}/objects " "${RCLONE_LOG}"
+    # Refreshed stamp should be recent (within last 1 day).
+    ! find "${LOCAL_OSTREE_REPO}" -maxdepth 1 -name "${OSTREE_FULL_SYNC_STAMP_NAME}" -mtime +0 | grep -q .
+}
+
+@test "MATRIXOS_R2_FULL_SYNC=0 forces incremental even when full-sync stamp is stale" {
+    _install_rclone_stub
+    export R2_BUCKET_NAME="test-bucket"
+    export MATRIXOS_R2_FULL_SYNC="0"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/objects/aa/oldobj"
+    sleep 0.05
     touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    touch -d '60 days ago' "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
 
     run _push_cloudflare_ostree_objects
     [ "$status" -eq 0 ]
@@ -252,7 +288,7 @@ EOF
     export R2_BUCKET_NAME="test-bucket"
     export MATRIXOS_R2_FULL_SYNC="1"
     mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
-    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    touch "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
 
     run _push_cloudflare_ostree_objects
     [ "$status" -eq 0 ]
@@ -268,13 +304,14 @@ EOF
     [ "$status" -eq 0 ]
     grep -q -- "--exclude ${OSTREE_PUSH_STAMP_NAME} " "${RCLONE_LOG}"
     grep -q -- "--exclude ${OSTREE_PUSH_STAMP_NAME}.\*" "${RCLONE_LOG}"
+    grep -q -- "--exclude ${OSTREE_FULL_SYNC_STAMP_NAME} " "${RCLONE_LOG}"
 }
 
 @test "push_cloudflare_ostree does not advance stamp or leave temp file on incremental copy failure" {
     _install_rclone_stub
     export RCLONE_FAIL_ON="--files-from-raw"
     mkdir -p "${LOCAL_OSTREE_REPO}/objects/aa" "${LOCAL_OSTREE_REPO}/deltas"
-    touch -d '1 hour ago' "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}"
+    touch -d '1 hour ago' "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" "${LOCAL_OSTREE_REPO}/${OSTREE_FULL_SYNC_STAMP_NAME}"
     local before_mtime
     before_mtime="$(stat -c %Y "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}")"
     touch "${LOCAL_OSTREE_REPO}/objects/aa/newobj" "${LOCAL_OSTREE_REPO}/summary"
