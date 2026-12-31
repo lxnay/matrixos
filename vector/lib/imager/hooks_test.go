@@ -598,3 +598,78 @@ func TestExtractPackageListEmptyVdb(t *testing.T) {
 		t.Errorf("expected empty package list, got %v", result)
 	}
 }
+
+func TestImagerVariantFallbackAndOverride(t *testing.T) {
+	devDir := t.TempDir()
+	variantDir := filepath.Join(devDir, "release", "variants", "gnome-htpc")
+	if err := os.MkdirAll(variantDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(variantDir, "variant.conf"), []byte("[Variant]\nBaseSeeder=20-gnome\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	baseRef := "matrixos/amd64/dev/gnome"
+	varRef := "matrixos/amd64/dev/gnome-htpc"
+	hooksDir := filepath.Join(devDir, "image", "hooks")
+	if err := os.MkdirAll(filepath.Join(hooksDir, filepath.Dir(baseRef)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(devDir, "hook-marker")
+	baseHook := filepath.Join(hooksDir, baseRef+".sh")
+	if err := os.WriteFile(baseHook, []byte("#!/bin/sh\necho base > "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := baseImageConfig()
+	cfg.Items["matrixOS.Root"] = []string{devDir}
+	cfg.Items["Releaser.VariantsDir"] = []string{filepath.Join(devDir, "release", "variants")}
+	cfg.Items["Imager.HooksDir"] = []string{hooksDir}
+	cfg.Items["Ostree.FullBranchSuffix"] = []string{"full"}
+
+	im := newTestImager(cfg, &ostree.MockOstree{Ref_: varRef})
+	im.ref = varRef
+	im.SetRootfs(t.TempDir())
+	im.SetStdout(&bytes.Buffer{})
+	im.SetStderr(&bytes.Buffer{})
+
+	// Fallback to base hook when variant hook is absent.
+	if err := im.SetupHooks(); err != nil {
+		t.Fatalf("SetupHooks fallback failed: %v", err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(got)) != "base" {
+		t.Fatalf("expected base hook marker, got %q (%v)", got, err)
+	}
+
+	// Explicit variant override takes precedence.
+	varHook := filepath.Join(hooksDir, varRef+".sh")
+	if err := os.WriteFile(varHook, []byte("#!/bin/sh\necho variant > "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.SetupHooks(); err != nil {
+		t.Fatalf("SetupHooks override failed: %v", err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(got)) != "variant" {
+		t.Fatalf("expected variant hook marker, got %q (%v)", got, err)
+	}
+
+	// cmdline.conf fallback in GenerateKernelBootArgs.
+	baseBootDir := filepath.Join(devDir, "image", "boot", baseRef)
+	if err := os.MkdirAll(baseBootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseBootDir, "cmdline.conf"), []byte("variant.fallback=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	im.efiDevice = "/dev/sda1"
+	im.bootDevice = "/dev/sda2"
+	im.rootDevice = "/dev/sda3"
+	im.imageLayout = &imagePartitionLayout{efiFsUUID: "1", bootFsUUID: "2", rootFsUUID: "3"}
+	args, err := im.GenerateKernelBootArgs()
+	if err != nil {
+		t.Fatalf("GenerateKernelBootArgs fallback failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(args, " "), "variant.fallback=1") {
+		t.Fatalf("expected base cmdline fallback in %v", args)
+	}
+}

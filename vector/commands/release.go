@@ -8,6 +8,7 @@ import (
 
 	"matrixos/vector/lib/ostree"
 	"matrixos/vector/lib/releaser"
+	"matrixos/vector/lib/seeder"
 	"matrixos/vector/lib/validation"
 )
 
@@ -26,6 +27,7 @@ type ReleaseCommand struct {
 	ref       string
 	chrootDir string
 	imageDir  string
+	variant   string
 	verbose   bool
 }
 
@@ -69,6 +71,7 @@ func (c *ReleaseCommand) parseArgs(args []string) error {
 	c.fs.StringVar(&c.ref, "ref", "", "The ostree ref name to release (required)")
 	c.fs.StringVar(&c.chrootDir, "chroot-dir", "", "Source chroot directory (required)")
 	c.fs.StringVar(&c.imageDir, "image-dir", "", "Destination image directory (required)")
+	c.fs.StringVar(&c.variant, "variant", "", "Optional variant overlay name under Releaser.VariantsDir")
 	c.fs.BoolVar(&c.verbose, "verbose", false, "Show detailed output")
 
 	c.fs.Usage = func() {
@@ -157,6 +160,24 @@ func (c *ReleaseCommand) runRelease() error {
 		ChrootDir: c.chrootDir,
 		ImageDir:  c.imageDir,
 		Ref:       ref,
+	}
+	if c.variant != "" {
+		det, err := seeder.NewSeederDetector(c.cfg)
+		if err != nil {
+			return fmt.Errorf("failed to initialize seeder detector: %w", err)
+		}
+		knownSeeders, err := det.Detect(nil, nil)
+		if err != nil {
+			return fmt.Errorf("seeder detection failed: %w", err)
+		}
+		v, err := releaser.LoadVariantByName(c.cfg, c.variant, knownSeeders)
+		if err != nil {
+			return fmt.Errorf("failed to load variant %q: %w", c.variant, err)
+		}
+		if got := ostree.BranchShortname(ref); got != v.Name {
+			return fmt.Errorf("--ref shortname %q does not match --variant %q", got, v.Name)
+		}
+		opts.Variant = v
 	}
 	rel, err := releaser.NewReleaser(c.cfg, c.ot, opts)
 	if err != nil {

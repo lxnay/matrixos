@@ -35,8 +35,14 @@ var newReleaserForWorker = func(cfg config.IConfig, ot ostree.IOstree, opts *New
 // ParallelReleaseOptions configures the parallel release execution
 // engine.
 type ParallelReleaseOptions struct {
-	// Seeders is the ordered list of seeders to release.
+	// Seeders is the ordered list of base seeders to release.
 	Seeders []seeder.SeederInfo
+	// Variants is an optional list of multi-variant overlays to release alongside Seeders.
+	Variants []VariantInfo
+	// BaseSeeders is the full catalog of known seeders used to resolve variant
+	// BaseSeeder references when releasing variants without their base seeder.
+	// Defaults to Seeders when nil.
+	BaseSeeders []seeder.SeederInfo
 	// Parallelism is the maximum number of concurrent releases.
 	Parallelism int
 	// ReleaseStage is the release stage (dev or prod).
@@ -65,13 +71,51 @@ type ParallelReleaseOptions struct {
 	OnReleaseDone func(branch string) error
 }
 
+type releaseWorkItem struct {
+	seeder  seeder.SeederInfo
+	variant *VariantInfo
+}
+
+func buildReleaseWorkItems(opts *ParallelReleaseOptions) ([]releaseWorkItem, error) {
+	items := make([]releaseWorkItem, 0, len(opts.Seeders)+len(opts.Variants))
+	for _, s := range opts.Seeders {
+		items = append(items, releaseWorkItem{seeder: s})
+	}
+	if len(opts.Variants) == 0 {
+		return items, nil
+	}
+	catalog := opts.BaseSeeders
+	if catalog == nil {
+		catalog = opts.Seeders
+	}
+	byName := make(map[string]seeder.SeederInfo, len(catalog))
+	for _, s := range catalog {
+		byName[s.Name] = s
+	}
+	for i := range opts.Variants {
+		v := opts.Variants[i]
+		base, ok := byName[v.BaseSeeder]
+		if !ok {
+			return nil, fmt.Errorf("variant %q references unknown BaseSeeder %q", v.Name, v.BaseSeeder)
+		}
+		vCopy := v
+		items = append(items, releaseWorkItem{seeder: base, variant: &vCopy})
+	}
+	return items, nil
+}
+
 // ParallelRelease builds releases concurrently using a simple
 // semaphore-based worker pool.  Unlike seed parallelism, releases
-// have no inter-dependencies so all seeders are immediately eligible.
+// have no inter-dependencies so all seeders and variants are immediately eligible.
 // Repo prune and summary updates are batched once after all workers exit,
 // covering every branch that committed durably (including on partial failure,
 // unless ctx itself was cancelled).
 func ParallelRelease(ctx context.Context, opts *ParallelReleaseOptions) error {
+	items, err := buildReleaseWorkItems(opts)
+	if err != nil {
+		return err
+	}
+
 	var onReleaseDoneMu sync.Mutex
 	var committedMu sync.Mutex
 	var committedBranches []string
@@ -81,11 +125,11 @@ func ParallelRelease(ctx context.Context, opts *ParallelReleaseOptions) error {
 		committedMu.Unlock()
 	}
 
-	poolErr := worker.RunPool(ctx, worker.PoolOptions[seeder.SeederInfo]{
-		Items:       opts.Seeders,
+	poolErr := worker.RunPool(ctx, worker.PoolOptions[releaseWorkItem]{
+		Items:       items,
 		Parallelism: opts.Parallelism,
-		Run: func(poolCtx context.Context, _ int, info seeder.SeederInfo) error {
-			return releaseWorker(poolCtx, opts, info, &onReleaseDoneMu, recordCommitted)
+		Run: func(poolCtx context.Context, _ int, item releaseWorkItem) error {
+			return releaseWorker(poolCtx, opts, item, &onReleaseDoneMu, recordCommitted)
 		},
 	})
 
@@ -106,24 +150,28 @@ func ParallelRelease(ctx context.Context, opts *ParallelReleaseOptions) error {
 	return finErr
 }
 
-// releaseWorker processes a single seeder release.
+// releaseWorker processes a single seeder or variant release.
 func releaseWorker(
 	ctx context.Context,
 	opts *ParallelReleaseOptions,
-	info seeder.SeederInfo,
+	item releaseWorkItem,
 	onReleaseDoneMu *sync.Mutex,
 	recordCommitted func(branch string),
 ) (retErr error) {
+	info := item.seeder
 	seederName := info.Name
-	branchShortname := seeder.SeederNameWithoutOrderPrefix(
-		seederName,
-	)
+	branchShortname := seeder.SeederNameWithoutOrderPrefix(seederName)
+	workName := seederName
+	if item.variant != nil {
+		branchShortname = item.variant.Name
+		workName = item.variant.Name
+	}
 
-	label := fmt.Sprintf("releases:%s", seederName)
+	label := fmt.Sprintf("releases:%s", workName)
 	tail := worker.NewTailBuffer(worker.DefaultTailLines)
 	defer func() {
 		if retErr != nil {
-			retErr = tail.WrapError(label, fmt.Errorf("seeder %s release failed: %w", seederName, retErr))
+			retErr = tail.WrapError(label, fmt.Errorf("release %s failed: %w", workName, retErr))
 		}
 	}()
 
@@ -137,22 +185,29 @@ func releaseWorker(
 	releaseStart := time.Now()
 	workerPrint(
 		"[%s] Release started at %s\n",
-		seederName, releaseStart.Format(time.RFC3339),
+		workName, releaseStart.Format(time.RFC3339),
 	)
 	defer func() {
 		releaseEnd := time.Now()
 		workerPrint(
 			"[%s] Release finished at %s (elapsed: %s)\n",
-			seederName,
+			workName,
 			releaseEnd.Format(time.RFC3339),
 			releaseEnd.Sub(releaseStart).Round(time.Second),
 		)
 	}()
 
-	workerPrint(
-		"Working on seeder %s, ostree branch short name: %s\n",
-		seederName, branchShortname,
-	)
+	if item.variant != nil {
+		workerPrint(
+			"Working on variant %s (base seeder: %s), ostree branch short name: %s\n",
+			item.variant.Name, seederName, branchShortname,
+		)
+	} else {
+		workerPrint(
+			"Working on seeder %s, ostree branch short name: %s\n",
+			seederName, branchShortname,
+		)
+	}
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -210,6 +265,7 @@ func releaseWorker(
 	// Create the releaser instance.
 	relOpts := &NewReleaserOptions{
 		Ref:               branch,
+		Variant:           item.variant,
 		DeferRepoFinalize: true,
 		OnBranchCommitted: recordCommitted,
 	}
@@ -244,8 +300,11 @@ func releaseWorker(
 		)
 		rel.SetChrootDir(chrootDir)
 
-		// Compute image directory.
+		// Compute image directory (variants get isolated staging dirs).
 		imageDir := ChrootDirForImageDir(chrootDir)
+		if item.variant != nil {
+			imageDir = ChrootDirForVariantImageDir(chrootDir, item.variant.Name)
+		}
 		if err := mkdirAll(imageDir, 0755); err != nil {
 			return fmt.Errorf(
 				"failed to create image dir %s: %w",

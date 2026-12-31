@@ -316,7 +316,13 @@ func (im *Imager) GenerateKernelBootArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmdlineFile := filepath.Join(devDir, "image", "boot", ref, "cmdline.conf")
+	effectiveRef, err := im.resolveVariantFallbackRef(ref, func(r string) bool {
+		return filesystems.FileExists(filepath.Join(devDir, "image", "boot", r, "cmdline.conf"))
+	})
+	if err != nil {
+		return nil, err
+	}
+	cmdlineFile := filepath.Join(devDir, "image", "boot", effectiveRef, "cmdline.conf")
 	if filesystems.FileExists(cmdlineFile) {
 		im.Print("Reading additional kernel args from %s ...\n", cmdlineFile)
 		data, err := os.ReadFile(cmdlineFile)

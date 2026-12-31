@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,12 +33,16 @@ type ReleasesCommand struct {
 	releaseStage      string
 	skipSeedersRaw    string
 	onlySeedersRaw    string
+	skipVariantsRaw   string
+	onlyVariantsRaw   string
 	builtReleasesFile string
 	verbose           bool
 
 	// Parsed from flags
-	skipSeeders []string
-	onlySeeders []string
+	skipSeeders  []string
+	onlySeeders  []string
+	skipVariants []string
+	onlyVariants []string
 
 	// Mutex for concurrent access to results
 	mu sync.Mutex
@@ -102,6 +107,10 @@ func (c *ReleasesCommand) parseArgs(args []string) error {
 		"Comma-separated list of seeders to skip (by name)")
 	c.fs.StringVar(&c.onlySeedersRaw, "only-seeders", "",
 		"Comma-separated allow-list of seeders to accept (by name)")
+	c.fs.StringVar(&c.skipVariantsRaw, "skip-variants", "",
+		"Comma-separated list of variant overlays to skip (by name)")
+	c.fs.StringVar(&c.onlyVariantsRaw, "only-variants", "",
+		"Comma-separated allow-list of variant overlays to release (by name)")
 	c.fs.StringVar(&c.builtReleasesFile, "built-releases-file", "",
 		"Path to a file where successfully built release branches will be written")
 	c.fs.BoolVar(&c.verbose, "verbose", false, "Show detailed output")
@@ -127,6 +136,8 @@ func (c *ReleasesCommand) parseArgs(args []string) error {
 
 	c.skipSeeders = SplitCSV(c.skipSeedersRaw)
 	c.onlySeeders = SplitCSV(c.onlySeedersRaw)
+	c.skipVariants = SplitCSV(c.skipVariantsRaw)
+	c.onlyVariants = SplitCSV(c.onlyVariantsRaw)
 	return nil
 }
 
@@ -164,14 +175,21 @@ func (c *ReleasesCommand) runReleases() error {
 		return fmt.Errorf("environment verification failed: %w", err)
 	}
 
-	// Detect seeders.
-	seeders, err := c.det.Detect(
-		c.skipFilter(), c.onlyFilter(),
-	)
+	// Detect all seeders and variants so variant BaseSeeder references validate cleanly.
+	allSeeders, err := c.det.Detect(nil, nil)
 	if err != nil {
 		return fmt.Errorf("seeder detection failed: %w", err)
 	}
-	if len(seeders) == 0 {
+	allVariants, err := releaser.DetectVariants(c.cfg, allSeeders)
+	if err != nil {
+		return fmt.Errorf("variant detection failed: %w", err)
+	}
+
+	seeders, variants, err := c.selectSeedersAndVariants(allSeeders, allVariants)
+	if err != nil {
+		return err
+	}
+	if len(seeders) == 0 && len(variants) == 0 {
 		return fmt.Errorf("no seeders found, nothing to do")
 	}
 
@@ -209,6 +227,12 @@ func (c *ReleasesCommand) runReleases() error {
 	for _, s := range seeders {
 		c.sd.Print("  %s\n", s.Name)
 	}
+	if len(variants) > 0 {
+		c.sd.Print("Will release variants:\n")
+		for _, v := range variants {
+			c.sd.Print("  %s (base: %s)\n", v.Name, v.BaseSeeder)
+		}
+	}
 
 	// Context cancelled first on SIGINT/SIGTERM via PushPreCleanup so workers
 	// stop dequeuing new work before resource cleanups execute.
@@ -232,6 +256,8 @@ func (c *ReleasesCommand) runReleases() error {
 
 	prOpts := &releaser.ParallelReleaseOptions{
 		Seeders:      seeders,
+		Variants:     variants,
+		BaseSeeders:  allSeeders,
 		Parallelism:  parallelism,
 		ReleaseStage: c.releaseStage,
 		Config:       c.cfg,
@@ -287,6 +313,75 @@ func (c *ReleasesCommand) findChrootDir(info seeder.SeederInfo) (string, error) 
 		return "", err
 	}
 	return chrootDir, nil
+}
+
+// selectSeedersAndVariants applies --skip/--only filters to seeders and variants.
+// Passing --only-variants without --only-seeders releases only the named variants.
+func (c *ReleasesCommand) selectSeedersAndVariants(
+	allSeeders []seeder.SeederInfo,
+	allVariants []releaser.VariantInfo,
+) ([]seeder.SeederInfo, []releaser.VariantInfo, error) {
+	skipVar := makeSkipFilter(c.skipVariants)
+	onlyVar := makeOnlyFilter(c.onlyVariants)
+
+	// When only --only-variants is specified, skip releasing base seeders.
+	if len(c.onlyVariants) > 0 && len(c.onlySeeders) == 0 {
+		var variants []releaser.VariantInfo
+		found := make(map[string]bool, len(allVariants))
+		for _, v := range allVariants {
+			if skipVar != nil && skipVar(v.Name) {
+				continue
+			}
+			if onlyVar != nil && !onlyVar(v.Name) {
+				continue
+			}
+			variants = append(variants, v)
+			found[v.Name] = true
+		}
+		for _, want := range c.onlyVariants {
+			if !found[want] && !slices.Contains(c.skipVariants, want) {
+				return nil, nil, fmt.Errorf("requested variant %q not found", want)
+			}
+		}
+		return nil, variants, nil
+	}
+
+	skipS := c.skipFilter()
+	onlyS := c.onlyFilter()
+	selectedSeederNames := make(map[string]bool, len(allSeeders))
+	var seeders []seeder.SeederInfo
+	for _, s := range allSeeders {
+		if skipS != nil && skipS(s.Name) {
+			continue
+		}
+		if onlyS != nil && !onlyS(s.Name) {
+			continue
+		}
+		seeders = append(seeders, s)
+		selectedSeederNames[s.Name] = true
+	}
+
+	var variants []releaser.VariantInfo
+	found := make(map[string]bool, len(allVariants))
+	for _, v := range allVariants {
+		if !selectedSeederNames[v.BaseSeeder] {
+			continue
+		}
+		if skipVar != nil && skipVar(v.Name) {
+			continue
+		}
+		if onlyVar != nil && !onlyVar(v.Name) {
+			continue
+		}
+		variants = append(variants, v)
+		found[v.Name] = true
+	}
+	for _, want := range c.onlyVariants {
+		if !found[want] && !slices.Contains(c.skipVariants, want) {
+			return nil, nil, fmt.Errorf("requested variant %q not found or excluded by seeder filters", want)
+		}
+	}
+	return seeders, variants, nil
 }
 
 // skipFilter returns a SeederFilterFunc that skips seeders present in

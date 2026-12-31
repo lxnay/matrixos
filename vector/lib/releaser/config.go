@@ -35,6 +35,13 @@ func (c *ReleaserConfig) HooksDir() (string, error) {
 	return c.configItem("Releaser.HooksDir")
 }
 
+// VariantsDir returns the optional directory holding multi-variant release
+// overlays (1 seed -> N OSTree branches). Empty means variants are disabled.
+// Relative paths are resolved against matrixOS.Root.
+func (c *ReleaserConfig) VariantsDir() (string, error) {
+	return config.GetOptionalRootPath(c.cfg, "Releaser.VariantsDir")
+}
+
 func (c *ReleaserConfig) DevDir() (string, error) {
 	return c.configItem("matrixOS.Root")
 }

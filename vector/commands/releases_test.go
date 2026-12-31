@@ -11,6 +11,7 @@ import (
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/ostree"
+	"matrixos/vector/lib/releaser"
 	"matrixos/vector/lib/seeder"
 )
 
@@ -646,5 +647,43 @@ func TestReleasesParseArgsRejectsPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unexpected positional arguments") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestReleasesSelectSeedersAndVariants(t *testing.T) {
+	allSeeders := []seeder.SeederInfo{{Name: "10-server"}, {Name: "20-gnome"}}
+	allVariants := []releaser.VariantInfo{
+		{Name: "gnome-htpc", BaseSeeder: "20-gnome"},
+		{Name: "server-nas", BaseSeeder: "10-server"},
+	}
+
+	c := &ReleasesCommand{}
+	ss, vs, err := c.selectSeedersAndVariants(allSeeders, allVariants)
+	if err != nil || len(ss) != 2 || len(vs) != 2 {
+		t.Fatalf("default got (%d seeders, %d variants, %v)", len(ss), len(vs), err)
+	}
+
+	// --only-variants without --only-seeders skips base seeders.
+	c = &ReleasesCommand{onlyVariants: []string{"gnome-htpc"}}
+	ss, vs, err = c.selectSeedersAndVariants(allSeeders, allVariants)
+	if err != nil || len(ss) != 0 || len(vs) != 1 || vs[0].Name != "gnome-htpc" {
+		t.Fatalf("only-variants got (%v, %v, %v)", ss, vs, err)
+	}
+
+	c = &ReleasesCommand{onlyVariants: []string{"nope"}}
+	if _, _, err := c.selectSeedersAndVariants(allSeeders, allVariants); err == nil {
+		t.Fatal("expected error for unknown --only-variants")
+	}
+
+	c = &ReleasesCommand{onlySeeders: []string{"20-gnome"}, skipVariants: []string{"gnome-htpc"}}
+	ss, vs, err = c.selectSeedersAndVariants(allSeeders, allVariants)
+	if err != nil || len(ss) != 1 || len(vs) != 0 {
+		t.Fatalf("skip-variants got (%v, %v, %v)", ss, vs, err)
+	}
+
+	// --only-seeders + --only-variants fails if the requested variant's base seeder is excluded.
+	c = &ReleasesCommand{onlySeeders: []string{"10-server"}, onlyVariants: []string{"gnome-htpc"}}
+	if _, _, err := c.selectSeedersAndVariants(allSeeders, allVariants); err == nil {
+		t.Fatal("expected error when --only-variants is excluded by --only-seeders")
 	}
 }

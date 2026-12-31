@@ -16,6 +16,7 @@ import (
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/pms"
+	"matrixos/vector/lib/releaser"
 )
 
 // testImageMu serialises TestImage calls across all Imager
@@ -112,6 +113,24 @@ func (im *Imager) ExtractPackageList() ([]string, error) {
 	return pms.PackageList(vdb)
 }
 
+// resolveVariantFallbackRef returns ref if exists(ref) is true. Otherwise it
+// checks whether ref maps to a release variant whose base flavor ref satisfies
+// exists(baseRef), enabling zero-boilerplate image/ config reuse for variants.
+func (im *Imager) resolveVariantFallbackRef(ref string, exists func(string) bool) (string, error) {
+	if exists(ref) {
+		return ref, nil
+	}
+	baseRef, ok, err := releaser.ResolveVariantBaseRef(im.cfg, ref)
+	if err != nil {
+		return "", err
+	}
+	if ok && exists(baseRef) {
+		im.Print("Using base flavor %s fallback for variant %s\n", baseRef, ref)
+		return baseRef, nil
+	}
+	return ref, nil
+}
+
 func (im *Imager) SetupHooks() error {
 	if im.rootfs == "" {
 		return errors.New("rootfs not set, call SetRootfs first")
@@ -140,7 +159,13 @@ func (im *Imager) SetupHooks() error {
 		return fmt.Errorf("hooks source directory does not exist: %s", hooksSrcDir)
 	}
 
-	hookExec := filepath.Join(hooksSrcDir, ref+".sh")
+	effectiveRef, err := im.resolveVariantFallbackRef(ref, func(r string) bool {
+		return filesystems.FileExists(filepath.Join(hooksSrcDir, r+".sh"))
+	})
+	if err != nil {
+		return err
+	}
+	hookExec := filepath.Join(hooksSrcDir, effectiveRef+".sh")
 	if !filesystems.FileExists(hookExec) {
 		im.PrintError(
 			"hook script %s does not exist. Create an empty executable file at least.\n",
@@ -203,7 +228,13 @@ func (im *Imager) TestImage() error {
 		return fmt.Errorf("tests source directory does not exist: %s", testsSrcDir)
 	}
 
-	testDir := filepath.Join(testsSrcDir, ref)
+	effectiveRef, err := im.resolveVariantFallbackRef(ref, func(r string) bool {
+		return filesystems.DirectoryExists(filepath.Join(testsSrcDir, r))
+	})
+	if err != nil {
+		return err
+	}
+	testDir := filepath.Join(testsSrcDir, effectiveRef)
 	if !filesystems.DirectoryExists(testDir) {
 		im.PrintError("test dir %s does not exist, skipping test\n", testDir)
 		return nil

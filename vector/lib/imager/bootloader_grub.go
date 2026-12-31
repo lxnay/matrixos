@@ -41,7 +41,13 @@ func (g *GrubBootloader) Configure() error {
 		return err
 	}
 
-	srcGrubCfg := filepath.Join(devDir, "image", "boot", ref, "grub.cfg")
+	effectiveRef, err := im.resolveVariantFallbackRef(ref, func(r string) bool {
+		return filesystems.FileExists(filepath.Join(devDir, "image", "boot", r, "grub.cfg"))
+	})
+	if err != nil {
+		return err
+	}
+	srcGrubCfg := filepath.Join(devDir, "image", "boot", effectiveRef, "grub.cfg")
 	resolved, err := filepath.EvalSymlinks(srcGrubCfg)
 	if err != nil {
 		return fmt.Errorf("failed to resolve grub config path %s: %w", srcGrubCfg, err)

@@ -52,6 +52,7 @@ type NewReleaserOptions struct {
 	ChrootDir         string              // source chroot directory
 	ImageDir          string              // destination image directory
 	Ref               string              // ostree ref (branch) to operate on
+	Variant           *VariantInfo        // optional multi-variant release overlay
 	DeferRepoFinalize bool                // skip FinalizeRepo at end of Build (caller batches it)
 	OnBranchCommitted func(branch string) // invoked after each commit while ostree.LockRepo is held; must not re-enter LockRepo
 }
@@ -88,6 +89,7 @@ type Releaser struct {
 	chrootDir         string              // source chroot directory
 	imageDir          string              // destination image directory
 	ref               string              // ostree ref (branch) to operate on
+	variant           *VariantInfo        // optional multi-variant release overlay
 	deferRepoFinalize bool                // skip FinalizeRepo at end of Build
 	onBranchCommitted func(branch string) // invoked after each successful ostree commit
 
@@ -124,6 +126,7 @@ func NewReleaser(cfg config.IConfig, ot ostree.IOstree, opts *NewReleaserOptions
 		chrootDir:         opts.ChrootDir,
 		imageDir:          opts.ImageDir,
 		ref:               opts.Ref,
+		variant:           opts.Variant,
 		deferRepoFinalize: opts.DeferRepoFinalize,
 		onBranchCommitted: opts.OnBranchCommitted,
 	}, nil
@@ -203,6 +206,9 @@ func (r *Releaser) Build() (retErr error) {
 	}
 	if err := r.CleanRootfs(); err != nil {
 		return fmt.Errorf("rootfs clean failed: %w", err)
+	}
+	if err := r.ApplyVariantOverlay(); err != nil {
+		return fmt.Errorf("variant overlay failed: %w", err)
 	}
 	if err := r.SetupServices(); err != nil {
 		return fmt.Errorf("services setup failed: %w", err)

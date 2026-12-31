@@ -381,3 +381,45 @@ func TestReleaseParseArgsRejectsPositionalArgs(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestReleaseParseArgsVariant(t *testing.T) {
+	cmd := NewReleaseCommand()
+	if err := cmd.parseArgs([]string{
+		"--ref", "matrixos/amd64/dev/gnome-htpc",
+		"--chroot-dir", "/a",
+		"--image-dir", "/b",
+		"--variant", "gnome-htpc",
+	}); err != nil {
+		t.Fatalf("parseArgs failed: %v", err)
+	}
+	if cmd.variant != "gnome-htpc" {
+		t.Fatalf("variant got %q, want gnome-htpc", cmd.variant)
+	}
+}
+
+func TestReleaseRunVariantPropagatesDetectorError(t *testing.T) {
+	origEuid := getEuid
+	origNeeds := needsUserNS
+	getEuid = func() int { return 0 }
+	needsUserNS = func() bool { return false }
+	defer func() {
+		getEuid = origEuid
+		needsUserNS = origNeeds
+	}()
+
+	cfg := defaultReleaseTestConfig()
+	cfg.Items["Seeder.SeedersDir"] = []string{filepath.Join(t.TempDir(), "missing-seeders")}
+	cmd, err := newTestReleaseCommand(&ostree.MockOstree{}, cfg, []string{
+		"--ref", "matrixos/amd64/dev/gnome-htpc",
+		"--chroot-dir", t.TempDir(),
+		"--image-dir", t.TempDir(),
+		"--variant", "gnome-htpc",
+	})
+	if err != nil {
+		t.Fatalf("newTestReleaseCommand failed: %v", err)
+	}
+	err = cmd.Run()
+	if err == nil || !strings.Contains(err.Error(), "seeder detection failed") {
+		t.Fatalf("expected seeder detection error, got: %v", err)
+	}
+}
