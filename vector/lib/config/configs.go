@@ -55,6 +55,27 @@ func GetRequiredItem(cfg IConfig, key string) (string, error) {
 	return val, nil
 }
 
+// RebasePrivateRepoPath returns the path stored under key (expanded at load
+// time against matrixOS.PrivateGitRepoPath) re-rooted onto newRoot, for callers
+// that mount the private keys repository elsewhere (e.g. the AppImage Private
+// Keys Dir). Values outside the configured private repo, or an empty newRoot,
+// return the configured value unchanged.
+func RebasePrivateRepoPath(cfg IConfig, key, newRoot string) (string, error) {
+	val, err := GetRequiredItem(cfg, key)
+	if err != nil || newRoot == "" {
+		return val, err
+	}
+	priv, err := GetRequiredItem(cfg, "matrixOS.PrivateGitRepoPath")
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(filepath.Clean(priv), filepath.Clean(val))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return val, nil
+	}
+	return filepath.Join(newRoot, rel), nil
+}
+
 // GetOptionalRootPath retrieves an optional path config value for key.
 // Missing or empty values return ("", nil). Relative paths are resolved
 // against matrixOS.Root.

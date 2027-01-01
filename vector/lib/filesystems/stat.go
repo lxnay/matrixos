@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -163,8 +164,7 @@ func isUsableTmpfs(dir string, minBytes uint64) bool {
 	if uint64(sfs.Type) != uint64(unix.TMPFS_MAGIC) || sfs.Bsize <= 0 {
 		return false
 	}
-	hi, avail := bits.Mul64(sfs.Bavail, uint64(sfs.Bsize))
-	if hi == 0 && avail < minBytes {
+	if avail, err := AvailableBytes(dir); err != nil || avail < minBytes {
 		return false
 	}
 	probe, err := os.CreateTemp(dir, ".matrixos-tmpfs-probe-*")
@@ -175,6 +175,23 @@ func isUsableTmpfs(dir string, minBytes uint64) bool {
 	_ = probe.Close()
 	_ = os.Remove(name)
 	return true
+}
+
+// AvailableBytes returns the bytes available to unprivileged users on the
+// filesystem containing path (saturating at math.MaxUint64).
+func AvailableBytes(path string) (uint64, error) {
+	var sfs unix.Statfs_t
+	if err := unix.Statfs(path, &sfs); err != nil {
+		return 0, fmt.Errorf("statfs %s: %w", path, err)
+	}
+	if sfs.Bsize <= 0 {
+		return 0, fmt.Errorf("statfs %s: invalid block size %d", path, sfs.Bsize)
+	}
+	hi, avail := bits.Mul64(sfs.Bavail, uint64(sfs.Bsize))
+	if hi != 0 {
+		return math.MaxUint64, nil
+	}
+	return avail, nil
 }
 
 // RamTmpDir returns a writable tmpfs directory with at least minBytes available,

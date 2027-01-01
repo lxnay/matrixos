@@ -170,3 +170,46 @@ func TestSha256_Sha256sumFormat(t *testing.T) {
 		t.Errorf("expected filename %q, got %q", name, strings.TrimRight(parts[1], "\n"))
 	}
 }
+
+func TestVerifySha256(t *testing.T) {
+	tmpDir := t.TempDir()
+	img := filepath.Join(tmpDir, "disk.img")
+	sumFile := img + ".sha256"
+	if err := os.WriteFile(img, []byte("matrixos-image"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sha256(img, sumFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySha256(img, sumFile); err != nil {
+		t.Fatalf("VerifySha256 valid: %v", err)
+	}
+
+	// Bare hash and binary-mode asterisk format also work.
+	digest, err := Sha256Hex(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{digest + "\n", digest + " *disk.img\n", "\n" + strings.ToUpper(digest) + "  disk.img\n"} {
+		if err := os.WriteFile(sumFile, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifySha256(img, sumFile); err != nil {
+			t.Errorf("VerifySha256(%q): %v", content, err)
+		}
+	}
+
+	// Mismatch, malformed, and missing sidecar must fail.
+	badDigest := strings.Repeat("0", 64)
+	for _, bad := range []string{badDigest + "  disk.img\n", "not-a-hash  disk.img\n", "  \n"} {
+		if err := os.WriteFile(sumFile, []byte(bad), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifySha256(img, sumFile); err == nil {
+			t.Errorf("VerifySha256 expected error for %q", bad)
+		}
+	}
+	if err := VerifySha256(img, filepath.Join(tmpDir, "missing.sha256")); err == nil {
+		t.Error("expected error for missing sidecar")
+	}
+}

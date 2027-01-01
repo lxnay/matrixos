@@ -405,3 +405,16 @@ func TestNormalizePycTimestamps_NonexistentRoot(t *testing.T) {
 		t.Fatal("expected error for nonexistent root")
 	}
 }
+
+func TestAvailableBytes(t *testing.T) {
+	avail, err := AvailableBytes(t.TempDir())
+	if err != nil {
+		t.Fatalf("AvailableBytes(TempDir): %v", err)
+	}
+	if avail == 0 {
+		t.Error("expected positive available bytes on TempDir")
+	}
+	if _, err := AvailableBytes("/nonexistent-matrixos-statfs-dir"); err == nil {
+		t.Error("expected error for nonexistent path")
+	}
+}

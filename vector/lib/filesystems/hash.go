@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Sha256Hex returns the lowercase hex-encoded SHA-256 digest of inputPath.
@@ -36,4 +37,37 @@ func Sha256(inputPath, outputPath string) error {
 	name := filepath.Base(inputPath)
 	line := fmt.Sprintf("%s  %s\n", sum, name)
 	return os.WriteFile(outputPath, []byte(line), 0644)
+}
+
+// VerifySha256 verifies inputPath against a sha256sum(1) sidecar file.
+// It checks the first non-empty line (supporting "<hash>  <name>",
+// "<hash> *<name>", or bare "<hash>") and returns an error on mismatch or
+// malformed checksum files.
+func VerifySha256(inputPath, sha256Path string) error {
+	data, err := os.ReadFile(sha256Path)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", sha256Path, err)
+	}
+	expected := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			expected = strings.ToLower(fields[0])
+			break
+		}
+	}
+	if len(expected) != sha256.Size*2 {
+		return fmt.Errorf("invalid sha256 checksum in %s", sha256Path)
+	}
+	if _, err := hex.DecodeString(expected); err != nil {
+		return fmt.Errorf("invalid hex sha256 checksum in %s: %w", sha256Path, err)
+	}
+	actual, err := Sha256Hex(inputPath)
+	if err != nil {
+		return err
+	}
+	if actual != expected {
+		return fmt.Errorf("sha256 mismatch for %s: got %s, want %s", filepath.Base(inputPath), actual, expected)
+	}
+	return nil
 }

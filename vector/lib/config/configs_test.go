@@ -90,3 +90,29 @@ func TestFilterEnvKey(t *testing.T) {
 		}
 	})
 }
+
+func TestRebasePrivateRepoPath(t *testing.T) {
+	cfg := &MockConfig{Items: map[string][]string{
+		"matrixOS.PrivateGitRepoPath":   {"/repo/private"},
+		"Seeder.SecureBootPublicKey":    {"/repo/private/secureboot/keys/db/db.pem"},
+		"Seeder.SecureBootKekPublicKey": {"/elsewhere/KEK.pem"},
+		"Ostree.GpgPublicKey":           {"/repo/private-other/pub.gpg"},
+	}}
+	cases := []struct {
+		key, root, want string
+	}{
+		{"Seeder.SecureBootPublicKey", "/mnt/keys", "/mnt/keys/secureboot/keys/db/db.pem"},
+		{"Seeder.SecureBootPublicKey", "", "/repo/private/secureboot/keys/db/db.pem"},
+		{"Seeder.SecureBootKekPublicKey", "/mnt/keys", "/elsewhere/KEK.pem"},
+		{"Ostree.GpgPublicKey", "/mnt/keys", "/repo/private-other/pub.gpg"},
+	}
+	for _, c := range cases {
+		got, err := RebasePrivateRepoPath(cfg, c.key, c.root)
+		if err != nil || got != c.want {
+			t.Errorf("RebasePrivateRepoPath(%s, %q) = %q, %v; want %q", c.key, c.root, got, err, c.want)
+		}
+	}
+	if _, err := RebasePrivateRepoPath(cfg, "Missing.Key", "/mnt"); err == nil {
+		t.Error("expected error for missing key")
+	}
+}
