@@ -66,6 +66,10 @@ OSTree already skips unchanged files by SHA256 hash. A ~1.x GB weekly `20-gnome`
   - Scope boundary: ideal for self-contained binaries, scripts, units, themes, configs, `kargs`, `hostname`, and Flatpaks; dynamically linked Gentoo packages tracking rolling `glibc`/soname ABIs still belong in a derived Seeder (P1.1), `[Seeder.ExtraPackages]`, or Flatpak/Distrobox.
 - [x] **P1.3 — Human docs & agent skill alignment**:
   - Added user guide `docs/custom-images.md`, linked from `README.md` and `build/README.md`, and updated `.agents/skills/matrixos-custom-flavor/SKILL.md` with `--custom-dir` workflow, decision guide, and gotchas.
+- [ ] **P1.4 — Upgrade `dev-util/ostree` from `2025.7-r4` to `2026.8`** ([ostree-2026.8-upgrade-plan.md](ostree-2026.8-upgrade-plan.md)):
+  - Shrink custom overlay patch stack from **7 → 3** (drop upstreamed `0001`, `0008`, and musl `stdint.h` patch; collapse `systemd-boot` + `0005` into a fresh export of rebased upstream PR `#3359`).
+  - Pick up static-delta hardening & perf (`GHSA-7cgc-gp99-6jmm`, `#3679`, `#3695`, `#3554`, `#3724`), client boot/sysroot fixes (`#3687`, `#3688`, `#3690`, `#3583`, `#3716`), staging-dir race fix (`#3725`), and `composefs` prep (`P2.3`).
+  - Optionally carry the 4 concurrency fix patches from `lxnay/ostree` (`repo-locking-fixes`) once reviewed.
 
 ### P2 — Optional / Future Enhancements
 
