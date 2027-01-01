@@ -7,7 +7,15 @@ fi
 set -eu
 
 # Local directory paths.
-MATRIXOS_DEV_DIR="${MATRIXOS_DEV_DIR:-/matrixos}"
+if [ -z "${MATRIXOS_DEV_DIR:-}" ]; then
+    _script_parent="$(realpath "$(dirname "${0}")/..")"
+    if [ -e "${_script_parent}/.matrixos" ]; then
+        MATRIXOS_DEV_DIR="${_script_parent}"
+    else
+        MATRIXOS_DEV_DIR="/matrixos"
+    fi
+    unset _script_parent
+fi
 
 LOCAL_OSTREE_REPO="${MATRIXOS_DEV_DIR}/ostree/repo"
 OSTREE_PUSH_STAMP_NAME=".last-r2-push"
@@ -15,6 +23,49 @@ OSTREE_FULL_SYNC_STAMP_NAME=".last-r2-full-sync"
 LOCAL_IMAGES_DIR="${MATRIXOS_DEV_DIR}/out/images"
 INDEX_FILE="${LOCAL_IMAGES_DIR}/index.html"
 LATEST_FILE="${LOCAL_IMAGES_DIR}/LATEST"
+
+# Safely load allowlisted R2_* key=value pairs without executing shell code.
+# Explicit environment variables take precedence over values from the env file.
+# Kept self-contained so this example script can be copied anywhere standalone.
+_load_r2_env() {
+    local env_file="${MATRIXOS_R2_ENV_FILE:-${XDG_CONFIG_HOME:-${HOME}/.config}/matrixos/r2.env}"
+    if [ -z "${env_file}" ]; then
+        return 0
+    fi
+    if [ -L "${env_file}" ]; then
+        echo "ERROR: refusing symlink R2 env file: ${env_file}" >&2
+        return 1
+    fi
+    if [ ! -f "${env_file}" ]; then
+        return 0
+    fi
+    local mode=""
+    mode="$(stat -c '%a' "${env_file}" 2>/dev/null || true)"
+    if [ -n "${mode}" ] && [ $((8#${mode} & 0077)) -ne 0 ]; then
+        echo "WARNING: ${env_file} has permissive mode ${mode}; recommended: chmod 600" >&2
+    fi
+
+    local line="" key="" val=""
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line%$'\r'}"
+        case "${line}" in
+            ""|\#*) continue ;;
+        esac
+        if [[ ! "${line}" =~ ^(R2_ACCOUNT_ID|R2_BUCKET_NAME|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY|R2_OSTREE_BUCKET_NAME|R2_OSTREE_ACCESS_KEY_ID|R2_OSTREE_SECRET_ACCESS_KEY|R2_IMAGES_BUCKET_NAME|R2_IMAGES_ACCESS_KEY_ID|R2_IMAGES_SECRET_ACCESS_KEY)=(.*)$ ]]; then
+            continue
+        fi
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        if [[ "${val}" =~ ^\"(.*)\"$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "${val}" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
+        if [ -z "${!key:-}" ]; then
+            export "${key}=${val}"
+        fi
+    done < "${env_file}"
+}
 
 prepare_latest_file() {
     echo "generating LATEST file..."
@@ -82,10 +133,11 @@ EOF
 push_cloudflare_images() {
     (
         echo "Pushing images at ${LOCAL_IMAGES_DIR} to Cloudflare R2 ..."
-        R2_ACCOUNT_ID=__INSERT_R2_ACCOUNT_ID__
-        R2_ACCESS_KEY_ID=__INSERT_R2_ACCESS_KEY_ID__
-        R2_SECRET_ACCESS_KEY=__INSERT_R2_SECRET_ACCESS_KEY__
-        R2_BUCKET_NAME=__INSERT_R2_BUCKET_NAME__
+        _load_r2_env || exit 1
+        R2_ACCOUNT_ID="${R2_ACCOUNT_ID:-__INSERT_R2_ACCOUNT_ID__}"
+        R2_ACCESS_KEY_ID="${R2_IMAGES_ACCESS_KEY_ID:-${R2_ACCESS_KEY_ID:-__INSERT_R2_ACCESS_KEY_ID__}}"
+        R2_SECRET_ACCESS_KEY="${R2_IMAGES_SECRET_ACCESS_KEY:-${R2_SECRET_ACCESS_KEY:-__INSERT_R2_SECRET_ACCESS_KEY__}}"
+        R2_BUCKET_NAME="${R2_IMAGES_BUCKET_NAME:-${R2_BUCKET_NAME:-__INSERT_R2_BUCKET_NAME__}}"
         export RCLONE_CONFIG_R2_TYPE="s3"
         export RCLONE_CONFIG_R2_PROVIDER="Cloudflare"
         export RCLONE_CONFIG_R2_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
@@ -194,10 +246,11 @@ _push_cloudflare_ostree_metadata() {
 push_cloudflare_ostree() {
     (
         echo "Pushing ostree repo at ${LOCAL_OSTREE_REPO} to Cloudflare R2 ..."
-        R2_ACCOUNT_ID=__INSERT_R2_ACCOUNT_ID__
-        R2_ACCESS_KEY_ID=__INSERT_R2_ACCESS_KEY_ID__
-        R2_SECRET_ACCESS_KEY=__INSERT_R2_SECRET_ACCESS_KEY__
-        R2_BUCKET_NAME=__INSERT_R2_BUCKET_NAME__
+        _load_r2_env || exit 1
+        R2_ACCOUNT_ID="${R2_ACCOUNT_ID:-__INSERT_R2_ACCOUNT_ID__}"
+        R2_ACCESS_KEY_ID="${R2_OSTREE_ACCESS_KEY_ID:-${R2_ACCESS_KEY_ID:-__INSERT_R2_ACCESS_KEY_ID__}}"
+        R2_SECRET_ACCESS_KEY="${R2_OSTREE_SECRET_ACCESS_KEY:-${R2_SECRET_ACCESS_KEY:-__INSERT_R2_SECRET_ACCESS_KEY__}}"
+        R2_BUCKET_NAME="${R2_OSTREE_BUCKET_NAME:-${R2_BUCKET_NAME:-__INSERT_R2_BUCKET_NAME__}}"
         export RCLONE_CONFIG_R2_TYPE="s3"
         export RCLONE_CONFIG_R2_PROVIDER="Cloudflare"
         export RCLONE_CONFIG_R2_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"

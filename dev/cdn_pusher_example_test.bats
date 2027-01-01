@@ -4,6 +4,11 @@
 setup() {
     TEST_TMPDIR="$(mktemp -d)"
     export MATRIXOS_DEV_DIR="${TEST_TMPDIR}/matrixos"
+    export MATRIXOS_R2_ENV_FILE="${TEST_TMPDIR}/nonexistent-r2.env"
+    unset R2_ACCOUNT_ID R2_BUCKET_NAME R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY \
+          R2_OSTREE_BUCKET_NAME R2_OSTREE_ACCESS_KEY_ID R2_OSTREE_SECRET_ACCESS_KEY \
+          R2_IMAGES_BUCKET_NAME R2_IMAGES_ACCESS_KEY_ID R2_IMAGES_SECRET_ACCESS_KEY \
+          MATRIXOS_R2_FULL_SYNC MATRIXOS_R2_FULL_SYNC_DAYS XDG_CONFIG_HOME
 
     LOCAL_IMAGES_DIR="${MATRIXOS_DEV_DIR}/out/images"
     INDEX_FILE="${LOCAL_IMAGES_DIR}/index.html"
@@ -344,4 +349,67 @@ EOF
     [ "$status" -ne 0 ]
     [ ! -f "${LOCAL_OSTREE_REPO}/${OSTREE_PUSH_STAMP_NAME}" ]
     ! ls "${LOCAL_OSTREE_REPO}"/${OSTREE_PUSH_STAMP_NAME}.* >/dev/null 2>&1
+}
+
+# --- _load_r2_env ---
+
+@test "_load_r2_env loads per-bucket creds into ostree and images pushes" {
+    _install_rclone_stub
+    export MATRIXOS_R2_ENV_FILE="${TEST_TMPDIR}/r2.env"
+    cat > "${MATRIXOS_R2_ENV_FILE}" <<'EOF'
+# comment
+R2_ACCOUNT_ID="acct123"
+R2_OSTREE_BUCKET_NAME=my-ostree
+R2_OSTREE_ACCESS_KEY_ID='ok1'
+R2_OSTREE_SECRET_ACCESS_KEY=os1
+R2_IMAGES_BUCKET_NAME=my-images
+R2_IMAGES_ACCESS_KEY_ID=ik1
+R2_IMAGES_SECRET_ACCESS_KEY=is1
+UNRELATED_CMD=$(touch "${TEST_TMPDIR}/pwned")
+EOF
+    chmod 600 "${MATRIXOS_R2_ENV_FILE}"
+    mkdir -p "${LOCAL_OSTREE_REPO}/objects" "${LOCAL_OSTREE_REPO}/deltas"
+    touch "${LOCAL_OSTREE_REPO}/summary"
+
+    run push_cloudflare_ostree
+    [ "$status" -eq 0 ]
+    grep -q "r2:my-ostree" "${RCLONE_LOG}"
+    [ ! -e "${TEST_TMPDIR}/pwned" ]
+
+    : > "${RCLONE_LOG}"
+    run push_cloudflare_images
+    [ "$status" -eq 0 ]
+    grep -q "r2:my-images" "${RCLONE_LOG}"
+}
+
+@test "_load_r2_env respects explicit env overrides over env file" {
+    export MATRIXOS_R2_ENV_FILE="${TEST_TMPDIR}/r2.env"
+    cat > "${MATRIXOS_R2_ENV_FILE}" <<'EOF'
+R2_ACCOUNT_ID=from-file
+R2_OSTREE_BUCKET_NAME=bucket-from-file
+EOF
+    chmod 600 "${MATRIXOS_R2_ENV_FILE}"
+    export R2_ACCOUNT_ID="from-env"
+    export R2_OSTREE_BUCKET_NAME="bucket-from-env"
+
+    _load_r2_env
+    [ "${R2_ACCOUNT_ID}" = "from-env" ]
+    [ "${R2_OSTREE_BUCKET_NAME}" = "bucket-from-env" ]
+}
+
+@test "_load_r2_env refuses symlink env file" {
+    local real="${TEST_TMPDIR}/real.env"
+    touch "${real}"
+    export MATRIXOS_R2_ENV_FILE="${TEST_TMPDIR}/link.env"
+    ln -s "${real}" "${MATRIXOS_R2_ENV_FILE}"
+
+    run _load_r2_env
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
+
+    # Dangling symlink must also be refused.
+    rm -f "${real}"
+    run _load_r2_env
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
 }
