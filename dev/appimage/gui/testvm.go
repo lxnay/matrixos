@@ -253,6 +253,59 @@ func validateBootableDisk(opts TestVMOptions, sysBlockDir, mountsPath, udevDataD
 	return "raw", nil
 }
 
+func validateDisplayMode(mode string) error {
+	switch mode {
+	case "serial", "graphical", "gtk", "sdl", "spice", "vnc":
+		return nil
+	default:
+		return fmt.Errorf("invalid display mode %q (want serial|graphical|gtk|sdl|spice|vnc)", mode)
+	}
+}
+
+func validateGPUModel(model string) error {
+	switch model {
+	case "virtio-vga", "virtio-vga-gl", "std", "qxl":
+		return nil
+	default:
+		return fmt.Errorf("invalid gpuModel %q (want virtio-vga|virtio-vga-gl|std|qxl)", model)
+	}
+}
+
+func validateNetworkMode(mode, bridgeName string) error {
+	switch mode {
+	case "user", "none":
+		return nil
+	case "bridge":
+		if !bridgeNameRe.MatchString(bridgeName) {
+			return fmt.Errorf("invalid bridgeName %q", bridgeName)
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid networkMode %q (want user|none|bridge)", mode)
+	}
+}
+
+func validateAudioBackend(backend, displayMode string) error {
+	switch backend {
+	case "none", "pipewire", "pa", "alsa":
+		return nil
+	case "spice":
+		if displayMode != "spice" {
+			return errors.New("SPICE audio backend requires SPICE display mode")
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid audioBackend %q (want none|pipewire|pa|alsa|spice)", backend)
+	}
+}
+
+func validateSSHPort(port int) error {
+	if port != 0 && (port < 1024 || port > 65535) {
+		return fmt.Errorf("sshPort must be 0 or between 1024 and 65535 (got %d)", port)
+	}
+	return nil
+}
+
 // ValidateTestVMOptions checks image/drive target and VM options before booting.
 func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 	if opts.ImagePath == "" {
@@ -283,33 +336,17 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 		}
 	}
 	opts = normalizeTestVMOptions(opts)
-	switch opts.DisplayMode {
-	case "serial", "graphical", "gtk", "sdl", "spice", "vnc":
-	default:
-		return "", fmt.Errorf("invalid display mode %q (want serial|graphical|gtk|sdl|spice|vnc)", opts.DisplayMode)
+	if err := validateDisplayMode(opts.DisplayMode); err != nil {
+		return "", err
 	}
-	switch opts.GPUModel {
-	case "virtio-vga", "virtio-vga-gl", "std", "qxl":
-	default:
-		return "", fmt.Errorf("invalid gpuModel %q (want virtio-vga|virtio-vga-gl|std|qxl)", opts.GPUModel)
+	if err := validateGPUModel(opts.GPUModel); err != nil {
+		return "", err
 	}
-	switch opts.NetworkMode {
-	case "user", "none":
-	case "bridge":
-		if !bridgeNameRe.MatchString(opts.BridgeName) {
-			return "", fmt.Errorf("invalid bridgeName %q", opts.BridgeName)
-		}
-	default:
-		return "", fmt.Errorf("invalid networkMode %q (want user|none|bridge)", opts.NetworkMode)
+	if err := validateNetworkMode(opts.NetworkMode, opts.BridgeName); err != nil {
+		return "", err
 	}
-	switch opts.AudioBackend {
-	case "none", "pipewire", "pa", "alsa":
-	case "spice":
-		if opts.DisplayMode != "spice" {
-			return "", errors.New("SPICE audio backend requires SPICE display mode")
-		}
-	default:
-		return "", fmt.Errorf("invalid audioBackend %q (want none|pipewire|pa|alsa|spice)", opts.AudioBackend)
+	if err := validateAudioBackend(opts.AudioBackend, opts.DisplayMode); err != nil {
+		return "", err
 	}
 	if opts.SharedDir != "" {
 		if hasControlChars(opts.SharedDir) {
@@ -331,8 +368,8 @@ func ValidateTestVMOptions(opts TestVMOptions) (string, error) {
 	if err := validateVMResources(opts.MemoryGiB, opts.CPUs); err != nil {
 		return "", err
 	}
-	if opts.SSHPort != 0 && (opts.SSHPort < 1024 || opts.SSHPort > 65535) {
-		return "", fmt.Errorf("sshPort must be 0 or between 1024 and 65535 (got %d)", opts.SSHPort)
+	if err := validateSSHPort(opts.SSHPort); err != nil {
+		return "", err
 	}
 	return format, nil
 }

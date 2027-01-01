@@ -1347,3 +1347,152 @@ func TestImagesOnlyRemoteAndReleaseFiltering(t *testing.T) {
 			loaded.ImagesUseLocalOstree, loaded.IncludeFullBranches, loaded.Flavors, loaded.OnlyVariants)
 	}
 }
+
+func TestConfigLosslessRoundTripAndBootPersistence(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "custom.conf")
+	raw := strings.Join([]string{
+		"[Seeder]",
+		"Parallelism=2",
+		"UseLocalGitRepoInsideChroot=true",
+		"[Releaser]",
+		"GenerateStaticDeltas=true",
+		"[Ostree]",
+		"Gpg=true",
+		"RemoteUrl=https://ostree.example.com",
+		"[AppImage]",
+		"LocalRepoPath=/tmp/repo",
+		"BootMemoryGiB=6",
+		"BootCPUs=3",
+		"BootDisplayMode=gtk",
+		"BootGPUModel=virtio-vga-gl",
+		"BootNetworkMode=bridge",
+		"BootBridgeName=br0",
+		"BootAudioBackend=pipewire",
+		"BootSharedDir=/tmp/share",
+		"BootUSBTablet=false",
+		"BootEnableTPM=true",
+		"BootUseKVM=false",
+		"BootSSHPort=0",
+		"BootPersistWrites=true",
+		"CustomKey=custom-val",
+		"",
+	}, "\n")
+	if err := os.WriteFile(src, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := LoadConfig(src)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.BootDisplayMode != "gtk" || loaded.BootGPUModel != "virtio-vga-gl" ||
+		loaded.BootNetworkMode != "bridge" || loaded.BootBridgeName != "br0" ||
+		loaded.BootAudioBackend != "pipewire" || loaded.BootSharedDir != "/tmp/share" ||
+		loaded.BootUSBTablet || !loaded.BootEnableTPM || loaded.BootUseKVM ||
+		loaded.BootSSHPort != 0 || !loaded.BootPersistWrites {
+		t.Fatalf("unexpected Boot & Test loaded fields: %+v", loaded)
+	}
+
+	dropIn, err := RenderDropInConf(loaded)
+	if err != nil {
+		t.Fatalf("RenderDropInConf: %v", err)
+	}
+	for _, want := range []string{
+		"Parallelism=2\n",
+		"GenerateStaticDeltas=true\n",
+		"RemoteUrl=https://ostree.example.com\n",
+		"UseLocalGitRepoInsideChroot=true\n",
+	} {
+		if !strings.Contains(dropIn, want) {
+			t.Errorf("RenderDropInConf missing %q:\n%s", want, dropIn)
+		}
+	}
+	if strings.Contains(dropIn, "[AppImage]") || strings.Contains(dropIn, "CustomKey=") {
+		t.Errorf("RenderDropInConf leaked [AppImage] keys:\n%s", dropIn)
+	}
+	if got := strings.Count(dropIn, "[Seeder]"); got != 1 {
+		t.Errorf("expected single [Seeder] header, got %d:\n%s", got, dropIn)
+	}
+	if got := strings.Count(dropIn, "UseLocalGitRepoInsideChroot="); got != 1 {
+		t.Errorf("expected single UseLocalGitRepoInsideChroot entry, got %d:\n%s", got, dropIn)
+	}
+	if got := strings.Count(dropIn, "[Ostree]"); got != 1 {
+		t.Errorf("expected single [Ostree] header, got %d:\n%s", got, dropIn)
+	}
+
+	// SaveConfig -> LoadConfig round-trips extra sections + Boot & Test fields.
+	dst := filepath.Join(dir, "saved.conf")
+	if err := SaveConfig(dst, loaded); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	reloaded, err := LoadConfig(dst)
+	if err != nil {
+		t.Fatalf("LoadConfig(saved): %v", err)
+	}
+	if reloaded.ExtraSections["Releaser"]["GenerateStaticDeltas"] != "true" ||
+		reloaded.ExtraSections["Ostree"]["RemoteUrl"] != "https://ostree.example.com" ||
+		reloaded.ExtraSections["Seeder"]["Parallelism"] != "2" ||
+		reloaded.ExtraSections["AppImage"]["CustomKey"] != "custom-val" {
+		t.Fatalf("ExtraSections lost on round-trip: %+v", reloaded.ExtraSections)
+	}
+	if reloaded.BootSSHPort != 0 || reloaded.BootUSBTablet || !reloaded.BootPersistWrites || reloaded.BootBridgeName != "br0" {
+		t.Fatalf("Boot fields lost on round-trip: %+v", reloaded)
+	}
+
+	// ExtraSections injection rejection.
+	badCases := []map[string]map[string]string{
+		{"Bad]Sec": {"K": "v"}},
+		{"Bad\nSec": {"K": "v"}},
+		{"Good": {"Bad=Key": "v"}},
+		{"Good": {"#Comment": "v"}},
+		{"Good": {"K": "line1\nline2"}},
+	}
+	for _, extra := range badCases {
+		bad := DefaultConfig()
+		bad.ExtraSections = extra
+		if err := bad.Validate("build"); err == nil {
+			t.Errorf("expected Validate error for ExtraSections=%+v", extra)
+		}
+	}
+}
+
+func TestSessionConfigStripsEncryptionKeyAndUses0600(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "builder-session.conf")
+	if _, existed, err := LoadSessionConfig(path); err != nil || existed {
+		t.Fatalf("missing session config = (existed=%t, err=%v), want (false, nil)", existed, err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Subcommand = "images"
+	cfg.Encryption = true
+	cfg.EncryptionKey = "top-secret-passphrase"
+	cfg.BootDisplayMode = "spice"
+	cfg.BootAudioBackend = "spice"
+	cfg.BootSSHPort = 2229
+	if err := SaveSessionConfig(path, cfg); err != nil {
+		t.Fatalf("SaveSessionConfig: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("session file mode = %o, want 0600", info.Mode().Perm())
+	}
+	rawBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawBytes), "top-secret-passphrase") || strings.Contains(string(rawBytes), "EncryptionKey=") {
+		t.Fatalf("session config leaked EncryptionKey:\n%s", rawBytes)
+	}
+
+	loaded, existed, err := LoadSessionConfig(path)
+	if err != nil || !existed {
+		t.Fatalf("LoadSessionConfig = (existed=%t, err=%v)", existed, err)
+	}
+	if loaded.Subcommand != "images" || loaded.BootDisplayMode != "spice" || loaded.BootAudioBackend != "spice" || loaded.BootSSHPort != 2229 || loaded.EncryptionKey != "" {
+		t.Fatalf("unexpected loaded session config: %+v", loaded)
+	}
+}

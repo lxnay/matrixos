@@ -402,3 +402,23 @@ func TestAppListVariantsAndInspectCustomProfile(t *testing.T) {
 		t.Fatalf("expected empty summary for empty path, got %+v", sum)
 	}
 }
+
+func TestAppSessionConfigPersistence(t *testing.T) {
+	a := NewApp()
+	a.sessionConfigPath = filepath.Join(t.TempDir(), "builder-session.conf")
+
+	cfg := a.LoadSessionConfig()
+	cfg.Subcommand = "images"
+	cfg.BootNetworkMode = "none"
+	cfg.BootSSHPort = 0
+	cfg.Encryption = true
+	cfg.EncryptionKey = "must-not-persist"
+	if err := a.SaveSessionConfig(cfg); err != nil {
+		t.Fatalf("SaveSessionConfig: %v", err)
+	}
+
+	loaded := a.LoadSessionConfig()
+	if loaded.Subcommand != "images" || loaded.BootNetworkMode != "none" || loaded.BootSSHPort != 0 || loaded.EncryptionKey != "" {
+		t.Fatalf("unexpected loaded app session config: %+v", loaded)
+	}
+}

@@ -25,6 +25,7 @@ type App struct {
 	closed             bool
 	cleaningHostImages bool
 	cleaningBootCache  bool
+	sessionConfigPath  string
 	assets             AssetPaths
 	runner             *Stage0Runner
 	flasher            *FlashRunner
@@ -190,6 +191,36 @@ func (a *App) Preflight() PreflightResult {
 // DefaultConfig returns default matrixOS Builder settings.
 func (a *App) DefaultConfig() BuilderConfig {
 	return DefaultConfig()
+}
+
+func (a *App) resolveSessionConfigPath() (string, error) {
+	if a.sessionConfigPath != "" {
+		return a.sessionConfigPath, nil
+	}
+	return DefaultSessionConfigPath()
+}
+
+// LoadSessionConfig restores the last auto-saved session config, falling back
+// to DefaultConfig() if missing or unreadable.
+func (a *App) LoadSessionConfig() BuilderConfig {
+	path, err := a.resolveSessionConfigPath()
+	if err != nil {
+		return DefaultConfig()
+	}
+	cfg, _, err := LoadSessionConfig(path)
+	if err != nil {
+		return DefaultConfig()
+	}
+	return cfg
+}
+
+// SaveSessionConfig persists session preferences (excluding EncryptionKey).
+func (a *App) SaveSessionConfig(cfg BuilderConfig) error {
+	path, err := a.resolveSessionConfigPath()
+	if err != nil {
+		return err
+	}
+	return SaveSessionConfig(path, cfg)
 }
 
 // GetImagerOptions returns supported bootloader and boot filesystem options.

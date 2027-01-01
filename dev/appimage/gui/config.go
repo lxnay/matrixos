@@ -127,23 +127,105 @@ type BuilderConfig struct {
 	CustomFlatpaks    string `json:"customFlatpaks,omitempty"`
 
 	// Stage 0 VM, Boot & Test VM, and host storage
-	VMMemoryGiB   int      `json:"vmMemoryGiB"`
-	VMCPUs        int      `json:"vmCPUs"`
-	BootMemoryGiB int      `json:"bootMemoryGiB"`
-	BootCPUs      int      `json:"bootCPUs"`
-	DiskSizeGiB   int      `json:"diskSizeGiB"`
-	DiskCacheMode string   `json:"diskCacheMode"`
-	UseKVM        bool     `json:"useKVM"`
-	CacheDir      string   `json:"cacheDir"`
-	OutputDir     string   `json:"outputDir"`
-	CleanTargets  []string `json:"cleanTargets,omitempty"` // ephemeral for action="clean"; not saved to INI
-	CleanChroots  []string `json:"cleanChroots,omitempty"` // ephemeral for action="clean"; not saved to INI
-	CleanImages   []string `json:"cleanImages,omitempty"`  // ephemeral for action="clean"; not saved to INI
-	EnterTarget   string   `json:"-"`                      // ephemeral for action="enter"
-	EnterTerm     string   `json:"-"`                      // ephemeral for action="enter"|"shell"
-	EnterRows     int      `json:"-"`                      // ephemeral for action="enter"|"shell"
-	EnterCols     int      `json:"-"`                      // ephemeral for action="enter"|"shell"
+	VMMemoryGiB       int                          `json:"vmMemoryGiB"`
+	VMCPUs            int                          `json:"vmCPUs"`
+	BootMemoryGiB     int                          `json:"bootMemoryGiB"`
+	BootCPUs          int                          `json:"bootCPUs"`
+	BootDisplayMode   string                       `json:"bootDisplayMode,omitempty"`
+	BootGPUModel      string                       `json:"bootGPUModel,omitempty"`
+	BootNetworkMode   string                       `json:"bootNetworkMode,omitempty"`
+	BootBridgeName    string                       `json:"bootBridgeName,omitempty"`
+	BootAudioBackend  string                       `json:"bootAudioBackend,omitempty"`
+	BootSharedDir     string                       `json:"bootSharedDir,omitempty"`
+	BootUSBTablet     bool                         `json:"bootUSBTablet"`
+	BootEnableTPM     bool                         `json:"bootEnableTPM"`
+	BootUseKVM        bool                         `json:"bootUseKVM"`
+	BootSSHPort       int                          `json:"bootSSHPort"`
+	BootPersistWrites bool                         `json:"bootPersistWrites"`
+	DiskSizeGiB       int                          `json:"diskSizeGiB"`
+	DiskCacheMode     string                       `json:"diskCacheMode"`
+	UseKVM            bool                         `json:"useKVM"`
+	CacheDir          string                       `json:"cacheDir"`
+	OutputDir         string                       `json:"outputDir"`
+	ExtraSections     map[string]map[string]string `json:"extraSections,omitempty"` // preserved unknown INI sections/keys
+	CleanTargets      []string                     `json:"cleanTargets,omitempty"`  // ephemeral for action="clean"; not saved to INI
+	CleanChroots      []string                     `json:"cleanChroots,omitempty"`  // ephemeral for action="clean"; not saved to INI
+	CleanImages       []string                     `json:"cleanImages,omitempty"`   // ephemeral for action="clean"; not saved to INI
+	EnterTarget       string                       `json:"-"`                       // ephemeral for action="enter"
+	EnterTerm         string                       `json:"-"`                       // ephemeral for action="enter"|"shell"
+	EnterRows         int                          `json:"-"`                       // ephemeral for action="enter"|"shell"
+	EnterCols         int                          `json:"-"`                       // ephemeral for action="enter"|"shell"
 }
+
+var (
+	managedMatrixKeys = map[string]map[string]bool{
+		"matrixOS": {
+			"GitRepo": true,
+		},
+		"Seeder": {
+			"FsSync":          true,
+			"CommonFlags":     true,
+			"ExtraUse":        true,
+			"CpuFlagsX86":     true,
+			"MakeOpts":        true,
+			"PortageFeatures": true,
+		},
+		"Imager": {
+			"Bootloader":         true,
+			"BootFilesystemType": true,
+			"ImageSize":          true,
+			"CustomDir":          true,
+			"CreateQcow2":        true,
+			"ImageTests":         true,
+			"Encryption":         true,
+			"EncryptionKey":      true,
+		},
+		"Ostree": {
+			"Gpg": true,
+		},
+	}
+	managedAppImageKeys = map[string]bool{
+		"Subcommand":           true,
+		"Flavors":              true,
+		"OnlyVariants":         true,
+		"SkipVariants":         true,
+		"ImagesUseLocalOstree": true,
+		"IncludeFullBranches":  true,
+		"CustomHostname":       true,
+		"CustomKargs":          true,
+		"CustomFlatpakMode":    true,
+		"CustomFlatpaks":       true,
+		"Resume":               true,
+		"ForceSeeds":           true,
+		"ForceRelease":         true,
+		"ForceImages":          true,
+		"SkipImages":           true,
+		"Verbose":              true,
+		"GitBranch":            true,
+		"LocalRepoPath":        true,
+		"PrivateKeysDir":       true,
+		"VMMemoryGiB":          true,
+		"VMCPUs":               true,
+		"BootMemoryGiB":        true,
+		"BootCPUs":             true,
+		"BootDisplayMode":      true,
+		"BootGPUModel":         true,
+		"BootNetworkMode":      true,
+		"BootBridgeName":       true,
+		"BootAudioBackend":     true,
+		"BootSharedDir":        true,
+		"BootUSBTablet":        true,
+		"BootEnableTPM":        true,
+		"BootUseKVM":           true,
+		"BootSSHPort":          true,
+		"BootPersistWrites":    true,
+		"DiskSizeGiB":          true,
+		"DiskCacheMode":        true,
+		"UseKVM":               true,
+		"CacheDir":             true,
+		"OutputDir":            true,
+	}
+)
 
 // loadBaseMatrixConfig discovers conf/matrixos.conf via the .matrixos marker
 // starting from CWD, APPIMAGE dir, or the executable dir, falling back to the
@@ -459,13 +541,21 @@ func DefaultConfig() BuilderConfig {
 		Subcommand:           "all",
 		ImagesUseLocalOstree: true,
 		SeederFsSync:         false,
-		VMMemoryGiB:   defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
-		VMCPUs:        defaultVMCPUs(hostCPUs),
-		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
-		BootCPUs:      defaultBootCPUs(hostCPUs),
-		DiskSizeGiB:   defaultDiskSizeGiB,
-		DiskCacheMode: defaultDiskCacheMode,
-		UseKVM:        true,
+		VMMemoryGiB:          defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
+		VMCPUs:               defaultVMCPUs(hostCPUs),
+		BootMemoryGiB:        defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
+		BootCPUs:             defaultBootCPUs(hostCPUs),
+		BootDisplayMode:      "graphical",
+		BootGPUModel:         "virtio-vga",
+		BootNetworkMode:      "user",
+		BootBridgeName:       "virbr0",
+		BootAudioBackend:     "none",
+		BootUSBTablet:        true,
+		BootUseKVM:           true,
+		BootSSHPort:          2222,
+		DiskSizeGiB:          defaultDiskSizeGiB,
+		DiskCacheMode:        defaultDiskCacheMode,
+		UseKVM:               true,
 	}
 
 	if base, root, isLocal := loadBaseMatrixConfig(); base != nil {
@@ -523,6 +613,27 @@ func resolveEffectiveBootloader(localRepoPath string) string {
 
 // Validate checks all fields before serializing to run.env or 99-appimage.conf.
 func (c BuilderConfig) Validate(action string) error {
+	return c.validate(action, false)
+}
+
+func validateExtraSections(extra map[string]map[string]string) error {
+	for sec, kv := range extra {
+		if sec == "" || hasControlChars(sec) || strings.ContainsAny(sec, "[]") {
+			return fmt.Errorf("invalid extra INI section name %q", sec)
+		}
+		for k, v := range kv {
+			if k == "" || hasControlChars(k) || strings.Contains(k, "=") || strings.HasPrefix(k, "#") || strings.HasPrefix(k, ";") {
+				return fmt.Errorf("invalid extra INI key %q in [%s]", k, sec)
+			}
+			if hasControlChars(v) {
+				return fmt.Errorf("extra INI value for [%s].%s contains forbidden control character", sec, k)
+			}
+		}
+	}
+	return nil
+}
+
+func (c BuilderConfig) validate(action string, allowEmptyEncKey bool) error {
 	switch action {
 	case "build", "check", "clean-chroots", "list-chroots", "grow-workspace":
 	case "clean":
@@ -678,7 +789,7 @@ func (c BuilderConfig) Validate(action string) error {
 			return fmt.Errorf("config value contains forbidden control character")
 		}
 	}
-	if c.Encryption && strings.TrimSpace(c.EncryptionKey) == "" {
+	if c.Encryption && !allowEmptyEncKey && strings.TrimSpace(c.EncryptionKey) == "" {
 		return fmt.Errorf("encryption is enabled but encryptionKey is empty")
 	}
 	if err := validateVMResources(c.VMMemoryGiB, c.VMCPUs); err != nil {
@@ -693,6 +804,46 @@ func (c BuilderConfig) Validate(action string) error {
 		if err := validateVMCPUs(c.BootCPUs); err != nil {
 			return fmt.Errorf("boot %w", err)
 		}
+	}
+	if c.BootDisplayMode != "" {
+		if err := validateDisplayMode(c.BootDisplayMode); err != nil {
+			return err
+		}
+	}
+	if c.BootGPUModel != "" {
+		if err := validateGPUModel(c.BootGPUModel); err != nil {
+			return err
+		}
+	}
+	if c.BootNetworkMode != "" {
+		bridge := c.BootBridgeName
+		if c.BootNetworkMode == "bridge" && strings.TrimSpace(bridge) == "" {
+			bridge = "virbr0"
+		}
+		if err := validateNetworkMode(c.BootNetworkMode, bridge); err != nil {
+			return err
+		}
+	}
+	if c.BootNetworkMode != "bridge" && c.BootBridgeName != "" && !bridgeNameRe.MatchString(c.BootBridgeName) {
+		return fmt.Errorf("invalid bridgeName %q", c.BootBridgeName)
+	}
+	if c.BootAudioBackend != "" {
+		effDisplay := c.BootDisplayMode
+		if effDisplay == "" {
+			effDisplay = "graphical"
+		}
+		if err := validateAudioBackend(c.BootAudioBackend, effDisplay); err != nil {
+			return err
+		}
+	}
+	if hasControlChars(c.BootSharedDir) {
+		return errors.New("bootSharedDir contains forbidden control character")
+	}
+	if err := validateSSHPort(c.BootSSHPort); err != nil {
+		return err
+	}
+	if err := validateExtraSections(c.ExtraSections); err != nil {
+		return err
 	}
 	if _, err := validateDiskSizeGiB(c.DiskSizeGiB); err != nil {
 		return err
@@ -899,20 +1050,49 @@ func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 	return strings.Join(lines, "\n") + "\n", nil
 }
 
+func writeSortedKeys(b *strings.Builder, sec map[string]string, skipKeys ...string) {
+	if len(sec) == 0 {
+		return
+	}
+	var skip map[string]bool
+	if len(skipKeys) > 0 {
+		skip = make(map[string]bool, len(skipKeys))
+		for _, k := range skipKeys {
+			skip[k] = true
+		}
+	}
+	keys := make([]string, 0, len(sec))
+	for k := range sec {
+		if skip[k] {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(b, "%s=%s\n", k, sec[k])
+	}
+}
+
 // RenderDropInConf renders a conf/matrixos.conf.d/99-appimage.conf overlay.
 func RenderDropInConf(c BuilderConfig) (string, error) {
-	if err := c.Validate("build"); err != nil {
+	return renderDropInConf(c, false)
+}
+
+func renderDropInConf(c BuilderConfig, allowEmptyEncKey bool) (string, error) {
+	if err := c.validate("build", allowEmptyEncKey); err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString("# Generated by matrixOS Builder AppImage.\n")
-	if c.GitRepo != "" && c.LocalRepoPath == "" {
-		fmt.Fprintf(&b, "\n[matrixOS]\nGitRepo=%s\n", c.GitRepo)
+	if (c.GitRepo != "" && c.LocalRepoPath == "") || len(c.ExtraSections["matrixOS"]) > 0 {
+		b.WriteString("\n[matrixOS]\n")
+		if c.GitRepo != "" && c.LocalRepoPath == "" {
+			fmt.Fprintf(&b, "GitRepo=%s\n", c.GitRepo)
+		}
+		writeSortedKeys(&b, c.ExtraSections["matrixOS"])
 	}
 	b.WriteString("\n[Seeder]\n")
-	if c.LocalRepoPath != "" {
-		b.WriteString("UseLocalGitRepoInsideChroot=true\n")
-	}
 	fmt.Fprintf(&b, "FsSync=%t\n", c.SeederFsSync)
 	for _, kv := range [][2]string{
 		{"CommonFlags", strings.TrimSpace(c.CommonFlags)},
@@ -924,6 +1104,12 @@ func RenderDropInConf(c BuilderConfig) (string, error) {
 		if kv[1] != "" {
 			fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 		}
+	}
+	if c.LocalRepoPath != "" {
+		b.WriteString("UseLocalGitRepoInsideChroot=true\n")
+		writeSortedKeys(&b, c.ExtraSections["Seeder"], "UseLocalGitRepoInsideChroot")
+	} else {
+		writeSortedKeys(&b, c.ExtraSections["Seeder"])
 	}
 	if len(c.ExtraPackages) > 0 {
 		flavors := make([]string, 0, len(c.ExtraPackages))
@@ -962,12 +1148,61 @@ func RenderDropInConf(c BuilderConfig) (string, error) {
 	fmt.Fprintf(&b, "CreateQcow2=%t\n", c.CreateQcow2)
 	fmt.Fprintf(&b, "ImageTests=%t\n", c.ImageTests)
 	fmt.Fprintf(&b, "Encryption=%t\n", c.Encryption)
-	if c.Encryption {
+	if c.Encryption && c.EncryptionKey != "" {
 		fmt.Fprintf(&b, "EncryptionKey=%s\n", c.EncryptionKey)
 	}
+	writeSortedKeys(&b, c.ExtraSections["Imager"])
 	b.WriteString("\n[Ostree]\n")
 	fmt.Fprintf(&b, "Gpg=%t\n", c.EnableGpg)
+	writeSortedKeys(&b, c.ExtraSections["Ostree"])
+
+	var otherSecs []string
+	for sec, kv := range c.ExtraSections {
+		if len(kv) == 0 || sec == "AppImage" || sec == "Seeder.ExtraPackages" || managedMatrixKeys[sec] != nil {
+			continue
+		}
+		otherSecs = append(otherSecs, sec)
+	}
+	sort.Strings(otherSecs)
+	for _, sec := range otherSecs {
+		fmt.Fprintf(&b, "\n[%s]\n", sec)
+		writeSortedKeys(&b, c.ExtraSections[sec])
+	}
 	return b.String(), nil
+}
+
+func captureExtraSections(raw map[string]map[string]string) map[string]map[string]string {
+	var extra map[string]map[string]string
+	add := func(sec, k, v string) {
+		if extra == nil {
+			extra = make(map[string]map[string]string)
+		}
+		if extra[sec] == nil {
+			extra[sec] = make(map[string]string)
+		}
+		extra[sec][k] = v
+	}
+	for sec, kv := range raw {
+		if sec == "Seeder.ExtraPackages" {
+			continue
+		}
+		for k, v := range kv {
+			if sec == "AppImage" {
+				if !managedAppImageKeys[k] {
+					add(sec, k, v)
+				}
+				continue
+			}
+			if sec == "Seeder" && k == "UseLocalGitRepoInsideChroot" && raw["AppImage"]["LocalRepoPath"] != "" {
+				continue
+			}
+			if managed := managedMatrixKeys[sec]; managed != nil && managed[k] {
+				continue
+			}
+			add(sec, k, v)
+		}
+	}
+	return extra
 }
 
 // LoadConfig loads a matrixOS INI config (via matrixos/vector/lib/config)
@@ -982,6 +1217,7 @@ func LoadConfig(path string) (BuilderConfig, error) {
 		return cfg, fmt.Errorf("failed to parse config %s: %w", path, err)
 	}
 	applyAppImageSection(&cfg, raw["AppImage"])
+	cfg.ExtraSections = captureExtraSections(raw)
 	return cfg, nil
 }
 
@@ -999,6 +1235,16 @@ func setBool(dst *bool, sec map[string]string, key string) {
 
 func setPosInt(dst *int, sec map[string]string, key string) {
 	if n, err := strconv.Atoi(sec[key]); err == nil && n > 0 {
+		*dst = n
+	}
+}
+
+func setNonNegInt(dst *int, sec map[string]string, key string) {
+	v, ok := sec[key]
+	if !ok || strings.TrimSpace(v) == "" {
+		return
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
 		*dst = n
 	}
 }
@@ -1125,6 +1371,17 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 	setPosInt(&cfg.VMCPUs, sec, "VMCPUs")
 	setPosInt(&cfg.BootMemoryGiB, sec, "BootMemoryGiB")
 	setPosInt(&cfg.BootCPUs, sec, "BootCPUs")
+	setStr(&cfg.BootDisplayMode, sec, "BootDisplayMode", false)
+	setStr(&cfg.BootGPUModel, sec, "BootGPUModel", false)
+	setStr(&cfg.BootNetworkMode, sec, "BootNetworkMode", false)
+	setStr(&cfg.BootBridgeName, sec, "BootBridgeName", true)
+	setStr(&cfg.BootAudioBackend, sec, "BootAudioBackend", false)
+	setStr(&cfg.BootSharedDir, sec, "BootSharedDir", true)
+	setBool(&cfg.BootUSBTablet, sec, "BootUSBTablet")
+	setBool(&cfg.BootEnableTPM, sec, "BootEnableTPM")
+	setBool(&cfg.BootUseKVM, sec, "BootUseKVM")
+	setNonNegInt(&cfg.BootSSHPort, sec, "BootSSHPort")
+	setBool(&cfg.BootPersistWrites, sec, "BootPersistWrites")
 	setPosInt(&cfg.DiskSizeGiB, sec, "DiskSizeGiB")
 	setStr(&cfg.DiskCacheMode, sec, "DiskCacheMode", false)
 	setBool(&cfg.UseKVM, sec, "UseKVM")
@@ -1132,12 +1389,48 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 	setStr(&cfg.OutputDir, sec, "OutputDir", false)
 }
 
+// DefaultSessionConfigPath returns the per-user auto-saved session config path.
+func DefaultSessionConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return "", fmt.Errorf("cannot determine user config directory: %w", err)
+	}
+	return filepath.Join(dir, "matrixos", "builder-session.conf"), nil
+}
+
+// LoadSessionConfig loads an auto-saved session config if present.
+func LoadSessionConfig(path string) (BuilderConfig, bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return DefaultConfig(), false, nil
+		}
+		return DefaultConfig(), false, err
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return DefaultConfig(), false, err
+	}
+	return cfg, true, nil
+}
+
+// SaveSessionConfig writes session preferences atomically with mode 0600 and
+// strips EncryptionKey so secrets are never silently persisted on disk.
+func SaveSessionConfig(path string, cfg BuilderConfig) error {
+	sanitized := cfg
+	sanitized.EncryptionKey = ""
+	return saveConfig(path, sanitized, true, true)
+}
+
 // SaveConfig writes a portable INI profile (0600 when EncryptionKey is set).
 func SaveConfig(path string, cfg BuilderConfig) error {
-	if err := cfg.Validate("build"); err != nil {
+	return saveConfig(path, cfg, false, false)
+}
+
+func saveConfig(path string, cfg BuilderConfig, allowEmptyEncKey, forcePrivateMode bool) error {
+	if err := cfg.validate("build", allowEmptyEncKey); err != nil {
 		return err
 	}
-	dropIn, err := RenderDropInConf(cfg)
+	dropIn, err := renderDropInConf(cfg, allowEmptyEncKey)
 	if err != nil {
 		return err
 	}
@@ -1185,6 +1478,29 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	if cfg.BootCPUs > 0 {
 		fmt.Fprintf(&b, "BootCPUs=%d\n", cfg.BootCPUs)
 	}
+	if cfg.BootDisplayMode != "" {
+		fmt.Fprintf(&b, "BootDisplayMode=%s\n", cfg.BootDisplayMode)
+	}
+	if cfg.BootGPUModel != "" {
+		fmt.Fprintf(&b, "BootGPUModel=%s\n", cfg.BootGPUModel)
+	}
+	if cfg.BootNetworkMode != "" {
+		fmt.Fprintf(&b, "BootNetworkMode=%s\n", cfg.BootNetworkMode)
+	}
+	if cfg.BootBridgeName != "" {
+		fmt.Fprintf(&b, "BootBridgeName=%s\n", cfg.BootBridgeName)
+	}
+	if cfg.BootAudioBackend != "" {
+		fmt.Fprintf(&b, "BootAudioBackend=%s\n", cfg.BootAudioBackend)
+	}
+	if cfg.BootSharedDir != "" {
+		fmt.Fprintf(&b, "BootSharedDir=%s\n", cfg.BootSharedDir)
+	}
+	fmt.Fprintf(&b, "BootUSBTablet=%t\n", cfg.BootUSBTablet)
+	fmt.Fprintf(&b, "BootEnableTPM=%t\n", cfg.BootEnableTPM)
+	fmt.Fprintf(&b, "BootUseKVM=%t\n", cfg.BootUseKVM)
+	fmt.Fprintf(&b, "BootSSHPort=%d\n", cfg.BootSSHPort)
+	fmt.Fprintf(&b, "BootPersistWrites=%t\n", cfg.BootPersistWrites)
 	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
 	if err != nil {
 		return err
@@ -1194,9 +1510,10 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	fmt.Fprintf(&b, "UseKVM=%t\n", cfg.UseKVM)
 	fmt.Fprintf(&b, "CacheDir=%s\n", cfg.CacheDir)
 	fmt.Fprintf(&b, "OutputDir=%s\n", cfg.OutputDir)
+	writeSortedKeys(&b, cfg.ExtraSections["AppImage"])
 
 	mode := os.FileMode(0o644)
-	if cfg.EncryptionKey != "" {
+	if forcePrivateMode || cfg.EncryptionKey != "" {
 		mode = 0o600
 	}
 	dir := filepath.Dir(path)

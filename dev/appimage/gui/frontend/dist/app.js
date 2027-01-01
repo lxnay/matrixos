@@ -26,6 +26,9 @@
   let knownFlavors = [];
   let knownVariants = [];
   let extraPackagesByFlavor = {};
+  let loadedExtraSections = null;
+  let sessionSaveTimer = null;
+  let sessionInitialized = false;
   let imagerOptions = null;
   let seederOptions = null;
   let defaultBlReqId = 0;
@@ -266,12 +269,38 @@
       vmCPUs: readStrictKnobInt("vmCPUs", 0),
       bootMemoryGiB: readStrictKnobInt("bootMemoryGiB", -1, true),
       bootCPUs: readStrictKnobInt("bootCPUs", -1, true),
+      bootDisplayMode: $("bootDisplayMode").value,
+      bootGPUModel: $("bootGpuModel").value,
+      bootNetworkMode: $("bootNetworkMode").value,
+      bootBridgeName: $("bootBridgeName").value.trim(),
+      bootAudioBackend: $("bootAudioBackend").value,
+      bootSharedDir: $("bootSharedDir").value.trim(),
+      bootUSBTablet: $("bootUsbTablet").checked,
+      bootEnableTPM: $("bootEnableTPM").checked,
+      bootUseKVM: $("bootUseKVM").checked,
+      bootSSHPort: readStrictKnobInt("bootSSHPort", -1),
+      bootPersistWrites: !$("bootSnapshot").checked,
       diskSizeGiB: parseIntOr("diskSizeGiB", defaultDiskSizeGiB),
       diskCacheMode: $("unsafeDiskCache").checked ? "unsafe" : "writeback",
       useKVM: $("useKVM").checked,
       cacheDir: $("cacheDir").value.trim(),
       outputDir: $("outputDir").value.trim(),
+      extraSections: loadedExtraSections || undefined,
     };
+  }
+
+  function saveSessionNow() {
+    if (!sessionInitialized || !goApp() || !goApp().SaveSessionConfig) return;
+    goApp().SaveSessionConfig(readForm()).catch(() => {});
+  }
+
+  function scheduleSessionSave() {
+    if (!sessionInitialized) return;
+    if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = setTimeout(() => {
+      sessionSaveTimer = null;
+      saveSessionNow();
+    }, 400);
   }
 
   function collectExtraPackages() {
@@ -1013,6 +1042,18 @@
     $("vmCPUs").value = cfg.vmCPUs || defaultVMCPUs;
     $("bootMemoryGiB").value = cfg.bootMemoryGiB || defaultBootMemoryGiB;
     $("bootCPUs").value = cfg.bootCPUs || defaultBootCPUs;
+    $("bootDisplayMode").value = cfg.bootDisplayMode || "graphical";
+    $("bootGpuModel").value = cfg.bootGPUModel || "virtio-vga";
+    $("bootNetworkMode").value = cfg.bootNetworkMode || "user";
+    $("bootBridgeName").value = cfg.bootBridgeName || "virbr0";
+    $("bootAudioBackend").value = cfg.bootAudioBackend || "none";
+    $("bootSharedDir").value = cfg.bootSharedDir || "";
+    $("bootUsbTablet").checked = cfg.bootUSBTablet !== false;
+    $("bootEnableTPM").checked = !!cfg.bootEnableTPM;
+    $("bootUseKVM").checked = cfg.bootUseKVM !== false;
+    $("bootSSHPort").value = (cfg.bootSSHPort !== undefined && cfg.bootSSHPort !== null) ? String(cfg.bootSSHPort) : "2222";
+    $("bootSnapshot").checked = !cfg.bootPersistWrites;
+    loadedExtraSections = (cfg.extraSections && typeof cfg.extraSections === "object") ? cfg.extraSections : null;
     $("diskSizeGiB").value = cfg.diskSizeGiB || defaultDiskSizeGiB;
     $("unsafeDiskCache").checked = cfg.diskCacheMode === "unsafe";
     $("useKVM").checked = cfg.useKVM !== false;
@@ -1020,6 +1061,7 @@
     $("cacheDir").value = cfg.cacheDir || "";
     $("outputDir").value = cfg.outputDir || "";
     syncVMKnobs();
+    syncBootControls();
     syncOutputDirLabels();
     syncStageFlags();
   }
@@ -2056,6 +2098,7 @@
             if (target === "customDir") {
               inspectCustomProfile(picked);
             }
+            scheduleSessionSave();
           }
         } catch (err) {
           appendLineTo($("terminal"), `[error] ${err}`);
@@ -2073,6 +2116,7 @@
             refreshVariants(res.config.localRepoPath, res.config.onlyVariants, res.config.skipVariants),
           ]);
           applyForm(res.config);
+          saveSessionNow();
           appendLineTo($("terminal"), `[ui] Loaded configuration profile: ${res.path}`);
           refreshOutputImages();
           refreshCleanupUsage();
@@ -2085,8 +2129,12 @@
 
     $("btn-save").addEventListener("click", async () => {
       try {
-        const saved = await goApp().SaveConfigFile(readForm());
-        if (saved) appendLineTo($("terminal"), `[ui] Saved config to ${saved}`);
+        const cfg = readForm();
+        const saved = await goApp().SaveConfigFile(cfg);
+        if (saved) {
+          saveSessionNow();
+          appendLineTo($("terminal"), `[ui] Saved config to ${saved}`);
+        }
       } catch (err) {
         appendLineTo($("terminal"), `[error] Save failed: ${err}`);
       }
@@ -2094,6 +2142,7 @@
 
     const launchStage0 = async (action, cfg, fn) => {
       if (buildRunning || cleanRunning) return;
+      saveSessionNow();
       $("summary-card").hidden = true;
       setBuildRunning(true, action);
       try {
@@ -2366,6 +2415,7 @@
     });
     $("btn-boot-start").addEventListener("click", async () => {
       if (bootRunning || convertRunning || !qemuFound) return;
+      saveSessionNow();
       $("boot-summary").hidden = true;
       setBootRunning(true);
       try {
@@ -2477,7 +2527,19 @@
     document.addEventListener("visibilitychange", () => {
       if (resourceRefreshTimer !== null && !document.hidden) refreshLiveResources();
     });
-    window.addEventListener("beforeunload", stopResourceRefresh);
+    window.addEventListener("beforeunload", () => {
+      stopResourceRefresh();
+      if (sessionSaveTimer !== null) {
+        clearTimeout(sessionSaveTimer);
+        sessionSaveTimer = null;
+        saveSessionNow();
+      }
+    });
+    document.addEventListener("change", (ev) => {
+      const target = ev && ev.target;
+      if (!target || target.type === "password" || target.closest("#tab-flash, #tab-cleanup")) return;
+      scheduleSessionSave();
+    });
   }
 
   async function init() {
@@ -2492,8 +2554,9 @@
       }).catch(() => {});
     }
     try {
+      const loadCfg = goApp().LoadSessionConfig ? goApp().LoadSessionConfig() : goApp().DefaultConfig();
       const [cfg, pf, status, imgOpts, seedOpts] = await Promise.all([
-        goApp().DefaultConfig(),
+        loadCfg,
         goApp().Preflight(),
         goApp().GetStatus(),
         goApp().GetImagerOptions ? goApp().GetImagerOptions() : Promise.resolve(null),
@@ -2519,6 +2582,7 @@
       setHostLimits(pf);
       applyForm(cfg);
       renderPreflight(pf);
+      sessionInitialized = true;
       setBuildRunning(status.running, status.action);
       refreshOutputImages();
       refreshUSBDevices();
