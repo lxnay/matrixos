@@ -951,6 +951,17 @@ func (r *Stage0Runner) setActiveShare(cfgShare string, writeLine func(string)) {
 	r.mu.Unlock()
 }
 
+func (r *Stage0Runner) clearActiveShare() {
+	r.mu.Lock()
+	if r.graceTimer != nil {
+		r.graceTimer.Stop()
+		r.graceTimer = nil
+	}
+	r.cfgShare = ""
+	r.writeLineFn = nil
+	r.mu.Unlock()
+}
+
 func (r *Stage0Runner) wasStopRequested() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1477,16 +1488,24 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 	result.LogFile = prep.logPath
 
 	var logMu sync.Mutex
+	logClosed := false
 	writeLine := func(line string) {
 		logMu.Lock()
-		_, _ = io.WriteString(prep.logF, line+"\n")
+		if !logClosed {
+			_, _ = io.WriteString(prep.logF, line+"\n")
+		}
 		logMu.Unlock()
 		if onLine != nil {
 			onLine(line)
 		}
 	}
+	defer func() {
+		r.clearActiveShare()
+		logMu.Lock()
+		logClosed = true
+		logMu.Unlock()
+	}()
 	r.setActiveShare(prep.cfgShare, writeLine)
-	defer r.setActiveShare("", nil)
 
 	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
 	if err != nil {
