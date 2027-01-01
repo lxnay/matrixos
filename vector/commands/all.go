@@ -42,6 +42,7 @@ type AllCommand struct {
 	fs *flag.FlagSet
 
 	// Flags
+	forceAll        bool
 	forceSeeds      bool
 	forceRelease    bool
 	onlyImages      bool
@@ -118,6 +119,8 @@ func (c *AllCommand) Init(args []string) error {
 func (c *AllCommand) parseArgs(args []string) error {
 	c.fs = flag.NewFlagSet("all", flag.ContinueOnError)
 
+	c.fs.BoolVar(&c.forceAll, "force", false,
+		"Force fresh rebuild of seeds, releases, and images (shorthand for --force-seeds --force-release --force-images; cannot be combined with --resume)")
 	c.fs.BoolVar(&c.forceSeeds, "force-seeds", false,
 		"Force fresh rebuild of targeted seed chroots (cannot be combined with --resume)")
 	c.fs.BoolVar(&c.forceRelease, "force-release", false,
@@ -168,8 +171,16 @@ func (c *AllCommand) parseArgs(args []string) error {
 		return err
 	}
 
+	if c.forceAll {
+		c.forceSeeds = true
+		c.forceRelease = true
+		c.forceImages = true
+	}
 	if c.buildID == "" {
 		return fmt.Errorf("build ID cannot be empty")
+	}
+	if c.forceAll && c.resumeSeeders {
+		return fmt.Errorf("--force and --resume cannot be used together")
 	}
 	if c.forceSeeds && c.resumeSeeders {
 		return fmt.Errorf("--force-seeds and --resume cannot be used together")

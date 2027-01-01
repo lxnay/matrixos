@@ -570,3 +570,20 @@ func TestAllVariantFilterFlagsForwardedToReleases(t *testing.T) {
 		}
 	}
 }
+
+func TestAllForceFlag(t *testing.T) {
+	cmd := NewAllCommand()
+	if err := cmd.parseArgs([]string{"--force"}); err != nil {
+		t.Fatalf("parseArgs(--force) failed: %v", err)
+	}
+	if !cmd.forceAll || !cmd.forceSeeds || !cmd.forceRelease || !cmd.forceImages {
+		t.Fatalf("expected --force to set all force flags, got forceAll=%v seeds=%v release=%v images=%v",
+			cmd.forceAll, cmd.forceSeeds, cmd.forceRelease, cmd.forceImages)
+	}
+
+	cmd2 := NewAllCommand()
+	err := cmd2.parseArgs([]string{"--force", "--resume"})
+	if err == nil || !strings.Contains(err.Error(), "--force and --resume cannot be used together") {
+		t.Fatalf("expected --force + --resume error, got: %v", err)
+	}
+}
