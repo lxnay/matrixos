@@ -16,6 +16,7 @@
   let swtpmAvailable = false;
   let bridgeHelperPath = "";
   let buildRunning = false;
+  let buildStopping = false;
   let cleanRunning = false;
   let stage0Action = "";
   let cachedChroots = [];
@@ -1113,6 +1114,7 @@
     $("btn-build").title = missingHint;
     $("btn-check").title = missingHint;
     $("btn-stop").disabled = !buildRunning;
+    $("btn-stop").textContent = buildRunning && buildStopping ? "Force Stop" : "Stop";
     $("btn-clean-stop").disabled = !cleanRunning;
     $("btn-wipe-cache").disabled = busy;
     $("btn-chroot-refresh").disabled = busy;
@@ -1149,8 +1151,11 @@
     } else {
       buildRunning = running;
       stage0Action = running ? action : "";
-      if (!running) cleanRunning = false;
-      $("run-state").textContent = running ? `Running: ${action}` : "Idle";
+      if (!running) {
+        cleanRunning = false;
+        buildStopping = false;
+      }
+      $("run-state").textContent = running ? (buildStopping ? "Stopping…" : `Running: ${action}`) : "Idle";
       $("clean-state").textContent = running ? `Busy (${action})` : "Idle";
     }
     renderChrootSelect();
@@ -1853,6 +1858,13 @@
     if (rt()) {
       rt().EventsOn("terminal:line", (l) => appendLineTo($("terminal"), l, $("autoscroll").checked));
       rt().EventsOn("run:status", (s) => setBuildRunning(s.running, s.action));
+      rt().EventsOn("run:stopping", () => {
+        if (buildRunning) {
+          buildStopping = true;
+          $("run-state").textContent = "Stopping…";
+          syncStage0Controls();
+        }
+      });
       rt().EventsOn("run:complete", showBuildSummary);
 
       rt().EventsOn("testvm:line", (l) => appendLineTo($("boot-terminal"), l));

@@ -918,16 +918,23 @@ func listArtifacts(outDir string) []ArtifactInfo {
 
 // Stage0Runner executes one Stage 0 MicroVM run at a time and streams output.
 type Stage0Runner struct {
-	mu      sync.Mutex
-	running bool
-	action  string
-	cancel  context.CancelFunc
-	assets  AssetPaths
+	mu            sync.Mutex
+	running       bool
+	action        string
+	cancel        context.CancelFunc
+	cfgShare      string
+	stopRequested bool
+	graceTimer    *time.Timer
+	writeLineFn   func(string)
+	graceTimeout  time.Duration
+	assets        AssetPaths
 }
+
+const defaultGracefulStopTimeout = 35 * time.Second
 
 // NewStage0Runner creates a new Stage0Runner using resolved runtime assets.
 func NewStage0Runner(assets AssetPaths) *Stage0Runner {
-	return &Stage0Runner{assets: assets}
+	return &Stage0Runner{assets: assets, graceTimeout: defaultGracefulStopTimeout}
 }
 
 // IsRunning reports whether a run is currently active.
@@ -937,10 +944,103 @@ func (r *Stage0Runner) IsRunning() (bool, string) {
 	return r.running, r.action
 }
 
-// Stop cancels the currently running Stage 0 VM, if any.
-func (r *Stage0Runner) Stop() {
+func (r *Stage0Runner) setActiveShare(cfgShare string, writeLine func(string)) {
+	r.mu.Lock()
+	r.cfgShare = cfgShare
+	r.writeLineFn = writeLine
+	r.mu.Unlock()
+}
+
+func (r *Stage0Runner) wasStopRequested() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopRequested
+}
+
+func writeStopRequestedMarker(cfgShare string) error {
+	target := filepath.Join(cfgShare, "stop-requested")
+	tmp, err := os.CreateTemp(cfgShare, ".stop-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	_ = tmp.Close()
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// Stop requests a graceful Stage 0 shutdown on the first call during a build
+// (allowing Stage 1 to sync/clear nosync dirty markers and unmount /workspace),
+// escalating to immediate QEMU termination after the grace timeout or on a
+// second Stop call (Force Stop).
+func (r *Stage0Runner) Stop() (graceful bool) {
 	r.mu.Lock()
 	cancel := r.cancel
+	action := r.action
+	cfgShare := r.cfgShare
+	alreadyRequested := r.stopRequested
+	writeLine := r.writeLineFn
+	timeout := r.graceTimeout
+	if timeout <= 0 {
+		timeout = defaultGracefulStopTimeout
+	}
+	if cancel == nil {
+		r.mu.Unlock()
+		return false
+	}
+	if action == "build" && cfgShare != "" && !alreadyRequested {
+		if err := writeStopRequestedMarker(cfgShare); err == nil {
+			r.stopRequested = true
+			r.graceTimer = time.AfterFunc(timeout, func() {
+				r.mu.Lock()
+				c := r.cancel
+				wl := r.writeLineFn
+				r.graceTimer = nil
+				r.mu.Unlock()
+				if wl != nil {
+					wl("[host] Graceful stop timed out; force-stopping Stage 0 VM...")
+				}
+				if c != nil {
+					c()
+				}
+			})
+			r.mu.Unlock()
+			if writeLine != nil {
+				writeLine("[host] Graceful stop requested (waiting for clean chroot sync & unmount; click Force Stop to terminate immediately)...")
+			}
+			return true
+		}
+	}
+	if r.graceTimer != nil {
+		r.graceTimer.Stop()
+		r.graceTimer = nil
+	}
+	r.stopRequested = true
+	r.mu.Unlock()
+	if alreadyRequested && writeLine != nil {
+		writeLine("[host] Force-stopping Stage 0 VM...")
+	}
+	cancel()
+	return false
+}
+
+// ForceStop immediately cancels the running Stage 0 VM without waiting for the
+// graceful stop timeout.
+func (r *Stage0Runner) ForceStop() {
+	r.mu.Lock()
+	cancel := r.cancel
+	if r.graceTimer != nil {
+		r.graceTimer.Stop()
+		r.graceTimer = nil
+	}
+	r.stopRequested = true
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -958,13 +1058,23 @@ func (r *Stage0Runner) tryStart(ctx context.Context, action string) (context.Con
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	r.running, r.action, r.cancel = true, action, cancel
+	r.cfgShare, r.stopRequested, r.writeLineFn = "", false, nil
+	if r.graceTimer != nil {
+		r.graceTimer.Stop()
+		r.graceTimer = nil
+	}
 	return runCtx, cancel, true
 }
 
 func (r *Stage0Runner) finish(cancel context.CancelFunc) {
 	cancel()
 	r.mu.Lock()
+	if r.graceTimer != nil {
+		r.graceTimer.Stop()
+		r.graceTimer = nil
+	}
 	r.running, r.action, r.cancel = false, "", nil
+	r.cfgShare, r.stopRequested, r.writeLineFn = "", false, nil
 	r.mu.Unlock()
 }
 
@@ -1375,6 +1485,8 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 			onLine(line)
 		}
 	}
+	r.setActiveShare(prep.cfgShare, writeLine)
+	defer r.setActiveShare("", nil)
 
 	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
 	if err != nil {
@@ -1403,7 +1515,8 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 	if hasSpace {
 		_ = saveWorkspaceSpaceSnapshot(cfg.CacheDir, lastSpace)
 	}
-	finalizeRunResult(&result, start, cfg.OutputDir, runCtx.Err() != nil, gotSentinel, code, waitErr)
+	cancelled := runCtx.Err() != nil || (r.wasStopRequested() && gotSentinel && code == 130)
+	finalizeRunResult(&result, start, cfg.OutputDir, cancelled, gotSentinel, code, waitErr)
 	return result
 }
 

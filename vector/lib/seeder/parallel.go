@@ -625,14 +625,30 @@ func seedWorker(ctx context.Context, sw *seedWorkerOpts) error {
 		ChrootDir:   chrootDir,
 		Info:        info,
 		SysProcAttr: sysProcAttr,
+		Ctx:         ctx,
 	}
 	if sysProcAttr == nil {
 		seedOpts.MaxProcs = opts.MaxProcsPerWorker
 		seedOpts.MaxMemGiB = opts.MaxMemGiBPerWorker
 	}
-	if err := sd.Seed(seedOpts); err != nil {
+	seedDone := make(chan struct{})
+	if opts.PushCleanup != nil {
+		opts.PushCleanup(func() {
+			timer := time.NewTimer(20 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-seedDone:
+			case <-timer.C:
+			}
+		})
+	}
+	seedErr := func() error {
+		defer close(seedDone)
+		return sd.Seed(seedOpts)
+	}()
+	if seedErr != nil {
 		return fmt.Errorf(
-			"[%s] chroot execution failed: %w", info.Name, err,
+			"[%s] chroot execution failed: %w", info.Name, seedErr,
 		)
 	}
 

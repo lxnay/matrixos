@@ -154,7 +154,7 @@ func (a *App) shutdown(_ context.Context) {
 	if cancel != nil {
 		cancel()
 	}
-	a.StopBuild()
+	a.runner.ForceStop()
 	a.StopFlash()
 	a.StopTestVM()
 	a.StopConvert()
@@ -756,9 +756,12 @@ func (a *App) CleanForCompileFlagsChange(cfg BuilderConfig) error {
 	return wipeWorkspaceCacheFile(cfg.CacheDir, true)
 }
 
-// StopBuild cancels the active Stage 0 run.
+// StopBuild requests a graceful Stage 0 shutdown on the first call during a build,
+// escalating to immediate termination on a second call or after the grace timeout.
 func (a *App) StopBuild() {
-	a.runner.Stop()
+	if a.runner.Stop() {
+		a.emit("run:stopping", true)
+	}
 }
 
 // ListUSBDevices returns removable non-OS USB whole disks.

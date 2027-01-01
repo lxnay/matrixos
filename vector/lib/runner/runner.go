@@ -3,12 +3,14 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // InUserNSEnvVar marks a process that has already re-executed into an
@@ -124,6 +126,8 @@ type Cmd struct {
 	Stdout      io.Writer
 	Stderr      io.Writer
 	SysProcAttr *syscall.SysProcAttr // optional process attributes (e.g. UseCgroupFD)
+	Ctx         context.Context      // optional context; cancelled sends SIGTERM then SIGKILL after CancelGrace
+	CancelGrace time.Duration        // wait duration between SIGTERM and SIGKILL (default 15s)
 }
 
 // Func is the canonical function type for executing an external command.
@@ -137,8 +141,23 @@ type Func func(cmd *Cmd) error
 // Tests can replace the default with a mock to avoid real process execution.
 type OutputFunc func(cmd *Cmd) ([]byte, error)
 
+const defaultCancelGrace = 15 * time.Second
+
 func buildExecCmd(c *Cmd) *exec.Cmd {
-	cmd := exec.Command(c.Name, c.Args...)
+	var cmd *exec.Cmd
+	if c.Ctx != nil {
+		cmd = exec.CommandContext(c.Ctx, c.Name, c.Args...)
+		cmd.Cancel = func() error {
+			return cmd.Process.Signal(syscall.SIGTERM)
+		}
+		grace := c.CancelGrace
+		if grace <= 0 {
+			grace = defaultCancelGrace
+		}
+		cmd.WaitDelay = grace
+	} else {
+		cmd = exec.Command(c.Name, c.Args...)
+	}
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
 	cmd.Stdin = c.Stdin
@@ -279,5 +298,7 @@ var ChrootRun ChrootRunFunc = func(c *ChrootCmd) error {
 		Stdout:      c.Stdout,
 		Stderr:      c.Stderr,
 		SysProcAttr: c.SysProcAttr,
+		Ctx:         c.Ctx,
+		CancelGrace: c.CancelGrace,
 	})
 }

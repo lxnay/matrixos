@@ -955,3 +955,35 @@ EOF
         [[ "${output}" == *"invalid ONLY_RELEASES"* ]]
     done
 }
+
+@test "_exec_cancellable_stage1 sends SIGTERM and lets trap run on stop-requested" {
+    STOP_REQUESTED_FILE="${TMPDIR_TEST}/stop-requested"
+    local ready="${TMPDIR_TEST}/ready"
+    local cleaned="${TMPDIR_TEST}/cleaned"
+    local child="${TMPDIR_TEST}/child.sh"
+    cat > "${child}" <<EOF
+#!/bin/bash
+trap 'touch "${cleaned}"; exit 0' TERM
+touch "${ready}"
+while true; do
+    sleep 0.1
+done
+EOF
+    chmod +x "${child}"
+
+    (
+        for _ in $(seq 1 50); do
+            if [[ -f "${ready}" ]]; then
+                touch "${STOP_REQUESTED_FILE}"
+                exit 0
+            fi
+            sleep 0.05
+        done
+    ) &
+    local trigger_pid="${!}"
+
+    run _exec_cancellable_stage1 "${child}"
+    wait "${trigger_pid}" || true
+    [ "${status}" -eq 130 ]
+    [ -f "${cleaned}" ]
+}

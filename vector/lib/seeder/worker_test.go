@@ -2,6 +2,7 @@ package seeder
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
@@ -3108,5 +3110,68 @@ func TestRunInChroot_PropagatesCompileFlagsAndExtraPackages(t *testing.T) {
 	items["Seeder.ExtraPackages.22-kde"] = []string{"--depclean"}
 	if err := s.runInChroot(opts, "/bin/true", nil, false); err == nil {
 		t.Fatal("expected error for invalid ExtraPackages flag injection")
+	}
+}
+
+func TestSeedNoSyncClearsDirtyMarkerOnContextCancel(t *testing.T) {
+	chrootDir := t.TempDir()
+	cfg := workerTestConfig()
+	cfg.Items["Seeder.FsSync"] = []string{"false"}
+	cfg.Items["matrixOS.DefaultRoot"] = []string{"/matrixos"}
+	cfg.Items["matrixOS.OverlayGitRepo"] = []string{"https://example.com/overlay.git"}
+	cfg.Items["matrixOS.DefaultPrivateGitRepoPath"] = []string{"/private"}
+	cfg.Items["matrixOS.PrivateGitRepoPath"] = []string{"/srv/private"}
+	cfg.Items["matrixOS.Root"] = []string{"/srv/build/daily"}
+	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/build/.seeders_phases"}
+	cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
+	cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"weekly"}
+	cfg.Items["Seeder.DistfilesDir"] = []string{"/srv/distfiles"}
+	cfg.Items["Seeder.BinpkgsDir"] = []string{"/srv/binpkgs"}
+	cfg.Items["Seeder.SeedersDir"] = []string{"/matrixos/build/seeders"}
+
+	var dirtyDuringSeed bool
+	var gotCtx context.Context
+	sd := &Seeder{
+		SeederConfig: NewSeederConfig(cfg),
+		runner:       func(*runner.Cmd) error { return nil },
+		chrootRunner: func(cmd *runner.ChrootCmd) error {
+			gotCtx = cmd.Ctx
+			dirtyPath := filepath.Join(chrootDir, "build", ".seeders_phases", "seeder.nosync_dirty_00-bedrock")
+			dirtyDuringSeed = filesystems.FileExists(dirtyPath)
+			if cmd.Ctx == nil {
+				return fmt.Errorf("missing Ctx on ChrootCmd")
+			}
+			<-cmd.Ctx.Done()
+			return cmd.Ctx.Err()
+		},
+	}
+	sd.SetStdout(&bytes.Buffer{})
+	sd.SetStderr(&bytes.Buffer{})
+	dirtyPath, err := sd.SeederNoSyncDirtyFlagFile("00-bedrock", chrootDir)
+	if err != nil {
+		t.Fatalf("SeederNoSyncDirtyFlagFile: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+	err = sd.Seed(&SeedOptions{
+		ChrootDir: chrootDir,
+		Info:      SeederInfo{Name: "00-bedrock", ChrootChrootExec: "/bin/sleep"},
+		Ctx:       ctx,
+	})
+	if err == nil {
+		t.Fatal("expected cancellation error from Seed()")
+	}
+	if gotCtx == nil {
+		t.Fatal("expected Ctx to be forwarded to chrootRunner")
+	}
+	if !dirtyDuringSeed {
+		t.Error("expected dirty marker to exist during Seed()")
+	}
+	if filesystems.FileExists(dirtyPath) {
+		t.Error("expected dirty marker to be synced and cleared after context cancellation")
 	}
 }

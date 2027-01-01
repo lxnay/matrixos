@@ -1141,3 +1141,58 @@ func TestStageCustomProfileAndQemuShare(t *testing.T) {
 		t.Errorf("expected readonly hostcustom 9p share in %s", joined)
 	}
 }
+
+func TestStage0RunnerGracefulStopAndEscalation(t *testing.T) {
+	// First Stop during build writes stop-requested without cancelling; second Stop cancels immediately.
+	r := NewStage0Runner(AssetPaths{})
+	r.graceTimeout = 5 * time.Second
+	runCtx, cancel, ok := r.tryStart(context.Background(), "build")
+	if !ok {
+		t.Fatal("tryStart failed")
+	}
+	share := t.TempDir()
+	var lines []string
+	r.setActiveShare(share, func(s string) { lines = append(lines, s) })
+
+	if graceful := r.Stop(); !graceful {
+		t.Fatal("first Stop() should be graceful")
+	}
+	if runCtx.Err() != nil {
+		t.Fatal("first Stop() must not immediately cancel runCtx")
+	}
+	if _, err := os.Stat(filepath.Join(share, "stop-requested")); err != nil {
+		t.Fatalf("expected stop-requested marker: %v", err)
+	}
+	if graceful := r.Stop(); graceful {
+		t.Fatal("second Stop() must escalate immediately (graceful=false)")
+	}
+	if runCtx.Err() == nil {
+		t.Fatal("second Stop() must cancel runCtx")
+	}
+	r.finish(cancel)
+
+	// Grace timeout escalates automatically if VM does not exit.
+	r2 := NewStage0Runner(AssetPaths{})
+	r2.graceTimeout = 30 * time.Millisecond
+	ctx2, cancel2, ok := r2.tryStart(context.Background(), "build")
+	if !ok {
+		t.Fatal("tryStart(2) failed")
+	}
+	r2.setActiveShare(t.TempDir(), nil)
+	if !r2.Stop() {
+		t.Fatal("expected graceful stop on r2")
+	}
+	select {
+	case <-ctx2.Done():
+	case <-time.After(1 * time.Second):
+		t.Fatal("grace timer did not cancel ctx2")
+	}
+	r2.finish(cancel2)
+
+	// Clean exit with code 130 after stopRequested maps to cancelled.
+	var res RunResult
+	finalizeRunResult(&res, time.Now(), t.TempDir(), true, true, 130, nil)
+	if res.Success || res.ExitCode != 130 || res.Error != "operation cancelled" {
+		t.Fatalf("unexpected finalizeRunResult for graceful stop: %+v", res)
+	}
+}

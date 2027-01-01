@@ -3,6 +3,7 @@
 package seeder
 
 import (
+	"context"
 	"errors"
 	"io"
 	"syscall"
@@ -48,6 +49,7 @@ type SeedOptions struct {
 	Stdout      io.Writer
 	Stderr      io.Writer
 	SysProcAttr *syscall.SysProcAttr
+	Ctx         context.Context
 	// MaxProcs and MaxMemGiB provide soft resource limit fallbacks passed via
 	// SEEDER_MAX_PROCS / SEEDER_MAX_MEM_GIB when cgroups v2 are unavailable.
 	MaxProcs  int

@@ -14,6 +14,8 @@ CUSTOM_SHARE=/mnt/host-custom
 CUSTOM_MERGED=/run/matrixos-custom-profile
 WORKSPACE=/workspace
 MATRIXOS_DIR="${WORKSPACE}/matrixos"
+STOP_REQUESTED_FILE="${CFG_DIR}/stop-requested"
+STAGE1_PID=""
 
 # Parsed run.env values (strict allowlist; never sourced/evaled).
 ACTION=""
@@ -1193,19 +1195,49 @@ _export_artifacts() {
     _log "Exported ${count} artifact file(s) to host output directory."
 }
 
+_exec_cancellable_stage1() {
+    if [[ -e "${STOP_REQUESTED_FILE}" ]]; then
+        _log "Graceful stop requested before Stage 1 launch."
+        return 130
+    fi
+    "${@}" &
+    STAGE1_PID="${!}"
+    local stop_sent=false
+    while kill -0 "${STAGE1_PID}" 2>/dev/null; do
+        if [[ "${stop_sent}" != "true" ]] && [[ -e "${STOP_REQUESTED_FILE}" ]]; then
+            stop_sent=true
+            _log "Graceful stop requested; sending SIGTERM to Stage 1 (PID ${STAGE1_PID}) ..."
+            kill -TERM "${STAGE1_PID}" 2>/dev/null || true
+        fi
+        read -r -t 0.5 _ < /dev/null || true
+    done
+    local rc=0
+    wait "${STAGE1_PID}" || rc="${?}"
+    STAGE1_PID=""
+    if [[ "${stop_sent}" == "true" ]]; then
+        _log "Stage 1 stopped cleanly (exit ${rc})."
+        return 130
+    fi
+    return "${rc}"
+}
+
 _exec_stage1_build() {
     local args_str="${CLI_ARGS[*]:-}"
     if [[ "${SUBCMD}" == "all" ]]; then
         _log "Starting Stage 1: ./dev/build.sh${args_str:+ ${args_str}}"
-        ./dev/build.sh "${CLI_ARGS[@]}"
+        _exec_cancellable_stage1 ./dev/build.sh "${CLI_ARGS[@]}"
     else
         _log "Starting Stage 1: ./vector/vector build ${SUBCMD}${args_str:+ ${args_str}}"
-        ./vector/vector build "${SUBCMD}" "${CLI_ARGS[@]}"
+        _exec_cancellable_stage1 ./vector/vector build "${SUBCMD}" "${CLI_ARGS[@]}"
     fi
 }
 
 _run_build() {
     _sync_repo
+    if [[ -e "${STOP_REQUESTED_FILE}" ]]; then
+        _log "Graceful stop requested after repo sync."
+        exit 130
+    fi
     _apply_config_and_keys
     _build_cli_args
     if [[ -c /dev/hvc0 ]]; then
