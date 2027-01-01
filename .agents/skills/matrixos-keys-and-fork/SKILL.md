@@ -12,7 +12,7 @@ description: >-
 
 > **Secret handling rule:** Never read, print, copy, or commit anything under `private/`. It is gitignored and holds private signing keys.
 
-## 1. Fork Configuration (`conf/matrixos.conf` or `conf/matrixos.conf.d/`)
+## 1. Fork Configuration (`conf/matrixos.conf` or `conf/matrixos.conf.d/*.conf`)
 
 Keep local overrides in a gitignored drop-in (`conf/matrixos.conf.d/10-fork.conf`) or edit `conf/matrixos.conf` directly in your fork:
 

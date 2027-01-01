@@ -71,3 +71,9 @@ go test -race -count=3 ./vector/<pkg>
 **Known host-environment test caveats:**
 - Root-only tests (such as loop/mount integration tests) skip automatically when `os.Getuid() != 0`.
 - Report exact test outcomes transparently, including any pre-existing host-environment failures (never hide or gloss over failures).
+
+## Agent Skill Sync & Evaluation
+
+- **Every pass**: grep `.agents/skills/` for each changed command, flag, script option, config key, and path, and fix affected skills in the same change. Reviewer prompts must include this check.
+- **Static lint (automatic)**: `dev/skills_test.bats` verifies frontmatter `name`/`description`, the `README.md` skills table, referenced repo paths, relative links, `vector` commands/subcommands (against `vector --help`), `vector` flags (against `vector/commands/`), and repo script options. It only proves references exist, not that the workflow is right.
+- **Agent-as-judge (on demand, when adding or substantially changing a skill)**: launch two fresh subagents. The *performer* gets only the skill and a realistic user request, works in a throwaway checkout/dir, and must not run destructive, privileged, or networked steps (use `--dry-run`/`--help` where available). The *judge* gets the skill, the request, and the performer's transcript, and reports wrong commands/flags, missing prerequisites or safety steps, unnecessary steps, and places the performer had to guess, with `P0`/`P1`/`P2` severities. Fix the skill until the judge reports zero `P0`/`P1`.

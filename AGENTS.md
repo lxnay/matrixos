@@ -27,6 +27,7 @@ matrixOS is a Gentoo-based Linux distribution using OSTree for atomic upgrades. 
 6. **Iterative adversarial review & reproduce-first**: Every completed change requires fresh independent antagonistic review passes (including a Duplication & SSOT audit in every pass and subagent prompt) until **zero `P0` and zero `P1`** issues remain. For bugs/races, write a failing reproducer test first and keep it as a regression test.
 7. **Act decisively & verify on disk**: Implement clear, safe, non-destructive fixes directly without asking "Want me to…?". Confirm permission only for ambiguous design forks or destructive/irreversible actions (`git push`, wiping data, adding dependencies). Verify every referenced path directly on disk before reporting wrap-up state.
 8. **Git hygiene**: Keep commits small, focused, and stacked with messages explaining *why*. Do **not** run `git push` or rewrite published history unless explicitly instructed by the user.
+9. **Keep agent skills in sync (`P1` blocking)**: Any change to a `vector` command/flag, repo script option, config key, path, or workflow must grep `.agents/skills/` (and `README.md`'s Built-in Agent Skills table) and update every skill it affects — directly or inversely (e.g. a skill whose advice becomes wrong or incomplete). `dev/skills_test.bats` (run by `./dev/test.sh`) statically lints skills; see [review-and-verification.md](.agents/references/review-and-verification.md#agent-skill-sync--evaluation) for the on-demand agent-as-judge evaluation.
 
 ## Reference Guides (Read Before Editing Each Area)
 
