@@ -276,9 +276,11 @@ func TestRemountReadWriteIntegration(t *testing.T) {
 
 	tmpDir := t.TempDir()
 
-	// Mount a tmpfs.
-	if err := unix.Mount("tmpfs", tmpDir, "tmpfs", 0, "size=1M"); err != nil {
-		t.Fatalf("mount tmpfs: %v", err)
+	// Use ramfs instead of tmpfs: inside unshare -Urm, Linux records the outer
+	// init_user_ns UID for tmpfs, causing mount -o remount,rw (fsconfig) to fail
+	// with "Invalid uid". ramfs supports FS_USERNS_MOUNT with no uid option.
+	if err := unix.Mount("ramfs", tmpDir, "ramfs", 0, ""); err != nil {
+		t.Fatalf("mount ramfs: %v", err)
 	}
 	t.Cleanup(func() { unix.Unmount(tmpDir, 0) })
 

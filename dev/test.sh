@@ -54,6 +54,17 @@ if command -v go &>/dev/null; then
     (cd "${REPO_ROOT}" && go test ./dev/docker/... ./dev/appimage/stage0/...)
     (cd "${REPO_ROOT}/dev/appimage/gui" && go test ./...)
     echo
+
+    if [[ "$(id -u)" -ne 0 ]]; then
+        echo "=== Go userns integration tests (unshare -Urm) ==="
+        if command -v unshare &>/dev/null && unshare -Urm true 2>/dev/null; then
+            (cd "${REPO_ROOT}/vector" && unshare -Urm go test ./lib/filesystems -run '^Test(RemountReadWriteIntegration|Move_(File|Dir)CrossDeviceReal)$')
+            (cd "${REPO_ROOT}/vector" && unshare -Urm go test ./lib/ostree -run '^Test(DeployIntegration|PatchGpgHomeDir)$')
+        else
+            echo "SKIP: unshare -Urm unavailable; skipping uid=0/mount integration tests"
+        fi
+        echo
+    fi
 else
     echo "SKIP: go not found in PATH"
     echo

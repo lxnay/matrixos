@@ -183,6 +183,9 @@ EOF
 }
 
 @test "install: _check_or_configure_workspace_dirs detects unwritable directory in check mode" {
+    if [ "$(id -u)" -eq 0 ]; then
+        skip "root bypasses DAC write checks on 0555 directories"
+    fi
     local cur_uid
     cur_uid=$(id -u)
     mkdir -p "${MATRIXOS_DEV_DIR}/locks"
@@ -194,6 +197,9 @@ EOF
 }
 
 @test "install: _check_or_configure_workspace_dirs detects unwritable release dirs in check mode" {
+    if [ "$(id -u)" -eq 0 ]; then
+        skip "root bypasses DAC write checks on 0555 directories"
+    fi
     local cur_uid
     cur_uid=$(id -u)
     local rel_dir=""
