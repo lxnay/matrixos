@@ -26,12 +26,20 @@ params_lib.get_chroot_date() {
         subdaily)
             local today chroots_dir d name suffix num max=0 next
             today="$(date +%Y%m%d)"
-            chroots_dir="${SEEDER_CHROOTS_DIR:-${MATRIXOS_DEV_DIR:-}/out/seeder/chroots}"
+            if [ -n "${SEEDER_CHROOTS_DIR:-}" ]; then
+                chroots_dir="${SEEDER_CHROOTS_DIR}"
+            elif [ -n "${MATRIXOS_DEV_DIR:-}" ]; then
+                chroots_dir="${MATRIXOS_DEV_DIR%/}/out/seeder/chroots"
+            else
+                echo "params_lib.get_chroot_date: SEEDER_CHROOTS_DIR or MATRIXOS_DEV_DIR must be set for subdaily cadence" >&2
+                return 1
+            fi
             if [ -d "${chroots_dir}" ]; then
                 for d in "${chroots_dir%/}"/*-"${today}".[0-9][0-9]; do
-                    [ -d "${d}" ] || continue
+                    [ -d "${d}" ] && [ ! -L "${d}" ] || continue
                     name="$(basename "${d}")"
-                    suffix="${name##*.}"
+                    [[ "${name}" =~ ^.+-${today}\.([0-9]{2})$ ]] || continue
+                    suffix="${BASH_REMATCH[1]}"
                     num=$((10#${suffix}))
                     if [ "${num}" -gt "${max}" ]; then
                         max="${num}"

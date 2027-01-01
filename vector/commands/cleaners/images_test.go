@@ -243,6 +243,7 @@ func TestImageFileNamePattern(t *testing.T) {
 		"random_file.txt",
 		"matrixos_amd64_dev_server-2026031.img.xz",
 		"matrixos_amd64_dev_server-20260320.1.img.xz",
+		"matrixos_amd64_dev_server-20260320.img.zst.tmp",
 		"something_else-20260320.img.xz",
 		"matrixos_amd64_dev_server-20260320.txt",
 	}

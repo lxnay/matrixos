@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -175,14 +174,7 @@ func (c *SeedsCommand) runSeeds() error {
 	if cadence, err := scfg.SeedsVersioningCadence(); err != nil {
 		return fmt.Errorf("failed to read seeds versioning cadence: %w", err)
 	} else if cadence == "subdaily" {
-		devDir, err := scfg.DevDir()
-		if err != nil {
-			return fmt.Errorf("failed to read dev dir: %w", err)
-		}
-		chrootsDir := filepath.Join(devDir, "out", "seeder", "chroots")
-		c.chrootDate, err = seeder.ResolveSubdailyChrootDate(
-			chrootsDir, time.Now().Format("20060102"), c.resume && !c.force,
-		)
+		c.chrootDate, err = scfg.ResolveRunSubdailyChrootDate(c.resume && !c.force)
 		if err != nil {
 			return fmt.Errorf("failed to resolve subdaily chroot date: %w", err)
 		}

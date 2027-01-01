@@ -278,7 +278,7 @@ func (s *Seeder) parseParamsVariables(name, paramsPath string) (*SeederParams, e
 	script := scriptBuf.String()
 
 	env := os.Environ()
-	env, err = s.generateSharedEnvVars(env)
+	env, err = s.generateSharedEnvVarsForMode(env, true)
 	if err != nil {
 		return nil, err
 	}
@@ -540,20 +540,36 @@ func ResolveSubdailyChrootDate(chrootsDir, today string, resume bool) (string, e
 	return fmt.Sprintf("%s.%02d", today, maxNN+1), nil
 }
 
-func (s *Seeder) resolveSubdailyDate() (string, error) {
+// ChrootsDir returns the host directory containing seeder chroots.
+func (s *SeederConfig) ChrootsDir() (string, error) {
+	devDir, err := s.DevDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(devDir, "out", "seeder", "chroots"), nil
+}
+
+// ResolveRunSubdailyChrootDate resolves the subdaily YYYYMMDD.NN version for
+// the configured chroots directory using today's date.
+func (s *SeederConfig) ResolveRunSubdailyChrootDate(resume bool) (string, error) {
+	chrootsDir, err := s.ChrootsDir()
+	if err != nil {
+		return "", err
+	}
+	return ResolveSubdailyChrootDate(chrootsDir, time.Now().Format("20060102"), resume)
+}
+
+func (s *Seeder) resolveSubdailyDate(discovery bool) (string, error) {
 	if s.chrootDate != "" {
 		return s.chrootDate, nil
 	}
+	if discovery {
+		// Discovery callers (releases, janitor, enter) only scan existing chroots;
+		// use resume=true so an existing .99 never triggers an overflow error.
+		return s.ResolveRunSubdailyChrootDate(true)
+	}
 	s.subdailyDateOnce.Do(func() {
-		devDir, err := s.DevDir()
-		if err != nil {
-			s.subdailyDateErr = err
-			return
-		}
-		chrootsDir := filepath.Join(devDir, "out", "seeder", "chroots")
-		s.subdailyDate, s.subdailyDateErr = ResolveSubdailyChrootDate(
-			chrootsDir, time.Now().Format("20060102"), s.resume,
-		)
+		s.subdailyDate, s.subdailyDateErr = s.ResolveRunSubdailyChrootDate(s.resume)
 	})
 	return s.subdailyDate, s.subdailyDateErr
 }
@@ -567,6 +583,10 @@ func (s *Seeder) resolveSubdailyDate() (string, error) {
 //   - For outside-of-chroot paths, values must be used only via prepper.sh and not passed
 //     into the chroot.
 func (s *Seeder) generateSharedEnvVars(env []string) ([]string, error) {
+	return s.generateSharedEnvVarsForMode(env, false)
+}
+
+func (s *Seeder) generateSharedEnvVarsForMode(env []string, discovery bool) ([]string, error) {
 	seederPhasesStateDir, err := s.PhasesStateDir()
 	if err != nil {
 		return nil, err
@@ -612,7 +632,7 @@ func (s *Seeder) generateSharedEnvVars(env []string) ([]string, error) {
 		"DEFAULT_PRIVATE_GIT_REPO_PATH="+defaultGitRepoPath,
 	)
 	if seedsVersioningCadence == "subdaily" {
-		subdailyDate, err := s.resolveSubdailyDate()
+		subdailyDate, err := s.resolveSubdailyDate(discovery)
 		if err != nil {
 			return nil, err
 		}

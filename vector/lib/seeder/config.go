@@ -388,6 +388,18 @@ func (s *Seeder) GitRepo() (string, error) {
 	return s.configItem("matrixOS.GitRepo")
 }
 
+// ValidateSeedsVersioningCadence checks that v is a supported seed versioning cadence.
+func ValidateSeedsVersioningCadence(v string) error {
+	switch v {
+	case "daily", "subdaily", "weekly", "monthly":
+		return nil
+	default:
+		return fmt.Errorf(
+			"invalid Seeder.SeedsVersioningCadence %q: must be daily, subdaily, weekly, or monthly", v,
+		)
+	}
+}
+
 // SeedsVersioningCadence returns the configured seed versioning cadence.
 // Valid values are "daily", "subdaily", "weekly", or "monthly".
 // If the value is not set, it defaults to "weekly".
@@ -399,12 +411,8 @@ func (s *SeederConfig) SeedsVersioningCadence() (string, error) {
 	if v == "" {
 		return "weekly", nil
 	}
-	switch v {
-	case "daily", "subdaily", "weekly", "monthly":
-		return v, nil
-	default:
-		return "", fmt.Errorf(
-			"invalid Seeder.SeedsVersioningCadence %q: must be daily, subdaily, weekly, or monthly", v,
-		)
+	if err := ValidateSeedsVersioningCadence(v); err != nil {
+		return "", err
 	}
+	return v, nil
 }

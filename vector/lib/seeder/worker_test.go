@@ -3247,4 +3247,23 @@ func TestGenerateSharedEnvVars_PinsSubdailyChrootDate(t *testing.T) {
 	if !slices.Contains(env2, want) {
 		t.Fatalf("expected pinned %s in env2, got %v", want, env2)
 	}
+
+	// Discovery mode (releases/janitor/enter) must not fail with overflow at .99.
+	if err := os.MkdirAll(filepath.Join(chroots, "server-"+today+".99"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sdDisc, err := NewSeeder(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envDisc, err := sdDisc.generateSharedEnvVarsForMode(nil, true)
+	if err != nil {
+		t.Fatalf("discovery generateSharedEnvVarsForMode failed at .99: %v", err)
+	}
+	if !slices.Contains(envDisc, "SEEDER_CHROOT_DATE="+today+".99") {
+		t.Fatalf("expected discovery mode to reuse .99, got %v", envDisc)
+	}
+	if _, err := sdDisc.generateSharedEnvVarsForMode(nil, false); err == nil {
+		t.Fatal("expected non-discovery mode to error on overflow at .99")
+	}
 }

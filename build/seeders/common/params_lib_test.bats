@@ -74,7 +74,13 @@ teardown() {
     [ "$status" -eq 0 ]
     [ "$output" = "20250611.01" ]
 
-    mkdir -p "${tmp_chroots}/bedrock-20250611.01" "${tmp_chroots}/gnome-20250611.09"
+    mkdir -p "${tmp_chroots}/bedrock-20250611.01" "${tmp_chroots}/gnome-20250611.08"
+    ln -s "${tmp_chroots}/gnome-20250611.08" "${tmp_chroots}/symlink-20250611.50"
+    run params_lib.get_chroot_date
+    [ "$status" -eq 0 ]
+    [ "$output" = "20250611.09" ]
+
+    mkdir -p "${tmp_chroots}/gnome-20250611.09"
     run params_lib.get_chroot_date
     [ "$status" -eq 0 ]
     [ "$output" = "20250611.10" ]
@@ -83,6 +89,11 @@ teardown() {
     run params_lib.get_chroot_date
     [ "$status" -eq 1 ]
     [[ "$output" == *"overflow"* ]]
+
+    SEEDER_CHROOT_DATE="20250611"
+    run params_lib.get_chroot_date
+    [ "$status" -eq 0 ]
+    [ "$output" = "20250611" ]
 
     SEEDER_CHROOT_DATE="20250611.03"
     run params_lib.get_chroot_date
@@ -93,6 +104,10 @@ teardown() {
     run params_lib.get_chroot_date
     [ "$status" -eq 1 ]
     [[ "$output" == *"invalid"* ]]
+
+    unset SEEDER_CHROOT_DATE SEEDER_CHROOTS_DIR MATRIXOS_DEV_DIR
+    run params_lib.get_chroot_date
+    [ "$status" -eq 1 ]
 }
 
 @test "get_chroot_date invalid cadence fails" {

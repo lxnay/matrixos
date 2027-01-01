@@ -12,6 +12,7 @@ import (
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/ostree"
+	"matrixos/vector/lib/seeder"
 )
 
 // Prompter provides interactive input prompting with validation.
@@ -237,6 +238,9 @@ func (c *BaseCommand) initBaseConfig() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 	if cadence := strings.TrimSpace(os.Getenv("SEEDER_DATE_CADENCE")); cadence != "" {
+		if err := seeder.ValidateSeedsVersioningCadence(cadence); err != nil {
+			return err
+		}
 		if err := cfg.AddOverlay(map[string][]string{
 			"Seeder.SeedsVersioningCadence": {cadence},
 		}); err != nil {
