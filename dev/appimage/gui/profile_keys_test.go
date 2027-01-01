@@ -126,6 +126,8 @@ func TestValidatePublicCertFile_RefusesPrivateKeys(t *testing.T) {
 		"fake.pem":          pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: derPriv}),
 		"relabelled.pem":    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derPriv}),
 		"trailing-junk.pem": append(append([]byte{}, pemCert...), []byte("-----BEGIN PRIVATE KEY-----\ntruncated")...),
+		"leading-priv.pem":  append([]byte("-----BEGIN PRIVATE KEY-----\ntruncated\n"), pemCert...),
+		"interleaved.pem":   append(append(append([]byte{}, pemCert...), []byte("secret-bytes\n")...), pemCert...),
 		"fake-pubkey.pem":   pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: derPriv}),
 		"fake.der":          derPriv,
 		"esl.esl":           derCert,
@@ -243,5 +245,43 @@ SecureBootKekPublicKey = secureboot/keys/KEK/KEK.der
 	}
 	if _, err := os.Lstat(filepath.Join(partialDest, "matrixos-secureboot-cert.pem")); !os.IsNotExist(err) {
 		t.Errorf("first cert should not be left behind on failed export, got err=%v", err)
+	}
+
+	// Arbitrary PEM headers must be stripped in exported output.
+	block, _ := pem.Decode(pemCert)
+	hdrCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{"X-Leak": "secret"}, Bytes: block.Bytes})
+	if err := os.WriteFile(dbPem, hdrCert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sanitizedDest := t.TempDir()
+	if _, err := ExportSecureBootCerts(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: priv}, sanitizedDest); err != nil {
+		t.Fatalf("ExportSecureBootCerts header strip: %v", err)
+	}
+	gotPem, err := os.ReadFile(filepath.Join(sanitizedDest, "matrixos-secureboot-cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(gotPem), "X-Leak") || strings.Contains(string(gotPem), "secret") {
+		t.Errorf("exported PEM retained untrusted header: %s", gotPem)
+	}
+
+	// Symlinked absolute PrivateGitRepoPath (with PrivateKeysDir empty) must be refused.
+	symRootRepo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(symRootRepo, "conf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symRootRepo, ".matrixos"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symPrivRoot := filepath.Join(t.TempDir(), "priv-link")
+	if err := os.Symlink(priv, symPrivRoot); err != nil {
+		t.Fatal(err)
+	}
+	symConf := "[matrixOS]\nPrivateGitRepoPath = " + symPrivRoot + "\n[Seeder]\nSecureBootPublicKey = " + filepath.Join(symPrivRoot, "secureboot/keys/db/db.pem") + "\nSecureBootKekPublicKey = " + filepath.Join(symPrivRoot, "secureboot/keys/KEK/KEK.der") + "\n"
+	if err := os.WriteFile(filepath.Join(symRootRepo, "conf", "matrixos.conf"), []byte(symConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportSecureBootCerts(BuilderConfig{LocalRepoPath: symRootRepo}, t.TempDir()); err == nil {
+		t.Error("expected refusal for symlinked PrivateGitRepoPath root")
 	}
 }

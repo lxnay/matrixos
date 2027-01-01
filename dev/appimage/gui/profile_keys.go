@@ -165,6 +165,11 @@ func (a *App) LaunchKeygenTerminal(cfg BuilderConfig) error {
 }
 
 func checkNoSymlinkUnderRoot(root, path string) error {
+	if info, err := os.Lstat(root); err != nil {
+		return err
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink root %s", root)
+	}
 	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("path %s escapes root %s", path, root)
@@ -186,50 +191,66 @@ func checkNoSymlinkUnderRoot(root, path string) error {
 	return nil
 }
 
-func validatePublicCertBytes(path string, data []byte) error {
+// validatePublicCertBytes validates public-only X.509 certificate / public key
+// bytes and returns canonical re-encoded output (stripping PEM headers and
+// rejecting any leading, interleaved, or trailing non-PEM bytes).
+func validatePublicCertBytes(path string, data []byte) ([]byte, error) {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".pem", ".crt":
+		var out bytes.Buffer
 		rest := data
 		count := 0
 		for {
-			block, rem := pem.Decode(rest)
-			if block == nil {
+			trimmed := bytes.TrimSpace(rest)
+			if len(trimmed) == 0 {
 				break
+			}
+			if !bytes.HasPrefix(trimmed, []byte("-----BEGIN ")) {
+				return nil, fmt.Errorf("refusing non-PEM bytes in %s", filepath.Base(path))
+			}
+			block, rem := pem.Decode(trimmed)
+			if block == nil {
+				return nil, fmt.Errorf("refusing malformed PEM block in %s", filepath.Base(path))
+			}
+			consumed := trimmed[:len(trimmed)-len(rem)]
+			if bytes.Count(consumed, []byte("-----BEGIN ")) != 1 || bytes.Count(consumed, []byte("-----END ")) != 1 {
+				return nil, fmt.Errorf("refusing unexpected or unclosed PEM data in %s", filepath.Base(path))
 			}
 			upper := strings.ToUpper(block.Type)
 			if strings.Contains(upper, "PRIVATE") {
-				return fmt.Errorf("refusing PEM block containing private key material: %s", filepath.Base(path))
+				return nil, fmt.Errorf("refusing PEM block containing private key material: %s", filepath.Base(path))
 			}
 			switch upper {
 			case "CERTIFICATE", "X509 CERTIFICATE":
 				if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-					return fmt.Errorf("invalid PEM certificate in %s: %w", filepath.Base(path), err)
+					return nil, fmt.Errorf("invalid PEM certificate in %s: %w", filepath.Base(path), err)
 				}
 			case "PUBLIC KEY":
 				if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
-					return fmt.Errorf("invalid PEM public key in %s: %w", filepath.Base(path), err)
+					return nil, fmt.Errorf("invalid PEM public key in %s: %w", filepath.Base(path), err)
 				}
 			default:
-				return fmt.Errorf("refusing unexpected PEM block type %q in %s", block.Type, filepath.Base(path))
+				return nil, fmt.Errorf("refusing unexpected PEM block type %q in %s", block.Type, filepath.Base(path))
+			}
+			if err := pem.Encode(&out, &pem.Block{Type: upper, Bytes: block.Bytes}); err != nil {
+				return nil, fmt.Errorf("encode sanitized PEM for %s: %w", filepath.Base(path), err)
 			}
 			count++
 			rest = rem
 		}
 		if count == 0 {
-			return fmt.Errorf("no valid public PEM certificate found in %s", filepath.Base(path))
+			return nil, fmt.Errorf("no valid public PEM certificate found in %s", filepath.Base(path))
 		}
-		if len(bytes.TrimSpace(rest)) > 0 {
-			return fmt.Errorf("refusing trailing non-PEM data in %s", filepath.Base(path))
-		}
-		return nil
+		return out.Bytes(), nil
 	case ".der", ".cer":
-		if _, err := x509.ParseCertificate(data); err != nil {
-			return fmt.Errorf("invalid public DER certificate %s: %w", filepath.Base(path), err)
+		cert, err := x509.ParseCertificate(data)
+		if err != nil {
+			return nil, fmt.Errorf("invalid public DER certificate %s: %w", filepath.Base(path), err)
 		}
-		return nil
+		return cert.Raw, nil
 	default:
-		return fmt.Errorf("refusing non-certificate file %s", filepath.Base(path))
+		return nil, fmt.Errorf("refusing non-certificate file %s", filepath.Base(path))
 	}
 }
 
@@ -264,10 +285,11 @@ func readValidatedPublicCert(privRoot, path string) ([]byte, string, error) {
 	if len(data) > maxPublicCertBytes {
 		return nil, "", fmt.Errorf("certificate file %s exceeds %d bytes", filepath.Base(path), maxPublicCertBytes)
 	}
-	if err := validatePublicCertBytes(path, data); err != nil {
+	sanitized, err := validatePublicCertBytes(path, data)
+	if err != nil {
 		return nil, "", err
 	}
-	return data, ext, nil
+	return sanitized, ext, nil
 }
 
 // validatePublicCertFile validates a public certificate file (used by tests).
