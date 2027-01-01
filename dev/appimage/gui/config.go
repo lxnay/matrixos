@@ -55,9 +55,10 @@ func normalizeDiskCacheMode(mode string) (string, error) {
 }
 
 var (
-	flavorRe  = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	branchRe  = regexp.MustCompile(`^([a-zA-Z0-9._/][a-zA-Z0-9._/-]*)?$`)
-	gitRepoRe = regexp.MustCompile(`^(https?|git|ssh|file)://\S+$`)
+	flavorRe       = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	branchRe       = regexp.MustCompile(`^([a-zA-Z0-9._/][a-zA-Z0-9._/-]*)?$`)
+	gitRepoRe      = regexp.MustCompile(`^(https?|git|ssh|file)://\S+$`)
+	ostreeRemoteRe = regexp.MustCompile(`^(https?|file)://\S+$`)
 )
 
 // VariantSummary describes a discovered release variant overlay.
@@ -792,8 +793,8 @@ func (c BuilderConfig) validate(action string, allowEmptyEncKey bool) error {
 			return fmt.Errorf("extraPackages[%s]: %w", flavor, err)
 		}
 	}
-	if u := strings.TrimSpace(c.OstreeRemoteUrl); u != "" && (hasControlChars(u) || !gitRepoRe.MatchString(u)) {
-		return fmt.Errorf("invalid Ostree.RemoteUrl %q", u)
+	if u := strings.TrimSpace(c.OstreeRemoteUrl); u != "" && (hasControlChars(u) || !ostreeRemoteRe.MatchString(u)) {
+		return fmt.Errorf("invalid Ostree.RemoteUrl %q (want http://, https://, or file://)", u)
 	}
 	if !branchRe.MatchString(c.GitBranch) || strings.Contains(c.GitBranch, "..") {
 		return fmt.Errorf("invalid gitBranch value %q", c.GitBranch)

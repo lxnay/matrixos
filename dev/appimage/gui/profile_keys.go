@@ -1,18 +1,25 @@
 package main
 
 import (
-	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
 )
 
-const customProfileSkeletonConf = `# Declarative matrixOS image customization profile (--custom-dir).
+const (
+	maxPublicCertBytes = 1 << 20
+
+	customProfileSkeletonConf = `# Declarative matrixOS image customization profile (--custom-dir).
 # See docs/custom-images.md for details and gotchas.
 [Profile]
 # Hostname = my-matrixos
@@ -21,15 +28,15 @@ const customProfileSkeletonConf = `# Declarative matrixOS image customization pr
 # FlatpakRemoteName = flathub
 # FlatpakRemoteURL = https://dl.flathub.org/repo/flathub.flatpakrepo
 `
+)
 
-// allowedPublicCertExts restricts SecureBoot cert export strictly to public certificate formats.
+// allowedPublicCertExts restricts SecureBoot cert export strictly to formats
+// whose public-only contents are cryptographically validated before writing.
 var allowedPublicCertExts = map[string]bool{
-	".pem":  true,
-	".crt":  true,
-	".der":  true,
-	".cer":  true,
-	".esl":  true,
-	".auth": true,
+	".pem": true,
+	".crt": true,
+	".der": true,
+	".cer": true,
 }
 
 func writeFileIfMissing(path string, content []byte) error {
@@ -49,16 +56,25 @@ func writeFileIfMissing(path string, content []byte) error {
 }
 
 // InitCustomProfileSkeleton creates a starter custom profile layout in dir
-// (profile.conf, flatpaks.txt, usr/, etc/) without overwriting existing files.
+// (profile.conf, flatpaks.txt, usr/, etc/) without overwriting existing files
+// or following symlinks.
 func InitCustomProfileSkeleton(dir string) error {
 	clean, _, err := validateSafeHostDir(dir)
 	if err != nil {
 		return err
 	}
-	for _, sub := range []string{"", "usr", "etc"} {
-		target := filepath.Join(clean, sub)
-		if err := os.MkdirAll(target, 0o755); err != nil {
-			return fmt.Errorf("create %s: %w", target, err)
+	if clean == "" {
+		return errors.New("custom profile directory path is empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(clean), 0o755); err != nil {
+		return fmt.Errorf("create parent of %s: %w", clean, err)
+	}
+	if err := filesystems.EnsureRealDir(clean, 0o755); err != nil {
+		return err
+	}
+	for _, sub := range []string{"usr", "etc"} {
+		if err := filesystems.EnsureRealDir(filepath.Join(clean, sub), 0o755); err != nil {
+			return err
 		}
 	}
 	if err := writeFileIfMissing(filepath.Join(clean, "profile.conf"), []byte(customProfileSkeletonConf)); err != nil {
@@ -114,7 +130,7 @@ func buildKeygenTerminalCmd(cfg BuilderConfig) ([]string, error) {
 			continue
 		}
 		makeScript := filepath.Join(cand, "make.sh")
-		if info, err := os.Lstat(makeScript); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Lstat(makeScript); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
 			return []string{"bash", "-c", `cd -- "$1" && ./make.sh; ec=$?; echo; read -r -p "Done (exit $ec). Press Enter to close..." _; exit $ec`, "_", cand}, nil
 		}
 	}
@@ -127,7 +143,7 @@ echo "  git clone https://github.com/lxnay/matrixos-private-example.git private"
 echo "  cd private && ./make.sh"
 echo
 exec "${SHELL:-bash}" -l`
-	return []string{"bash", "-c", `cd -- "$1" && ` + guide, "_", workDir}, nil
+	return []string{"bash", "-c", `cd -- "$1" || { echo "Failed to enter $1"; read -r -p "Press Enter to close..." _; exit 1; }; ` + guide, "_", workDir}, nil
 }
 
 // LaunchKeygenTerminal opens a host terminal running private/make.sh (or showing
@@ -140,31 +156,110 @@ func (a *App) LaunchKeygenTerminal(cfg BuilderConfig) error {
 	return LaunchTerminal(args)
 }
 
-func validatePublicCertFile(path string) error {
-	ext := strings.ToLower(filepath.Ext(path))
-	if !allowedPublicCertExts[ext] {
-		return fmt.Errorf("refusing non-certificate file %s", filepath.Base(path))
+func checkNoSymlinkUnderRoot(root, path string) error {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("path %s escapes root %s", path, root)
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("refusing non-regular file %s", filepath.Base(path))
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if bytes.Contains(bytes.ToUpper(data), []byte("PRIVATE KEY")) {
-		return fmt.Errorf("refusing file containing private key material: %s", filepath.Base(path))
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing symlink component %s", cur)
+		}
 	}
 	return nil
 }
 
+func validatePublicCertBytes(path string, data []byte) error {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".pem", ".crt":
+		rest := data
+		count := 0
+		for {
+			block, rem := pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			upper := strings.ToUpper(block.Type)
+			if strings.Contains(upper, "PRIVATE") {
+				return fmt.Errorf("refusing PEM block containing private key material: %s", filepath.Base(path))
+			}
+			if upper != "CERTIFICATE" && upper != "X509 CERTIFICATE" && upper != "PUBLIC KEY" {
+				return fmt.Errorf("refusing unexpected PEM block type %q in %s", block.Type, filepath.Base(path))
+			}
+			count++
+			rest = rem
+		}
+		if count == 0 {
+			return fmt.Errorf("no valid public PEM certificate found in %s", filepath.Base(path))
+		}
+		return nil
+	case ".der", ".cer":
+		if _, err := x509.ParseCertificate(data); err != nil {
+			return fmt.Errorf("invalid public DER certificate %s: %w", filepath.Base(path), err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("refusing non-certificate file %s", filepath.Base(path))
+	}
+}
+
+func readValidatedPublicCert(privRoot, path string) ([]byte, string, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if !allowedPublicCertExts[ext] {
+		return nil, "", fmt.Errorf("refusing non-certificate file %s", filepath.Base(path))
+	}
+	if privRoot != "" {
+		if err := checkNoSymlinkUnderRoot(privRoot, path); err != nil {
+			return nil, "", err
+		}
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return nil, "", err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, "", fmt.Errorf("refusing non-regular file %s", filepath.Base(path))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPublicCertBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > maxPublicCertBytes {
+		return nil, "", fmt.Errorf("certificate file %s exceeds %d bytes", filepath.Base(path), maxPublicCertBytes)
+	}
+	if err := validatePublicCertBytes(path, data); err != nil {
+		return nil, "", err
+	}
+	return data, ext, nil
+}
+
+// validatePublicCertFile validates a public certificate file (used by tests).
+func validatePublicCertFile(path string) error {
+	_, _, err := readValidatedPublicCert("", path)
+	return err
+}
+
 // ExportSecureBootCerts resolves public SecureBoot MOK/db and KEK cert paths
-// from the canonical matrixos.conf keys (rebased onto cfg.PrivateKeysDir when set)
-// and copies only verified public certificate files into destDir.
+// from the canonical matrixos.conf keys (rebased onto cfg.PrivateKeysDir when set),
+// validates all certs before writing any output, and writes only verified public
+// certificate bytes into destDir (never following symlinks or exposing private keys).
 func ExportSecureBootCerts(cfg BuilderConfig, destDir string) ([]string, error) {
 	cleanDest, exists, err := validateSafeHostDir(destDir)
 	if err != nil {
@@ -195,26 +290,46 @@ func ExportSecureBootCerts(cfg BuilderConfig, destDir string) ([]string, error) 
 		privRoot = cleanPriv
 	}
 
-	var exported []string
-	for _, entry := range []struct {
-		key     string
+	type pendingExport struct {
 		outName string
+		data    []byte
+	}
+	var pending []pendingExport
+	for _, entry := range []struct {
+		key  string
+		base string
 	}{
-		{"Seeder.SecureBootPublicKey", "matrixos-secureboot-cert.pem"},
-		{"Seeder.SecureBootKekPublicKey", "matrixos-secureboot-kek.pem"},
+		{"Seeder.SecureBootPublicKey", "matrixos-secureboot-cert"},
+		{"Seeder.SecureBootKekPublicKey", "matrixos-secureboot-kek"},
 	} {
 		src, err := config.RebasePrivateRepoPath(repoCfg, entry.key, privRoot)
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", entry.key, err)
 		}
-		if err := validatePublicCertFile(src); err != nil {
+		data, ext, err := readValidatedPublicCert(privRoot, src)
+		if err != nil {
 			return nil, fmt.Errorf("export %s: %w", entry.key, err)
 		}
-		dst := filepath.Join(cleanDest, entry.outName)
-		if err := filesystems.CopyFile(src, dst); err != nil {
-			return nil, fmt.Errorf("copy %s: %w", entry.outName, err)
+		pending = append(pending, pendingExport{outName: entry.base + ext, data: data})
+	}
+
+	exported := make([]string, 0, len(pending))
+	for _, item := range pending {
+		dst := filepath.Join(cleanDest, item.outName)
+		fd, err := unix.Open(dst, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o644)
+		if err != nil {
+			return exported, fmt.Errorf("create %s: %w", dst, err)
 		}
-		exported = append(exported, entry.outName)
+		f := os.NewFile(uintptr(fd), dst)
+		_, writeErr := f.Write(item.data)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return exported, fmt.Errorf("write %s: %w", dst, writeErr)
+		}
+		if closeErr != nil {
+			return exported, fmt.Errorf("close %s: %w", dst, closeErr)
+		}
+		exported = append(exported, item.outName)
 	}
 	return exported, nil
 }

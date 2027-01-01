@@ -14,7 +14,7 @@ func TestBuildVectorFlashArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"flash", "--dry-run", "--install-device=/dev/nvme0n1", "--custom-dir=/home/u/custom"}
+	want := []string{"flash", "--dry-run", "--batch", "--install-device=/dev/nvme0n1", "--custom-dir=/home/u/custom"}
 	if !slices.Equal(args, want) {
 		t.Fatalf("got %v, want %v", args, want)
 	}
@@ -46,7 +46,11 @@ func TestBuildVectorFlashArgs(t *testing.T) {
 		{InstallDevice: "/dev/sda", EfiDevicePath: "/dev/sda1"},
 		{EfiDevicePath: "/dev/sda1", BootDevicePath: "/dev/sda2"},
 		{InstallDevice: "sda"},
-		{InstallDevice: "/dev/sda", Ref: "--inject"},
+		{InstallDevice: "/dev/"},
+		{InstallDevice: "/dev/../etc/passwd"},
+		{InstallDevice: "/dev/sda", Ref: "matrixos/amd64/dev/gnome"},
+		{InstallDevice: "/dev/sda", OstreeRepo: "/var/lib/repo"},
+		{InstallDevice: "/dev/sda", Ref: "--inject", OstreeRepo: "/var/lib/repo"},
 		{InstallDevice: "/dev/sda", CustomDir: "bad\npath"},
 	} {
 		if _, err := BuildVectorFlashArgs(bad); err == nil {

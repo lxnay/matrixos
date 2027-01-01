@@ -164,7 +164,8 @@ func isUsableTmpfs(dir string, minBytes uint64) bool {
 	if uint64(sfs.Type) != uint64(unix.TMPFS_MAGIC) || sfs.Bsize <= 0 {
 		return false
 	}
-	if avail, err := AvailableBytes(dir); err != nil || avail < minBytes {
+	hi, avail := bits.Mul64(sfs.Bavail, uint64(sfs.Bsize))
+	if hi == 0 && avail < minBytes {
 		return false
 	}
 	probe, err := os.CreateTemp(dir, ".matrixos-tmpfs-probe-*")

@@ -278,7 +278,7 @@ func SendDesktopNotification(title, body string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, bin, "--app-name=matrixOS Builder", title, body).Run()
+	_ = exec.CommandContext(ctx, bin, "--app-name=matrixOS Builder", "--", title, body).Run()
 }
 
 // Notify sends a desktop notification on behalf of the unfocused frontend.

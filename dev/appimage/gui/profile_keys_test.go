@@ -1,13 +1,48 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
+func makeTestCert(t *testing.T) (pemBytes, derBytes, derPrivBytes []byte) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "matrixos-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), der, pkcs8
+}
+
 func TestInitCustomProfileSkeleton_Idempotent(t *testing.T) {
+	if err := InitCustomProfileSkeleton(""); err == nil {
+		t.Fatal("expected error for empty dir")
+	}
+
 	dir := filepath.Join(t.TempDir(), "my-profile")
 	if err := InitCustomProfileSkeleton(dir); err != nil {
 		t.Fatalf("InitCustomProfileSkeleton: %v", err)
@@ -16,6 +51,15 @@ func TestInitCustomProfileSkeleton_Idempotent(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
 			t.Errorf("missing %s: %v", rel, err)
 		}
+	}
+
+	// Symlinked subdir inside profile dir must be refused.
+	symProfile := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(symProfile, "usr")); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitCustomProfileSkeleton(symProfile); err == nil {
+		t.Error("expected refusal for symlinked usr subdir")
 	}
 
 	// Custom content must not be overwritten on re-run.
@@ -56,12 +100,7 @@ func TestOpenCustomProfileItem_RejectsBadItemsAndSymlinks(t *testing.T) {
 	}
 
 	symDir := filepath.Join(t.TempDir(), "sym")
-	if err := os.WriteFile(symDir, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(symDir)
-	outside := t.TempDir()
-	if err := os.Symlink(outside, symDir); err != nil {
+	if err := os.Symlink(t.TempDir(), symDir); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.OpenCustomProfileItem(symDir, ""); err == nil {
@@ -70,29 +109,37 @@ func TestOpenCustomProfileItem_RejectsBadItemsAndSymlinks(t *testing.T) {
 }
 
 func TestValidatePublicCertFile_RefusesPrivateKeys(t *testing.T) {
+	pemCert, derCert, derPriv := makeTestCert(t)
 	dir := t.TempDir()
-	keyPath := filepath.Join(dir, "db.key")
-	if err := os.WriteFile(keyPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := validatePublicCertFile(keyPath); err == nil {
-		t.Error("expected refusal for .key extension")
+
+	for name, data := range map[string][]byte{
+		"db.key":      derPriv,
+		"fake.pem":    pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: derPriv}),
+		"fake.der":    derPriv,
+		"esl.esl":     derCert,
+		"garbage.pem": []byte("not a pem cert"),
+		"auth.auth":   derCert,
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePublicCertFile(p); err == nil {
+			t.Errorf("expected refusal for %s", name)
+		}
 	}
 
-	sneakyPem := filepath.Join(dir, "fake.pem")
-	if err := os.WriteFile(sneakyPem, []byte("-----BEGIN PRIVATE KEY-----\nabc\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := validatePublicCertFile(sneakyPem); err == nil {
-		t.Error("expected refusal for PRIVATE KEY header")
-	}
-
-	pubPem := filepath.Join(dir, "db.pem")
-	if err := os.WriteFile(pubPem, []byte("-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := validatePublicCertFile(pubPem); err != nil {
-		t.Errorf("valid public cert rejected: %v", err)
+	for name, data := range map[string][]byte{
+		"db.pem":  pemCert,
+		"kek.der": derCert,
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := validatePublicCertFile(p); err != nil {
+			t.Errorf("valid public cert %s rejected: %v", name, err)
+		}
 	}
 }
 
@@ -121,6 +168,7 @@ func TestBuildKeygenTerminalCmd(t *testing.T) {
 }
 
 func TestExportSecureBootCerts(t *testing.T) {
+	pemCert, derCert, _ := makeTestCert(t)
 	repo := t.TempDir()
 	confDir := filepath.Join(repo, "conf")
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
@@ -133,19 +181,19 @@ func TestExportSecureBootCerts(t *testing.T) {
 PrivateGitRepoPath = private
 [Seeder]
 SecureBootPublicKey = secureboot/keys/db/db.pem
-SecureBootKekPublicKey = secureboot/keys/KEK/KEK.pem
+SecureBootKekPublicKey = secureboot/keys/KEK/KEK.der
 `
 	if err := os.WriteFile(filepath.Join(confDir, "matrixos.conf"), []byte(confContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	priv := t.TempDir()
 	dbPem := filepath.Join(priv, "secureboot", "keys", "db", "db.pem")
-	kekPem := filepath.Join(priv, "secureboot", "keys", "KEK", "KEK.pem")
-	for _, p := range []string{dbPem, kekPem} {
+	kekDer := filepath.Join(priv, "secureboot", "keys", "KEK", "KEK.der")
+	for p, data := range map[string][]byte{dbPem: pemCert, kekDer: derCert} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n"), 0o644); err != nil {
+		if err := os.WriteFile(p, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -155,12 +203,21 @@ SecureBootKekPublicKey = secureboot/keys/KEK/KEK.pem
 	if err != nil {
 		t.Fatalf("ExportSecureBootCerts: %v", err)
 	}
-	if len(exported) != 2 {
-		t.Fatalf("expected 2 exported certs, got %v", exported)
+	if len(exported) != 2 || exported[0] != "matrixos-secureboot-cert.pem" || exported[1] != "matrixos-secureboot-kek.der" {
+		t.Fatalf("unexpected exported certs: %v", exported)
 	}
 	for _, name := range exported {
 		if _, err := os.Stat(filepath.Join(dest, name)); err != nil {
 			t.Errorf("missing exported cert %s: %v", name, err)
 		}
+	}
+
+	// Symlinked parent dir inside PrivateKeysDir must be refused.
+	symPriv := t.TempDir()
+	if err := os.Symlink(filepath.Join(priv, "secureboot"), filepath.Join(symPriv, "secureboot")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportSecureBootCerts(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: symPriv}, t.TempDir()); err == nil {
+		t.Error("expected refusal for symlinked parent dir in PrivateKeysDir")
 	}
 }

@@ -11,13 +11,15 @@ func TestParseBuildProgressLine(t *testing.T) {
 		wantDetail string
 	}{
 		{"random log noise", false, "", ""},
-		{"[stage0] Building seeds for 00-bedrock", true, "seeds", "00-bedrock"},
+		{"Seeding started at 2027-01-01", true, "seeds", ""},
+		{"Seeding 00-bedrock ...", true, "seeds", "00-bedrock"},
 		{"compiling gcc", false, "seeds", "00-bedrock"},
-		{"Seeding 20-gnome ...", true, "seeds", "20-gnome"},
-		{"Starting stage: releases", true, "releases", ""},
-		{"Creating release matrixos/amd64/dev/22-kde", true, "releases", "22-kde"},
-		{"Running images", true, "images", "22-kde"},
-		{"All images built", true, "done", ""},
+		{"Seeder built: 20-gnome", true, "seeds", "20-gnome"},
+		{"Releasing 22-kde ...", true, "releases", "22-kde"},
+		{"SUCCESS: All builds released.", true, "releases", ""},
+		{"Images building started at 2027-01-01", true, "images", ""},
+		{"Creating new images only for freshly built releases: 22-kde", true, "images", "22-kde"},
+		{"Successfully built images for 1 releases:", true, "done", ""},
 	}
 	for _, tc := range cases {
 		next, changed := ParseBuildProgressLine(p, tc.line)

@@ -1900,7 +1900,11 @@
       rt().EventsOn("build:progress", updateBuildProgress);
       rt().EventsOn("run:status", (s) => {
         setBuildRunning(s.running, s.action);
-        if (s.running && s.action === "build") updateBuildProgress({ stage: "seeds", detail: "" });
+        if (s.running && s.action === "build") {
+          const sub = $("subcommand") ? $("subcommand").value : "all";
+          const initial = sub === "releases" || sub === "images" ? sub : "seeds";
+          updateBuildProgress({ stage: initial, detail: "" });
+        }
         if (!s.running) hideBuildProgress();
       });
       rt().EventsOn("run:stopping", () => {
@@ -2709,39 +2713,41 @@
 
     let matches = [];
     let matchIdx = -1;
-    const scrollToLine = (idx) => {
+    const scrollToMatch = (idx) => {
       if (idx < 0 || idx >= matches.length) return;
       matchIdx = idx;
       countEl.textContent = `${matchIdx + 1}/${matches.length}`;
-      const lineIdx = matches[matchIdx];
-      const total = Math.max(1, (term.textContent || "").split("\n").length);
-      term.scrollTop = Math.max(0, (term.scrollHeight * lineIdx) / total - term.clientHeight / 3);
+      const el = matches[matchIdx];
+      if (el && el.scrollIntoView) {
+        el.scrollIntoView({ block: "center" });
+      }
     };
     const runSearch = (needle, isRegex) => {
       matches = [];
       matchIdx = -1;
-      const lines = (term.textContent || "").split("\n");
+      const children = Array.from(term.children);
       if (needle) {
-        lines.forEach((l, i) => {
-          const hit = isRegex ? needle.test(l) : l.toLowerCase().includes(needle.toLowerCase());
-          if (hit) matches.push(i);
-        });
+        for (const el of children) {
+          const txt = el.textContent || "";
+          const hit = isRegex ? needle.test(txt) : txt.toLowerCase().includes(needle.toLowerCase());
+          if (hit) matches.push(el);
+        }
       }
-      if (matches.length > 0) scrollToLine(0);
+      if (matches.length > 0) scrollToMatch(0);
       else countEl.textContent = "0/0";
     };
 
     findBar.appendChild(inp);
     findBar.appendChild(countEl);
     findBar.appendChild(mkBtn("Prev", () => {
-      if (matches.length > 0) scrollToLine((matchIdx - 1 + matches.length) % matches.length);
+      if (matches.length > 0) scrollToMatch((matchIdx - 1 + matches.length) % matches.length);
     }));
     findBar.appendChild(mkBtn("Next", () => {
-      if (matches.length > 0) scrollToLine((matchIdx + 1) % matches.length);
+      if (matches.length > 0) scrollToMatch((matchIdx + 1) % matches.length);
     }));
     findBar.appendChild(mkBtn("Err", () => {
       inp.value = "";
-      runSearch(/(ERROR|FAIL|fatal|panic):/i, true);
+      runSearch(/(ERROR|FAIL|FAILED|fatal|panic)\b|\[error\]/i, true);
     }));
     findBar.appendChild(mkBtn("×", () => { findBar.hidden = true; }));
 
@@ -2753,7 +2759,7 @@
     inp.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        if (matches.length > 0) scrollToLine((matchIdx + 1) % matches.length);
+        if (matches.length > 0) scrollToMatch((matchIdx + 1) % matches.length);
         else runSearch(inp.value, false);
       } else if (ev.key === "Escape") {
         findBar.hidden = true;
@@ -2893,13 +2899,11 @@
     }
 
     bindClick("btn-vflash-dryrun", async () => {
-      const term = $("flash-terminal");
-      appendLineTo(term, "[vector flash] Running --dry-run preview…");
       try {
-        const out = await goApp().PreviewVectorFlash(collectVectorFlashReq(true));
-        if (out) appendLineTo(term, out);
+        await goApp().LaunchVectorFlash(collectVectorFlashReq(true));
+        appendLineTo($("flash-terminal"), "[vector flash] Launched --dry-run preview in host terminal.");
       } catch (err) {
-        appendLineTo(term, `[error] ${err}`);
+        appendLineTo($("flash-terminal"), `[error] ${err}`);
       }
     });
     bindClick("btn-vflash-launch", async () => {

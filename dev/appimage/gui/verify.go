@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"matrixos/vector/lib/filesystems"
 )
@@ -66,7 +69,7 @@ func CheckBuildDiskSpace(cfg BuilderConfig) []string {
 	}
 
 	var warnings []string
-	seenDev := make(map[string]bool)
+	seenDev := make(map[uint64]bool)
 	for _, entry := range []struct {
 		label string
 		dir   string
@@ -75,18 +78,26 @@ func CheckBuildDiskSpace(cfg BuilderConfig) []string {
 		{"Output Dir", cfg.OutputDir},
 	} {
 		probe := existingAncestor(entry.dir)
-		if probe == "" || seenDev[probe] {
+		if probe == "" {
 			continue
 		}
-		seenDev[probe] = true
+		var st unix.Stat_t
+		if err := unix.Stat(probe, &st); err != nil {
+			continue
+		}
+		if seenDev[uint64(st.Dev)] {
+			continue
+		}
+		seenDev[uint64(st.Dev)] = true
 		avail, err := filesystems.AvailableBytes(probe)
 		if err != nil {
 			continue
 		}
 		if avail < hostMin {
+			availInt64 := int64(min(avail, uint64(math.MaxInt64)))
 			warnings = append(warnings, fmt.Sprintf(
 				"Low host free space for %s (%s): %s free (recommend at least %s for %q).",
-				entry.label, probe, formatBytesHuman(int64(avail)), formatBytesHuman(int64(hostMin)), sub,
+				entry.label, probe, formatBytesHuman(availInt64), formatBytesHuman(int64(hostMin)), sub,
 			))
 		}
 	}
@@ -142,15 +153,12 @@ func verifyDetachedGPG(ctx context.Context, imagePath, sigPath string, pubKeys [
 	}
 	defer os.RemoveAll(homeDir)
 
-	if len(pubKeys) > 0 {
-		importArgs := append([]string{"--homedir", homeDir, "--batch", "--import"}, pubKeys...)
-		if out, err := exec.CommandContext(ctx, gpgBin, importArgs...).CombinedOutput(); err != nil {
-			return false, fmt.Sprintf("gpg import failed: %s", strings.TrimSpace(string(out)))
-		}
+	for _, key := range pubKeys {
+		_ = exec.CommandContext(ctx, gpgBin, "--homedir", homeDir, "--batch", "--no-tty", "--import", "--", key).Run()
 	}
 
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, gpgBin, "--homedir", homeDir, "--batch", "--verify", sigPath, imagePath)
+	cmd := exec.CommandContext(ctx, gpgBin, "--homedir", homeDir, "--batch", "--no-tty", "--no-auto-key-locate", "--verify", "--", sigPath, imagePath)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())
@@ -168,7 +176,7 @@ func verifyDetachedGPG(ctx context.Context, imagePath, sigPath string, pubKeys [
 func VerifyImage(imagePath, localRepoPath string) VerifyImageResult {
 	res := VerifyImageResult{ImagePath: imagePath}
 	trimmed := strings.TrimSpace(imagePath)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") || strings.HasPrefix(trimmed, "-") {
 		res.Sha256Msg = "invalid image path"
 		return res
 	}

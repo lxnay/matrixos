@@ -11,13 +11,10 @@ type BuildProgress struct {
 	Detail string `json:"detail,omitempty"` // active flavor/ref or summary text
 }
 
-var (
-	stagePhaseRe = regexp.MustCompile(`(?i)\b(?:running|starting|stage[: ])\s*(seeds?|releases?|images?)\b`)
-	seederNameRe = regexp.MustCompile(`\b(\d{2}-[a-zA-Z0-9._-]+)\b`)
-)
+var seederNameRe = regexp.MustCompile(`\b(\d{2}-[a-zA-Z][a-zA-Z0-9._-]*)\b`)
 
-// ParseBuildProgressLine inspects a single log line and updates the current
-// build progress snapshot if the line marks a stage or flavor transition.
+// ParseBuildProgressLine inspects a single log line emitted by vector/Stage 0
+// and updates the current build progress snapshot on stage/flavor transitions.
 func ParseBuildProgressLine(cur BuildProgress, line string) (BuildProgress, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
@@ -26,36 +23,35 @@ func ParseBuildProgressLine(cur BuildProgress, line string) (BuildProgress, bool
 	next := cur
 
 	switch {
-	case strings.Contains(trimmed, "Starting stage: seeds"),
+	case strings.Contains(trimmed, "Seeding started at"),
+		strings.HasPrefix(trimmed, "Seeding "),
+		strings.Contains(trimmed, "Seeder built:"),
 		strings.Contains(trimmed, "Building seeds"):
 		next.Stage = "seeds"
-		next.Detail = ""
-	case strings.Contains(trimmed, "Starting stage: releases"),
-		strings.Contains(trimmed, "Building releases"),
-		strings.Contains(trimmed, "Creating release"):
+		if strings.Contains(trimmed, "Seeding started at") {
+			next.Detail = ""
+		}
+	case strings.HasPrefix(trimmed, "Releasing "),
+		strings.Contains(trimmed, "Built release:"),
+		strings.Contains(trimmed, "SUCCESS: All builds released"),
+		strings.Contains(trimmed, "Building releases"):
 		next.Stage = "releases"
-		next.Detail = ""
-	case strings.Contains(trimmed, "Starting stage: images"),
-		strings.Contains(trimmed, "Building images"),
-		strings.Contains(trimmed, "Creating image"):
+		if strings.Contains(trimmed, "SUCCESS: All builds released") {
+			next.Detail = ""
+		}
+	case strings.Contains(trimmed, "Creating new images only for freshly built releases"),
+		strings.Contains(trimmed, "Creating only images"),
+		strings.Contains(trimmed, "Forcing new images"),
+		strings.Contains(trimmed, "Images building started at"),
+		strings.Contains(trimmed, "Building images"):
 		next.Stage = "images"
-		next.Detail = ""
-	case strings.Contains(trimmed, "pipeline completed"),
-		strings.Contains(trimmed, "All images built"):
+		if strings.Contains(trimmed, "Images building started at") {
+			next.Detail = ""
+		}
+	case strings.Contains(trimmed, "Successfully built images for"),
+		strings.Contains(trimmed, "pipeline completed"):
 		next.Stage = "done"
 		next.Detail = ""
-	default:
-		if m := stagePhaseRe.FindStringSubmatch(trimmed); m != nil {
-			s := strings.ToLower(m[1])
-			switch {
-			case strings.HasPrefix(s, "seed"):
-				next.Stage = "seeds"
-			case strings.HasPrefix(s, "release"):
-				next.Stage = "releases"
-			case strings.HasPrefix(s, "image"):
-				next.Stage = "images"
-			}
-		}
 	}
 
 	if next.Stage != "" && next.Stage != "done" {

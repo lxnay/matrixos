@@ -860,6 +860,7 @@ func streamSerialOutput(r io.Reader, idleFlush time.Duration, emit func(string))
 // TestVMRunner manages a single non-destructive QEMU/OVMF test boot.
 type TestVMRunner struct {
 	mu      sync.Mutex
+	stdinMu sync.Mutex
 	running bool
 	cancel  context.CancelFunc
 	stdin   io.WriteCloser
@@ -899,6 +900,8 @@ func (t *TestVMRunner) finish(cancel context.CancelFunc) {
 
 // SendInput writes raw bytes to the running serial-mode VM's stdin.
 func (t *TestVMRunner) SendInput(data string) error {
+	t.stdinMu.Lock()
+	defer t.stdinMu.Unlock()
 	t.mu.Lock()
 	stdin := t.stdin
 	t.mu.Unlock()
@@ -1061,7 +1064,10 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 
 	var stdinPipe io.WriteCloser
 	if opts.DisplayMode == "serial" {
-		if sp, pipeErr := cmd.StdinPipe(); pipeErr == nil {
+		sp, pipeErr := cmd.StdinPipe()
+		if pipeErr != nil {
+			log(fmt.Sprintf("[testvm] WARNING: serial console stdin unavailable: %v", pipeErr))
+		} else {
 			stdinPipe = sp
 		}
 	}

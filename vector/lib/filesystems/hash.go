@@ -39,14 +39,24 @@ func Sha256(inputPath, outputPath string) error {
 	return os.WriteFile(outputPath, []byte(line), 0644)
 }
 
+const maxSha256SidecarBytes = 64 * 1024
+
 // VerifySha256 verifies inputPath against a sha256sum(1) sidecar file.
 // It checks the first non-empty line (supporting "<hash>  <name>",
 // "<hash> *<name>", or bare "<hash>") and returns an error on mismatch or
 // malformed checksum files.
 func VerifySha256(inputPath, sha256Path string) error {
-	data, err := os.ReadFile(sha256Path)
+	f, err := os.Open(sha256Path)
 	if err != nil {
 		return fmt.Errorf("failed to read %s: %w", sha256Path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSha256SidecarBytes+1))
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", sha256Path, err)
+	}
+	if len(data) > maxSha256SidecarBytes {
+		return fmt.Errorf("checksum file %s exceeds %d bytes", sha256Path, maxSha256SidecarBytes)
 	}
 	expected := ""
 	for _, line := range strings.Split(string(data), "\n") {

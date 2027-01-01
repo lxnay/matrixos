@@ -1,15 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"matrixos/vector/lib/ostree"
 )
 
 // VectorFlashRequest configures a `vector flash` command launched from the GUI.
@@ -30,10 +28,14 @@ func validateVectorDevicePath(flagName, dev string) (string, error) {
 	if dev == "" {
 		return "", nil
 	}
-	if strings.ContainsAny(dev, "\x00\r\n") || !strings.HasPrefix(dev, "/dev/") {
+	if strings.ContainsAny(dev, "\x00\r\n") {
+		return "", fmt.Errorf("%s contains invalid control characters", flagName)
+	}
+	clean := filepath.Clean(dev)
+	if !strings.HasPrefix(clean, "/dev/") || clean == "/dev/" || filepath.Base(clean) == "dev" {
 		return "", fmt.Errorf("%s must be a /dev/... block device path (got %q)", flagName, dev)
 	}
-	return dev, nil
+	return clean, nil
 }
 
 // BuildVectorFlashArgs constructs validated argv for `vector flash` using the
@@ -66,22 +68,28 @@ func BuildVectorFlashArgs(req VectorFlashRequest) ([]string, error) {
 		return nil, errors.New("partition mode requires all three: --efi-device-path, --boot-device-path, and --root-device-path")
 	}
 
+	ref := strings.TrimSpace(req.Ref)
+	repo := strings.TrimSpace(req.OstreeRepo)
+	if (ref != "") != (repo != "") {
+		return nil, errors.New("--ref and --ostree-repo must be specified together")
+	}
+
 	args := []string{"flash"}
 	if req.DryRun {
-		args = append(args, "--dry-run")
+		args = append(args, "--dry-run", "--batch")
 	}
 	if whole != "" {
 		args = append(args, "--install-device="+whole)
 	} else {
 		args = append(args, "--efi-device-path="+efi, "--boot-device-path="+boot, "--root-device-path="+root)
 	}
-	if ref := strings.TrimSpace(req.Ref); ref != "" {
+	if ref != "" {
 		if strings.ContainsAny(ref, "\x00\r\n") || strings.HasPrefix(ref, "-") {
 			return nil, fmt.Errorf("invalid --ref %q", ref)
 		}
 		args = append(args, "--ref="+ref)
 	}
-	if repo := strings.TrimSpace(req.OstreeRepo); repo != "" {
+	if repo != "" {
 		if strings.ContainsAny(repo, "\x00\r\n") || strings.HasPrefix(repo, "-") {
 			return nil, fmt.Errorf("invalid --ostree-repo %q", repo)
 		}
@@ -109,36 +117,9 @@ func resolveVectorBinary(localRepoPath string) (string, error) {
 	return "", errors.New("vector binary not found (build ./vector/vector in Local Repo Path or install vector on PATH)")
 }
 
-// PreviewVectorFlash runs `vector flash --dry-run` (without root) and returns combined output.
-func (a *App) PreviewVectorFlash(req VectorFlashRequest) (string, error) {
-	req.DryRun = true
-	args, err := BuildVectorFlashArgs(req)
-	if err != nil {
-		return "", err
-	}
-	bin, err := resolveVectorBinary(req.LocalRepoPath)
-	if err != nil {
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	runErr := cmd.Run()
-	text := strings.TrimSpace(out.String())
-	if runErr != nil && text == "" {
-		return "", fmt.Errorf("vector flash --dry-run failed: %w", runErr)
-	}
-	if runErr != nil {
-		return text, fmt.Errorf("vector flash --dry-run exited with error: %w", runErr)
-	}
-	return text, nil
-}
-
-// LaunchVectorFlash opens `vector flash` in a host terminal so vector's own
-// interactive confirmations and privilege handling remain authoritative.
+// LaunchVectorFlash opens `vector flash` (including --dry-run --batch preview)
+// in a host terminal so vector's root requirement, interactive confirmations,
+// and output remain visible and authoritative.
 func (a *App) LaunchVectorFlash(req VectorFlashRequest) error {
 	args, err := BuildVectorFlashArgs(req)
 	if err != nil {
@@ -149,41 +130,32 @@ func (a *App) LaunchVectorFlash(req VectorFlashRequest) error {
 		return err
 	}
 	cmdArgs := append([]string{bin}, args...)
-	if os.Geteuid() != 0 && !req.DryRun {
+	if os.Geteuid() != 0 {
 		sudoBin := findHostBinary("sudo")
 		if sudoBin == "" {
 			return errors.New("vector flash requires root and sudo was not found in PATH")
 		}
 		cmdArgs = append([]string{sudoBin}, cmdArgs...)
 	}
-	return LaunchTerminal(cmdArgs)
+	wrapped := append([]string{"bash", "-c", `"$@"; ec=$?; echo; read -r -p "Done (exit $ec). Press Enter to close..." _; exit $ec`, "_"}, cmdArgs...)
+	return LaunchTerminal(wrapped)
 }
 
-// InspectHostOstreeRefs lists refs from a local OSTree repository read-only.
+// InspectHostOstreeRefs lists refs from the configured local OSTree repository
+// via the canonical vector/lib/ostree LocalRefs() owner (which uses Ostree.RepoDir,
+// LockRepo, and strips ostree-metadata).
 func (a *App) InspectHostOstreeRefs(localRepoPath string) ([]string, error) {
 	trimmed := strings.TrimSpace(localRepoPath)
 	if trimmed == "" {
 		return nil, errors.New("set Local Repo Path first to inspect its local OSTree repository")
 	}
-	ostreeBin := findHostBinary("ostree")
-	if ostreeBin == "" {
-		return nil, errors.New("ostree binary not found in PATH")
+	repoCfg, _ := loadMatrixConfigFromDir(trimmed)
+	if repoCfg == nil {
+		return nil, fmt.Errorf("could not load matrixos.conf under %s", trimmed)
 	}
-	repoDir := filepath.Join(filepath.Clean(trimmed), "ostree", "repo")
-	if info, err := os.Stat(repoDir); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("no local OSTree repo found at %s", repoDir)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, ostreeBin, "refs", "--repo="+repoDir).Output()
+	o, err := ostree.NewOstree(ostree.NewOstreeOptions{Config: repoCfg})
 	if err != nil {
-		return nil, fmt.Errorf("ostree refs failed: %w", err)
+		return nil, fmt.Errorf("initialize ostree client: %w", err)
 	}
-	var refs []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if r := strings.TrimSpace(line); r != "" {
-			refs = append(refs, r)
-		}
-	}
-	return refs, nil
+	return o.LocalRefs()
 }
