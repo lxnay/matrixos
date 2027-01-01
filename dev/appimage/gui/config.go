@@ -104,11 +104,13 @@ type BuilderConfig struct {
 	ExtraPackages        map[string]string `json:"extraPackages,omitempty"`
 
 	// Repository & signing keys
-	GitRepo        string `json:"gitRepo"`
-	GitBranch      string `json:"gitBranch"`
-	LocalRepoPath  string `json:"localRepoPath"`
-	PrivateKeysDir string `json:"privateKeysDir"`
-	EnableGpg      bool   `json:"enableGpg"`
+	GitRepo              string `json:"gitRepo"`
+	GitBranch            string `json:"gitBranch"`
+	LocalRepoPath        string `json:"localRepoPath"`
+	PrivateKeysDir       string `json:"privateKeysDir"`
+	EnableGpg            bool   `json:"enableGpg"`
+	OstreeRemoteUrl      string `json:"ostreeRemoteUrl,omitempty"`
+	GenerateStaticDeltas bool   `json:"generateStaticDeltas,omitempty"`
 
 	// Image & encryption
 	Bootloader         string `json:"bootloader"`         // systemd-boot, grub
@@ -181,7 +183,11 @@ var (
 			"EncryptionKey":      true,
 		},
 		"Ostree": {
-			"Gpg": true,
+			"Gpg":       true,
+			"RemoteUrl": true,
+		},
+		"Releaser": {
+			"GenerateStaticDeltas": true,
 		},
 	}
 	managedAppImageKeys = map[string]bool{
@@ -477,6 +483,12 @@ func applyBaseMatrixDefaults(cfg *BuilderConfig, base *config.IniConfig, root st
 		if b, err := base.GetBool("Ostree.Gpg"); err == nil {
 			cfg.EnableGpg = b
 		}
+	}
+	if v, err := base.GetItem("Ostree.RemoteUrl"); err == nil && v != "" {
+		cfg.OstreeRemoteUrl = v
+	}
+	if b, err := base.GetBool("Releaser.GenerateStaticDeltas"); err == nil {
+		cfg.GenerateStaticDeltas = b
 	}
 }
 
@@ -779,6 +791,9 @@ func (c BuilderConfig) validate(action string, allowEmptyEncKey bool) error {
 		if err := seeder.ValidateExtraPackages(rawPkgs); err != nil {
 			return fmt.Errorf("extraPackages[%s]: %w", flavor, err)
 		}
+	}
+	if u := strings.TrimSpace(c.OstreeRemoteUrl); u != "" && (hasControlChars(u) || !gitRepoRe.MatchString(u)) {
+		return fmt.Errorf("invalid Ostree.RemoteUrl %q", u)
 	}
 	if !branchRe.MatchString(c.GitBranch) || strings.Contains(c.GitBranch, "..") {
 		return fmt.Errorf("invalid gitBranch value %q", c.GitBranch)
@@ -1165,7 +1180,14 @@ func renderDropInConf(c BuilderConfig, allowEmptyEncKey bool) (string, error) {
 	writeSortedKeys(&b, c.ExtraSections["Imager"])
 	b.WriteString("\n[Ostree]\n")
 	fmt.Fprintf(&b, "Gpg=%t\n", c.EnableGpg)
+	if u := strings.TrimSpace(c.OstreeRemoteUrl); u != "" {
+		fmt.Fprintf(&b, "RemoteUrl=%s\n", u)
+	}
 	writeSortedKeys(&b, c.ExtraSections["Ostree"])
+
+	b.WriteString("\n[Releaser]\n")
+	fmt.Fprintf(&b, "GenerateStaticDeltas=%t\n", c.GenerateStaticDeltas)
+	writeSortedKeys(&b, c.ExtraSections["Releaser"])
 
 	var otherSecs []string
 	for sec, kv := range c.ExtraSections {
@@ -1328,6 +1350,10 @@ func applyRawMatrixSections(cfg *BuilderConfig, raw map[string]map[string]string
 	}
 	if ot := raw["Ostree"]; ot != nil {
 		setBool(&cfg.EnableGpg, ot, "Gpg")
+		setStr(&cfg.OstreeRemoteUrl, ot, "RemoteUrl", false)
+	}
+	if rel := raw["Releaser"]; rel != nil {
+		setBool(&cfg.GenerateStaticDeltas, rel, "GenerateStaticDeltas")
 	}
 	return nil
 }

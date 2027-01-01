@@ -1430,9 +1430,11 @@ func TestConfigLosslessRoundTripAndBootPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig(saved): %v", err)
 	}
-	if reloaded.ExtraSections["Releaser"]["GenerateStaticDeltas"] != "true" ||
-		reloaded.ExtraSections["Ostree"]["RemoteUrl"] != "https://ostree.example.com" ||
-		reloaded.ExtraSections["Seeder"]["Parallelism"] != "2" ||
+	if !reloaded.GenerateStaticDeltas ||
+		reloaded.OstreeRemoteUrl != "https://ostree.example.com" {
+		t.Fatalf("OSTree/Releaser fields lost on round-trip: %+v", reloaded)
+	}
+	if reloaded.ExtraSections["Seeder"]["Parallelism"] != "2" ||
 		reloaded.ExtraSections["AppImage"]["CustomKey"] != "custom-val" {
 		t.Fatalf("ExtraSections lost on round-trip: %+v", reloaded.ExtraSections)
 	}
