@@ -361,7 +361,30 @@ func (o *Ostree) GenerateStaticDelta() error {
 		"--max-chunk-size=64",
 	}
 
-	return o.ostreeRun(args...)
+	if o.verbose {
+		return o.ostreeRun(args...)
+	}
+
+	// Upstream `ostree static-delta generate` hardcodes verbose=TRUE
+	// (ot-builtin-static-delta.c), flooding stderr with per-object rollsum
+	// lines. Buffer stderr when non-verbose and emit only summary lines to stdout.
+	var stderrBuf bytes.Buffer
+	err = o.runCmd(o.Stdout(), &stderrBuf, false, args...)
+	if err != nil {
+		if stderrBuf.Len() > 0 {
+			_, _ = o.Stderr().Write(stderrBuf.Bytes())
+		}
+		return err
+	}
+	for _, line := range strings.Split(stderrBuf.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "uncompressed=") ||
+			strings.HasPrefix(line, "rollsum=") ||
+			strings.HasPrefix(line, "bsdiff=") {
+			o.Print("%s\n", line)
+		}
+	}
+	return nil
 }
 
 func (o *Ostree) UpdateSummary() error {

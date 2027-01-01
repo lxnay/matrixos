@@ -771,7 +771,7 @@ func TestGenerateStaticDelta_Args(t *testing.T) {
 				fmt.Fprintln(cmd.Stdout, "newrev123")
 			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
 				fmt.Fprintln(cmd.Stdout, "oldrev456")
-			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
+			case slices.Contains(cmd.Args, "static-delta") && slices.Contains(cmd.Args, "generate"):
 				deltaArgs = append([]string(nil), cmd.Args...)
 			}
 			return nil
@@ -811,7 +811,7 @@ func TestGenerateStaticDelta_Args(t *testing.T) {
 			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
 				fmt.Fprintln(cmd.Stderr, "error: Commit newrev123 has no parent")
 				return fmt.Errorf("exit status 1")
-			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
+			case slices.Contains(cmd.Args, "static-delta") && slices.Contains(cmd.Args, "generate"):
 				deltaCalled = true
 			}
 			return nil
@@ -868,7 +868,7 @@ func TestGenerateStaticDelta_Args(t *testing.T) {
 				fmt.Fprintln(cmd.Stdout, "oldrev456")
 			case len(cmd.Args) >= 1 && cmd.Args[0] == "show":
 				return fmt.Errorf("missing object")
-			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
+			case slices.Contains(cmd.Args, "static-delta") && slices.Contains(cmd.Args, "generate"):
 				deltaCalled = true
 			}
 			return nil
@@ -881,6 +881,101 @@ func TestGenerateStaticDelta_Args(t *testing.T) {
 		}
 		if !strings.Contains(stderr.String(), "WARNING:") {
 			t.Errorf("expected WARNING on stderr, got %q", stderr.String())
+		}
+	})
+}
+
+func TestGenerateStaticDelta_SuppressesRollsumDebugStderr(t *testing.T) {
+	const sampleStderr = "modified: 11565\n" +
+		"new reachable: metadata=10 content regular=11565 symlink=2\n" +
+		"rollsum for aaa -> bbb; crcs=1 bufs=1 total=2 matchsize=3\n" +
+		"rollsum for 54/11565 modified\n" +
+		"part 0 n:100 compressed:1024 uncompressed:4096\n" +
+		"uncompressed=4096 compressed=1024 loose=0\n" +
+		"rollsum=54 objects, 12345 bytes\n" +
+		"bsdiff=0 objects\n"
+
+	mockDelta := func(deltaStderr string, deltaErr error) runner.Func {
+		return func(cmd *runner.Cmd) error {
+			switch {
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test":
+				fmt.Fprintln(cmd.Stdout, "newrev123")
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
+				fmt.Fprintln(cmd.Stdout, "oldrev456")
+			case slices.Contains(cmd.Args, "static-delta") && slices.Contains(cmd.Args, "generate"):
+				if cmd.Stderr != nil {
+					fmt.Fprint(cmd.Stderr, deltaStderr)
+				}
+				return deltaErr
+			}
+			return nil
+		}
+	}
+
+	newObj := func(verbose bool) (*Ostree, *strings.Builder, *strings.Builder) {
+		cfg := &config.MockConfig{
+			Items: map[string][]string{
+				"Ostree.RepoDir": {"/repo"},
+			},
+		}
+		o, err := NewOstree(NewOstreeOptions{
+			Config:  cfg,
+			Ref:     "matrixos/amd64/dev/test",
+			Verbose: verbose,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr strings.Builder
+		o.SetStdout(&stdout)
+		o.SetStderr(&stderr)
+		return o, &stdout, &stderr
+	}
+
+	t.Run("NonVerboseSuccessFiltersSpam", func(t *testing.T) {
+		o, stdout, stderr := newObj(false)
+		o.runner = mockDelta(sampleStderr, nil)
+		if err := o.GenerateStaticDelta(); err != nil {
+			t.Fatalf("GenerateStaticDelta: %v", err)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", stderr.String())
+		}
+		out := stdout.String()
+		for _, noise := range []string{"rollsum for ", "modified: ", "new reachable:", "part 0 "} {
+			if strings.Contains(out, noise) {
+				t.Errorf("stdout leaked debug line %q:\n%s", noise, out)
+			}
+		}
+		for _, summary := range []string{"uncompressed=4096 compressed=1024 loose=0", "rollsum=54 objects, 12345 bytes", "bsdiff=0 objects"} {
+			if !strings.Contains(out, summary) {
+				t.Errorf("stdout missing summary line %q:\n%s", summary, out)
+			}
+		}
+	})
+
+	t.Run("NonVerboseFailureDumpsFullStderr", func(t *testing.T) {
+		o, _, stderr := newObj(false)
+		o.runner = mockDelta(sampleStderr+"fatal: disk full\n", fmt.Errorf("exit 1"))
+		if err := o.GenerateStaticDelta(); err == nil {
+			t.Fatal("expected error from GenerateStaticDelta")
+		}
+		if !strings.Contains(stderr.String(), "fatal: disk full") || !strings.Contains(stderr.String(), "rollsum for ") {
+			t.Errorf("expected full stderr on failure, got %q", stderr.String())
+		}
+	})
+
+	t.Run("VerboseStreamsStderrDirectly", func(t *testing.T) {
+		o, stdout, stderr := newObj(true)
+		o.runner = mockDelta(sampleStderr, nil)
+		if err := o.GenerateStaticDelta(); err != nil {
+			t.Fatalf("GenerateStaticDelta: %v", err)
+		}
+		if !strings.Contains(stderr.String(), "rollsum for aaa -> bbb") {
+			t.Errorf("expected raw stderr in verbose mode, got %q", stderr.String())
+		}
+		if strings.Contains(stdout.String(), "uncompressed=4096") {
+			t.Errorf("verbose mode should not duplicate summary on stdout: %q", stdout.String())
 		}
 	})
 }
