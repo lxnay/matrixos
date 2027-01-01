@@ -229,6 +229,8 @@
       flavors,
       onlyVariants: variantSel.onlyVariants,
       skipVariants: variantSel.skipVariants,
+      imagesUseLocalOstree: $("imagesOstreeSource") ? $("imagesOstreeSource").value !== "remote" : true,
+      includeFullBranches: $("includeFullBranches") ? $("includeFullBranches").checked : false,
       resume: $("resume").checked,
       forceSeeds: $("forceSeeds").checked,
       forceRelease: $("forceRelease").checked,
@@ -462,10 +464,10 @@
 
   function syncStageFlags() {
     const sub = $("subcommand").value;
-    const allowFlavors = sub !== "images";
     const allowSeed = sub === "all" || sub === "seeds";
     const allowImages = sub === "images" || (sub === "all" && !$("skipImages").checked);
-    for (const el of document.querySelectorAll("#flavors input")) el.disabled = !allowFlavors;
+    for (const el of document.querySelectorAll("#flavors input")) el.disabled = false;
+    if ($("imagesOptionsBox")) $("imagesOptionsBox").hidden = sub !== "images";
     $("resume").disabled = !allowSeed;
     $("forceSeeds").disabled = !allowSeed;
     $("seederFsSync").disabled = !allowSeed;
@@ -486,17 +488,17 @@
 
   function syncVariantChips() {
     const sub = $("subcommand").value;
-    const allowVariants = sub === "all" || sub === "releases";
+    const allowVariants = sub === "all" || sub === "releases" || sub === "images";
     const checkedFlavors = new Set(Array.from(document.querySelectorAll("#flavors input:checked")).map((el) => el.value));
-    const variantOnlyRelease = sub === "releases" && checkedFlavors.size === 0;
+    const variantOnly = sub === "images" || (sub === "releases" && checkedFlavors.size === 0);
     for (const el of document.querySelectorAll("#variants input")) {
       const base = el.dataset.baseSeeder || "";
-      const baseOk = variantOnlyRelease || checkedFlavors.has(base);
+      const baseOk = variantOnly || checkedFlavors.has(base);
       el.disabled = !allowVariants || !baseOk;
       const chip = el.closest(".chip");
       if (chip) chip.classList.toggle("is-disabled", el.disabled);
       if (!allowVariants) {
-        el.title = "Variants apply only to Full Pipeline or Releases only.";
+        el.title = "Variants apply only to Full Pipeline, Releases only, or Images only.";
       } else if (!baseOk) {
         el.title = `Select base flavor ${base} to include this variant`;
       } else {
@@ -509,13 +511,19 @@
   function collectVariantSelection() {
     if (knownVariants.length === 0) return { onlyVariants: [], skipVariants: [] };
     const sub = $("subcommand").value;
-    if (sub !== "all" && sub !== "releases") return { onlyVariants: [], skipVariants: [] };
+    if (sub !== "all" && sub !== "releases" && sub !== "images") return { onlyVariants: [], skipVariants: [] };
     const checkedFlavors = new Set(Array.from(document.querySelectorAll("#flavors input:checked")).map((el) => el.value));
     const inputs = Array.from(document.querySelectorAll("#variants input"));
-    if (sub === "releases" && checkedFlavors.size === 0) {
+    if ((sub === "releases" || sub === "images") && checkedFlavors.size === 0) {
       return {
         onlyVariants: inputs.filter((el) => el.checked).map((el) => el.value),
         skipVariants: [],
+      };
+    }
+    if (sub === "images") {
+      return {
+        onlyVariants: [],
+        skipVariants: inputs.filter((el) => !el.checked).map((el) => el.value),
       };
     }
     const skipVariants = [];
@@ -779,7 +787,7 @@
 
   function shouldCheckFlavor(flavor, selectedSet, subcommand, onlyVariants) {
     if (selectedSet.size > 0) return selectedSet.has(flavor);
-    if (subcommand === "releases" && Array.isArray(onlyVariants) && onlyVariants.length > 0) {
+    if ((subcommand === "releases" || subcommand === "images") && Array.isArray(onlyVariants) && onlyVariants.length > 0) {
       return false;
     }
     return true;
@@ -960,6 +968,8 @@
   function applyForm(cfg) {
     const sub = cfg.subcommand || "all";
     $("subcommand").value = sub;
+    if ($("imagesOstreeSource")) $("imagesOstreeSource").value = cfg.imagesUseLocalOstree === false ? "remote" : "local";
+    if ($("includeFullBranches")) $("includeFullBranches").checked = !!cfg.includeFullBranches;
     const selected = new Set(cfg.flavors || []);
     for (const el of document.querySelectorAll("#flavors input")) {
       el.checked = shouldCheckFlavor(el.value, selected, sub, cfg.onlyVariants);
@@ -2085,10 +2095,11 @@
     const startStage0 = async (action, fn) => {
       if (buildRunning || cleanRunning) return;
       const cfg = readForm();
-      if (action === "build" && cfg.subcommand !== "images" && cfg.flavors.length === 0) {
-        const hasVariantOnly = cfg.subcommand === "releases" && Array.isArray(cfg.onlyVariants) && cfg.onlyVariants.length > 0;
-        if (!hasVariantOnly) {
-          appendLineTo($("terminal"), cfg.subcommand === "releases"
+      if (action === "build" && cfg.flavors.length === 0) {
+        const hasVariantOnly = (cfg.subcommand === "releases" || cfg.subcommand === "images") && Array.isArray(cfg.onlyVariants) && cfg.onlyVariants.length > 0;
+        const hasAnySelectable = knownFlavors.length > 0 || knownVariants.length > 0;
+        if (!hasVariantOnly && (cfg.subcommand !== "images" || hasAnySelectable)) {
+          appendLineTo($("terminal"), (cfg.subcommand === "releases" || cfg.subcommand === "images")
             ? "[error] Select at least one flavor or variant."
             : "[error] Select at least one flavor.");
           return;

@@ -1256,3 +1256,94 @@ func TestDiscoverVariantsAndInspectCustomProfile(t *testing.T) {
 		t.Fatalf("expected invalid summary for missing dir, got %+v", bad)
 	}
 }
+
+func TestImagesOnlyRemoteAndReleaseFiltering(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".matrixos"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{
+		"conf",
+		"build/seeders/00-bedrock",
+		"build/seeders/20-gnome",
+		"release/variants/gnome-htpc",
+	} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := "[matrixOS]\nRoot=.\nOsName=matrixos\n[Seeder]\nSeedersDir=build/seeders\nChrootSeedersDir=/build/seeders\nSeederDisabledFileName=.disabled\nChrootExecutableName=chroot.sh\nPrepperExecutableName=prepper.sh\nPostBuildExecutableName=post.sh\n[Releaser]\nVariantsDir=release/variants\n[Ostree]\nFullBranchSuffix=full\n"
+	if err := os.WriteFile(filepath.Join(repo, "conf", "matrixos.conf"), []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"00-bedrock", "20-gnome"} {
+		if err := os.WriteFile(filepath.Join(repo, "build", "seeders", s, "chroot.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "build", "seeders", s, "prepper.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "release", "variants", "gnome-htpc", "variant.conf"), []byte("[Variant]\nBaseSeeder=20-gnome\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	if !cfg.ImagesUseLocalOstree {
+		t.Fatal("DefaultConfig().ImagesUseLocalOstree = false, want true")
+	}
+	cfg.LocalRepoPath = repo
+	cfg.Subcommand = "images"
+	cfg.ImagesUseLocalOstree = false
+	cfg.IncludeFullBranches = true
+	cfg.Flavors = []string{"00-bedrock", "20-gnome"}
+	cfg.SkipVariants = nil
+
+	// All flavors and variants selected -> no ONLY_RELEASES filter.
+	env, err := RenderRunEnv("build", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(all): %v", err)
+	}
+	if !strings.Contains(env, "IMAGES_LOCAL_OSTREE=false\n") || !strings.Contains(env, "INCLUDE_FULL_BRANCHES=true\n") {
+		t.Fatalf("missing image flags in run.env:\n%s", env)
+	}
+	if strings.Contains(env, "ONLY_RELEASES=") {
+		t.Fatalf("expected no ONLY_RELEASES when all selected, got:\n%s", env)
+	}
+
+	// Subset flavor + variant skipped -> ONLY_RELEASES=gnome
+	cfg.Flavors = []string{"20-gnome"}
+	cfg.SkipVariants = []string{"gnome-htpc"}
+	env, err = RenderRunEnv("build", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(subset): %v", err)
+	}
+	if !strings.Contains(env, "ONLY_RELEASES=gnome\n") {
+		t.Fatalf("expected ONLY_RELEASES=gnome, got:\n%s", env)
+	}
+
+	// Variant-only images mode -> ONLY_RELEASES=gnome-htpc + round-trip preserves empty Flavors.
+	cfg.Flavors = nil
+	cfg.SkipVariants = nil
+	cfg.OnlyVariants = []string{"gnome-htpc"}
+	env, err = RenderRunEnv("build", cfg)
+	if err != nil {
+		t.Fatalf("RenderRunEnv(variant-only): %v", err)
+	}
+	if !strings.Contains(env, "ONLY_RELEASES=gnome-htpc\n") {
+		t.Fatalf("expected ONLY_RELEASES=gnome-htpc, got:\n%s", env)
+	}
+
+	savePath := filepath.Join(t.TempDir(), "images.conf")
+	if err := SaveConfig(savePath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(savePath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.ImagesUseLocalOstree || !loaded.IncludeFullBranches || len(loaded.Flavors) != 0 || strings.Join(loaded.OnlyVariants, ",") != "gnome-htpc" {
+		t.Fatalf("unexpected round-trip config: local=%t full=%t flavors=%v onlyVariants=%v",
+			loaded.ImagesUseLocalOstree, loaded.IncludeFullBranches, loaded.Flavors, loaded.OnlyVariants)
+	}
+}

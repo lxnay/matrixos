@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"matrixos/vector/lib/imager"
@@ -140,17 +141,55 @@ func (c *ImagesCommand) detectReleases(w io.Writer) ([]string, error) {
 	return refs, err
 }
 
+func (c *ImagesCommand) releaseFullSuffix() string {
+	if c.cfg == nil {
+		return ""
+	}
+	suffix, err := ostree.FullBranchSuffixFromConfig(c.cfg)
+	if err != nil {
+		return ""
+	}
+	return suffix
+}
+
+func makeReleaseRefFilter(entries []string, fullSuffix string) releaser.RefFilterFunc {
+	if len(entries) == 0 {
+		return nil
+	}
+	return func(ref string) bool {
+		cleanRef := ostree.CleanRemoteFromRef(ref)
+		short := ostree.BranchShortname(ref)
+		for _, entry := range entries {
+			if ref == entry {
+				return true
+			}
+			if strings.Contains(entry, "/") && !strings.Contains(entry, ":") && cleanRef == entry {
+				return true
+			}
+			if !strings.ContainsAny(entry, "/:") {
+				if short == entry {
+					return true
+				}
+				if fullSuffix != "" && !strings.HasSuffix(entry, "-"+fullSuffix) && short == entry+"-"+fullSuffix {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
 // skipFilter returns a RefFilterFunc that skips branches present in the
 // --skip-releases list.  Returns nil when no skip list is configured.
 func (c *ImagesCommand) skipFilter() releaser.RefFilterFunc {
-	return makeSkipFilter(c.skipReleases)
+	return makeReleaseRefFilter(c.skipReleases, c.releaseFullSuffix())
 }
 
 // onlyFilter returns a RefFilterFunc that accepts only branches present
 // in the --only-releases list.  Returns nil when no only-list is
 // configured (i.e. all branches pass).
 func (c *ImagesCommand) onlyFilter() releaser.RefFilterFunc {
-	return makeOnlyFilter(c.onlyReleases)
+	return makeReleaseRefFilter(c.onlyReleases, c.releaseFullSuffix())
 }
 
 // runImages implements the main images building logic.

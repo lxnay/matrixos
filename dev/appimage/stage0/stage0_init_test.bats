@@ -916,3 +916,42 @@ EOF
     [ -d "${merged}/opt" ]
     [ ! -e "${merged}/etc" ]
 }
+
+@test "_parse_run_env validates IMAGES_LOCAL_OSTREE, INCLUDE_FULL_BRANCHES, and ONLY_RELEASES" {
+    cat > "${TMPDIR_TEST}/images-remote.env" <<'EOF'
+ACTION=build
+SUBCMD=images
+IMAGES_LOCAL_OSTREE=false
+INCLUDE_FULL_BRANCHES=true
+ONLY_RELEASES=gnome,gnome-htpc,origin:matrixos/amd64/dev/kde
+EOF
+    _parse_run_env "${TMPDIR_TEST}/images-remote.env"
+    [ "${IMAGES_LOCAL_OSTREE}" = "false" ]
+    [ "${INCLUDE_FULL_BRANCHES}" = "true" ]
+    [ "${ONLY_RELEASES}" = "gnome,gnome-htpc,origin:matrixos/amd64/dev/kde" ]
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" != *"--local-ostree"* ]]
+    [[ "${CLI_ARGS[*]}" == *"--include-full-branches"* ]]
+    [[ "${CLI_ARGS[*]}" == *"--only-releases=gnome,gnome-htpc,origin:matrixos/amd64/dev/kde"* ]]
+
+    IMAGES_LOCAL_OSTREE=true
+    INCLUDE_FULL_BRANCHES=false
+    ONLY_RELEASES=""
+    _build_cli_args
+    [[ "${CLI_ARGS[*]}" == *"--local-ostree"* ]]
+    [[ "${CLI_ARGS[*]}" != *"--include-full-branches"* ]]
+    [[ "${CLI_ARGS[*]}" != *"--only-releases"* ]]
+
+    local bad=""
+    for bad in "gnome," "-gnome" "gnome,-kde" "gnome..kde" "gnome;id" "gnome kde"; do
+        cat > "${TMPDIR_TEST}/bad-rel.env" <<EOF
+ACTION=build
+SUBCMD=images
+ONLY_RELEASES=${bad}
+EOF
+        ONLY_RELEASES=""
+        run _parse_run_env "${TMPDIR_TEST}/bad-rel.env"
+        [ "${status}" -ne 0 ]
+        [[ "${output}" == *"invalid ONLY_RELEASES"* ]]
+    done
+}

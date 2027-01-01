@@ -85,9 +85,11 @@ type BuilderConfig struct {
 	// Pipeline selection
 	Subcommand      string            `json:"subcommand"` // all, seeds, releases, images
 	Flavors         []string          `json:"flavors"`
-	OnlyVariants    []string          `json:"onlyVariants,omitempty"`
-	SkipVariants    []string          `json:"skipVariants,omitempty"`
-	Resume          bool              `json:"resume"`
+	OnlyVariants         []string          `json:"onlyVariants,omitempty"`
+	SkipVariants         []string          `json:"skipVariants,omitempty"`
+	ImagesUseLocalOstree bool              `json:"imagesUseLocalOstree"`
+	IncludeFullBranches  bool              `json:"includeFullBranches"`
+	Resume               bool              `json:"resume"`
 	ForceSeeds      bool              `json:"forceSeeds"`
 	ForceRelease    bool              `json:"forceRelease"`
 	ForceImages     bool              `json:"forceImages"`
@@ -454,8 +456,9 @@ func DefaultConfig() BuilderConfig {
 	totalRAM, availRAM, hasAvail := hostMemoryGiB()
 	hostCPUs := runtime.NumCPU()
 	cfg := BuilderConfig{
-		Subcommand:    "all",
-		SeederFsSync:  false,
+		Subcommand:           "all",
+		ImagesUseLocalOstree: true,
+		SeederFsSync:         false,
 		VMMemoryGiB:   defaultVMMemoryGiB(availRAM, hasAvail, totalRAM),
 		VMCPUs:        defaultVMCPUs(hostCPUs),
 		BootMemoryGiB: defaultBootMemoryGiB(availRAM, hasAvail, totalRAM),
@@ -729,6 +732,76 @@ func (c BuilderConfig) onlySeedersCSV() string {
 	return strings.Join(unique, ",")
 }
 
+// onlyReleasesCSV returns comma-separated release shortnames for Subcommand=="images"
+// when a strict subset of discovered flavors/variants is selected, or "" to build all.
+func (c BuilderConfig) onlyReleasesCSV() string {
+	allFlavors := DiscoverFlavors(c.LocalRepoPath)
+	allVariants := DiscoverVariants(c.LocalRepoPath)
+
+	var selected []string
+	seen := make(map[string]bool)
+	addUnique := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		selected = append(selected, name)
+	}
+
+	flavorSet := make(map[string]bool, len(c.Flavors))
+	for _, f := range c.Flavors {
+		flavorSet[f] = true
+		addUnique(seeder.SeederNameWithoutOrderPrefix(f))
+	}
+
+	allFlavorsSelected := len(allFlavors) == 0 && len(c.Flavors) == 0
+	if len(allFlavors) > 0 {
+		allFlavorsSelected = true
+		for _, f := range allFlavors {
+			if !flavorSet[f] {
+				allFlavorsSelected = false
+				break
+			}
+		}
+	}
+
+	allVariantsSelected := true
+	if len(c.OnlyVariants) > 0 {
+		onlySet := make(map[string]bool, len(c.OnlyVariants))
+		for _, v := range c.OnlyVariants {
+			onlySet[v] = true
+			addUnique(v)
+		}
+		for _, v := range allVariants {
+			if !onlySet[v.Name] {
+				allVariantsSelected = false
+				break
+			}
+		}
+		if len(allVariants) == 0 {
+			allVariantsSelected = false
+		}
+	} else {
+		skipSet := make(map[string]bool, len(c.SkipVariants))
+		for _, v := range c.SkipVariants {
+			skipSet[v] = true
+		}
+		for _, v := range allVariants {
+			if skipSet[v.Name] {
+				allVariantsSelected = false
+				continue
+			}
+			addUnique(v.Name)
+		}
+	}
+
+	if allFlavorsSelected && allVariantsSelected {
+		return ""
+	}
+	return strings.Join(selected, ",")
+}
+
 // normalizeCSVList trims, deduplicates (preserving order), and joins values with commas.
 func normalizeCSVList(vals []string) string {
 	seen := make(map[string]bool, len(vals))
@@ -773,6 +846,8 @@ func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 		"ACTION=" + action,
 		"SUBCMD=" + c.Subcommand,
 		"ONLY_SEEDERS=" + c.onlySeedersCSV(),
+		"IMAGES_LOCAL_OSTREE=" + strconv.FormatBool(c.ImagesUseLocalOstree),
+		"INCLUDE_FULL_BRANCHES=" + strconv.FormatBool(c.IncludeFullBranches),
 		"RESUME=" + strconv.FormatBool(c.Resume),
 		"FORCE_SEEDS=" + strconv.FormatBool(c.ForceSeeds),
 		"FORCE_RELEASE=" + strconv.FormatBool(c.ForceRelease),
@@ -781,6 +856,11 @@ func RenderRunEnv(action string, c BuilderConfig) (string, error) {
 		"VERBOSE=" + strconv.FormatBool(c.Verbose),
 		"GIT_REPO=" + gitRepo,
 		"GIT_BRANCH=" + c.GitBranch,
+	}
+	if c.Subcommand == "images" {
+		if or := c.onlyReleasesCSV(); or != "" {
+			lines = append(lines, "ONLY_RELEASES="+or)
+		}
 	}
 	if ov := normalizeCSVList(c.OnlyVariants); ov != "" {
 		lines = append(lines, "ONLY_VARIANTS="+ov)
@@ -1022,10 +1102,12 @@ func applyAppImageSection(cfg *BuilderConfig, sec map[string]string) {
 	if list, ok := parseCSVField("Flavors"); ok {
 		if len(list) > 0 {
 			cfg.Flavors = list
-		} else if cfg.Subcommand == "releases" && len(cfg.OnlyVariants) > 0 {
+		} else if (cfg.Subcommand == "releases" || cfg.Subcommand == "images") && len(cfg.OnlyVariants) > 0 {
 			cfg.Flavors = nil
 		}
 	}
+	setBool(&cfg.ImagesUseLocalOstree, sec, "ImagesUseLocalOstree")
+	setBool(&cfg.IncludeFullBranches, sec, "IncludeFullBranches")
 	setStr(&cfg.CustomHostname, sec, "CustomHostname", true)
 	setStr(&cfg.CustomKargs, sec, "CustomKargs", true)
 	setStr(&cfg.CustomFlatpakMode, sec, "CustomFlatpakMode", true)
@@ -1064,6 +1146,8 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	b.WriteString("\n[AppImage]\n")
 	fmt.Fprintf(&b, "Subcommand=%s\n", cfg.Subcommand)
 	fmt.Fprintf(&b, "Flavors=%s\n", strings.Join(cfg.Flavors, ","))
+	fmt.Fprintf(&b, "ImagesUseLocalOstree=%t\n", cfg.ImagesUseLocalOstree)
+	fmt.Fprintf(&b, "IncludeFullBranches=%t\n", cfg.IncludeFullBranches)
 	if ov := normalizeCSVList(cfg.OnlyVariants); ov != "" {
 		fmt.Fprintf(&b, "OnlyVariants=%s\n", ov)
 	}

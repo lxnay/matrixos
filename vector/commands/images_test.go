@@ -286,6 +286,37 @@ func TestOnlyFilterNil(t *testing.T) {
 	}
 }
 
+func TestReleaseRefFilterMatching(t *testing.T) {
+	filter := makeReleaseRefFilter([]string{"gnome", "kde-full", "matrixos/amd64/dev/server", "origin:matrixos/amd64/dev/cosmic"}, "full")
+	cases := []struct {
+		ref  string
+		want bool
+	}{
+		{"origin:matrixos/amd64/dev/gnome", true},
+		{"origin:matrixos/amd64/dev/gnome-full", true},
+		{"origin:matrixos/amd64/dev/gnome-htpc", false},
+		{"origin:matrixos/amd64/dev/kde", false},
+		{"origin:matrixos/amd64/dev/kde-full", true},
+		{"origin:matrixos/amd64/dev/server", true},
+		{"matrixos/amd64/dev/server", true},
+		{"origin:matrixos/amd64/dev/cosmic", true},
+		{"other:matrixos/amd64/dev/cosmic", false},
+	}
+	for _, tc := range cases {
+		if got := filter(tc.ref); got != tc.want {
+			t.Errorf("filter(%q) = %t, want %t", tc.ref, got, tc.want)
+		}
+	}
+
+	variantFilter := makeReleaseRefFilter([]string{"gnome-htpc"}, "full")
+	if !variantFilter("origin:matrixos/amd64/dev/gnome-htpc") {
+		t.Error("expected variant shortname gnome-htpc to match")
+	}
+	if variantFilter("origin:matrixos/amd64/dev/gnome") {
+		t.Error("expected variant shortname gnome-htpc not to match gnome")
+	}
+}
+
 // --- imageWorker integration (mock) ---
 
 func TestImageWorkerBuildSuccess(t *testing.T) {

@@ -21,6 +21,9 @@ SUBCMD="all"
 ONLY_SEEDERS=""
 ONLY_VARIANTS=""
 SKIP_VARIANTS=""
+IMAGES_LOCAL_OSTREE="true"
+INCLUDE_FULL_BRANCHES="false"
+ONLY_RELEASES=""
 RESUME="false"
 FORCE_SEEDS="false"
 FORCE_RELEASE="false"
@@ -250,6 +253,9 @@ _parse_run_env() {
             ONLY_SEEDERS) ONLY_SEEDERS="${val}" ;;
             ONLY_VARIANTS) ONLY_VARIANTS="${val}" ;;
             SKIP_VARIANTS) SKIP_VARIANTS="${val}" ;;
+            IMAGES_LOCAL_OSTREE) IMAGES_LOCAL_OSTREE="${val}" ;;
+            INCLUDE_FULL_BRANCHES) INCLUDE_FULL_BRANCHES="${val}" ;;
+            ONLY_RELEASES) ONLY_RELEASES="${val}" ;;
             RESUME) RESUME="${val}" ;;
             FORCE_SEEDS) FORCE_SEEDS="${val}" ;;
             FORCE_RELEASE) FORCE_RELEASE="${val}" ;;
@@ -329,7 +335,7 @@ _parse_run_env() {
         *) _die "invalid SUBCMD: '${SUBCMD}'" ;;
     esac
     local b=""
-    for b in "${RESUME}" "${FORCE_SEEDS}" "${FORCE_RELEASE}" "${FORCE_IMAGES}" "${SKIP_IMAGES}" "${VERBOSE}"; do
+    for b in "${RESUME}" "${FORCE_SEEDS}" "${FORCE_RELEASE}" "${FORCE_IMAGES}" "${SKIP_IMAGES}" "${VERBOSE}" "${IMAGES_LOCAL_OSTREE}" "${INCLUDE_FULL_BRANCHES}"; do
         case "${b}" in
             true|false) ;;
             *) _die "invalid boolean in run.env: '${b}'" ;;
@@ -348,6 +354,12 @@ _parse_run_env() {
     fi
     if [[ -n "${SKIP_VARIANTS}" ]] && ! [[ "${SKIP_VARIANTS}" =~ ${variant_list_re} ]]; then
         _die "invalid SKIP_VARIANTS value"
+    fi
+    local release_list_re='^[a-zA-Z0-9._:/-]+(,[a-zA-Z0-9._:/-]+)*$'
+    if [[ -n "${ONLY_RELEASES}" ]]; then
+        if ! [[ "${ONLY_RELEASES}" =~ ${release_list_re} ]] || [[ "${ONLY_RELEASES}" == *..* ]] || [[ "${ONLY_RELEASES}" == -* ]] || [[ "${ONLY_RELEASES}" == *,-* ]]; then
+            _die "invalid ONLY_RELEASES value"
+        fi
     fi
     local branch_re='^([a-zA-Z0-9._/][a-zA-Z0-9._/-]*)?$'
     if ! [[ "${GIT_BRANCH}" =~ ${branch_re} ]] || [[ "${GIT_BRANCH}" == *..* ]]; then
@@ -383,7 +395,9 @@ _build_cli_args() {
             if [[ -n "${SKIP_VARIANTS}" ]]; then CLI_ARGS+=("--skip-variants=${SKIP_VARIANTS}"); fi
             ;;
         images)
-            CLI_ARGS+=("--local-ostree")
+            if [[ "${IMAGES_LOCAL_OSTREE}" == "true" ]]; then CLI_ARGS+=("--local-ostree"); fi
+            if [[ "${INCLUDE_FULL_BRANCHES}" == "true" ]]; then CLI_ARGS+=("--include-full-branches"); fi
+            if [[ -n "${ONLY_RELEASES}" ]]; then CLI_ARGS+=("--only-releases=${ONLY_RELEASES}"); fi
             ;;
     esac
     if [[ "${VERBOSE}" == "true" ]]; then

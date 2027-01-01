@@ -43,6 +43,16 @@
           <span>Variants</span>
           <div class="chips" id="variants"></div>
         </div>
+        <div id="imagesOptionsBox" hidden>
+          <label class="field">
+            <span>OSTree Source</span>
+            <select id="imagesOstreeSource">
+              <option value="local">Local workspace OSTree</option>
+              <option value="remote">Remote OSTree (pull latest)</option>
+            </select>
+          </label>
+          <label class="inline-check"><input type="checkbox" id="includeFullBranches"> Include <code>-full</code> branches</label>
+        </div>
         <div class="checks-grid">
           <label><input type="checkbox" id="resume"> Resume seeders</label>
           <label title="Delete existing targeted seed chroot(s) before seeding fresh (preserves binpkgs/distfiles; mutually exclusive with Resume seeders)."><input type="checkbox" id="forceSeeds"> Force seeds</label>
