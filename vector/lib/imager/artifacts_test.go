@@ -389,6 +389,24 @@ func TestExtractReleaseVersion(t *testing.T) {
 		}
 	})
 
+	t.Run("FromMetadataSubdaily", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		metadataDir := filepath.Join(tmpDir, "etc", "matrixos")
+		os.MkdirAll(metadataDir, 0755)
+		os.WriteFile(filepath.Join(metadataDir, "build.txt"),
+			[]byte("SEED_NAME=matrixos-gnome-20270101.01\nBUILD_DATE=2027-01-01\n"), 0644)
+
+		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
+		im.SetRootfs(tmpDir)
+		result, err := im.ExtractReleaseVersion()
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if result != "20270101.01" {
+			t.Errorf("got %q, want 20270101.01", result)
+		}
+	})
+
 	t.Run("EmptyRootfs", func(t *testing.T) {
 		im := newTestImager(baseImageConfig(), &ostree.MockOstree{})
 		_, err := im.ExtractReleaseVersion()

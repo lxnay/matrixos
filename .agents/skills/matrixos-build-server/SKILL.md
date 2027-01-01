@@ -20,7 +20,7 @@ description: >-
   [--only-seeders 00-bedrock,20-gnome] \
   [--only-variants my-variant] \
   [--skip-variants other-variant] \
-  [--force-seeds | --resume] \
+  [--force | --force-seeds | --resume] \
   [--force-release] [--force-images | --skip-images] \
   [--disable-janitor] \
   [--disable-send-mail] [--mail-user ops@example.com]
@@ -38,7 +38,7 @@ Locks and logs are scoped by `--build-id`:
 
 ## 2. Retention, Deltas & Cadence (`conf/matrixos.conf`)
 
-- `Seeder.SeedsVersioningCadence`: `daily`, `weekly` (default), or `monthly` — controls when fresh seed chroots are started.
+- `Seeder.SeedsVersioningCadence`: `daily`, `subdaily` (`YYYYMMDD.NN`), `weekly` (default), or `monthly` — controls when fresh seed chroots are started (override per run via `SEEDER_DATE_CADENCE=<value>`).
 - `Releaser.GenerateStaticDeltas`: `true` generates incremental OSTree static deltas for fast client upgrades.
 - `Ostree.KeepObjectsYoungerThan`: `2 months` (default rollback retention window before GC).
 - Janitor cleaners (`[DownloadsCleaner]`, `[LogsCleaner]`, `[ImagesCleaner]`, `[SeedsCleaner]`): toggle `DryRun=true|false` and `MinAmountOfImages` / `MinAmountOfSeeds` (default `2`).

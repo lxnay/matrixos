@@ -174,7 +174,7 @@ func TestConfigAccessors_PropagatesGetItemError(t *testing.T) {
 }
 
 func TestSeedsVersioningCadence_ValidValues(t *testing.T) {
-	for _, val := range []string{"daily", "weekly", "monthly"} {
+	for _, val := range []string{"daily", "subdaily", "weekly", "monthly"} {
 		t.Run(val, func(t *testing.T) {
 			s := newTestSeeder()
 			s.cfg.(*config.MockConfig).Items["Seeder.SeedsVersioningCadence"] = []string{val}

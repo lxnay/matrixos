@@ -234,11 +234,15 @@ func TestImageFileNamePattern(t *testing.T) {
 		// .img.bz2 variants
 		"matrixos_amd64_dev_server-20260320.img.bz2",
 		"matrixos_amd64_dev_server-20260320.img.bz2.sha256",
+		// subdaily YYYYMMDD.NN variants
+		"matrixos_amd64_dev_server-20260320.01.img.zst",
+		"matrixos_amd64_dev_server-20260320.02.img.zst.sha256",
 	}
 
 	notMatching := []string{
 		"random_file.txt",
 		"matrixos_amd64_dev_server-2026031.img.xz",
+		"matrixos_amd64_dev_server-20260320.1.img.xz",
 		"something_else-20260320.img.xz",
 		"matrixos_amd64_dev_server-20260320.txt",
 	}
@@ -257,5 +261,41 @@ func TestImageFileNamePattern(t *testing.T) {
 				t.Errorf("expected %q to NOT match", name)
 			}
 		})
+	}
+}
+
+func TestImagesCleaner_SubdailyRetention(t *testing.T) {
+	imgDir := t.TempDir()
+	for _, name := range []string{
+		"matrixos_test-20270101.img.zst",
+		"matrixos_test-20270101.01.img.zst",
+		"matrixos_test-20270101.02.img.zst",
+		"matrixos_test-20270101.10.img.zst",
+	} {
+		if err := os.WriteFile(filepath.Join(imgDir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.MockConfig{Items: map[string][]string{
+		"Imager.ImagesDir":                {imgDir},
+		"ImagesCleaner.MinAmountOfImages": {"2"},
+		"ImagesCleaner.DryRun":            {"false"},
+	}}
+	cleaner := &ImagesCleaner{}
+	if err := cleaner.Init(cfg, os.Stdout, os.Stderr); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleaner.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []string{"matrixos_test-20270101.02.img.zst", "matrixos_test-20270101.10.img.zst"} {
+		if _, err := os.Stat(filepath.Join(imgDir, keep)); err != nil {
+			t.Errorf("expected newest subdaily image %s to be kept: %v", keep, err)
+		}
+	}
+	for _, drop := range []string{"matrixos_test-20270101.img.zst", "matrixos_test-20270101.01.img.zst"} {
+		if _, err := os.Stat(filepath.Join(imgDir, drop)); !os.IsNotExist(err) {
+			t.Errorf("expected older image %s to be removed (err=%v)", drop, err)
+		}
 	}
 }

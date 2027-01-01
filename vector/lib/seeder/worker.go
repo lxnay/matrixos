@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -506,6 +508,56 @@ func (s *Seeder) KillGpgDaemons() {
 	ostree.KillGpgDaemons(s.runner, homedir, s.Stdout(), s.Stderr())
 }
 
+// ResolveSubdailyChrootDate scans chrootsDir for existing *-<today>.NN
+// directories and returns the next YYYYMMDD.NN version (or the latest existing
+// one when resume is true).
+func ResolveSubdailyChrootDate(chrootsDir, today string, resume bool) (string, error) {
+	re := regexp.MustCompile(`^.+` + `-` + regexp.QuoteMeta(today) + `\.([0-9]{2})$`)
+	maxNN := 0
+	entries, err := os.ReadDir(chrootsDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("failed to read chroots dir %s: %w", chrootsDir, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		m := re.FindStringSubmatch(entry.Name())
+		if len(m) != 2 {
+			continue
+		}
+		nn, err := strconv.Atoi(m[1])
+		if err == nil && nn > maxNN {
+			maxNN = nn
+		}
+	}
+	if resume && maxNN > 0 {
+		return fmt.Sprintf("%s.%02d", today, maxNN), nil
+	}
+	if maxNN >= 99 {
+		return "", fmt.Errorf("subdaily sequence overflow (>99) for %s", today)
+	}
+	return fmt.Sprintf("%s.%02d", today, maxNN+1), nil
+}
+
+func (s *Seeder) resolveSubdailyDate() (string, error) {
+	if s.chrootDate != "" {
+		return s.chrootDate, nil
+	}
+	s.subdailyDateOnce.Do(func() {
+		devDir, err := s.DevDir()
+		if err != nil {
+			s.subdailyDateErr = err
+			return
+		}
+		chrootsDir := filepath.Join(devDir, "out", "seeder", "chroots")
+		s.subdailyDate, s.subdailyDateErr = ResolveSubdailyChrootDate(
+			chrootsDir, time.Now().Format("20060102"), s.resume,
+		)
+	})
+	return s.subdailyDate, s.subdailyDateErr
+}
+
 // generateSharedEnvVars generates the environment variables that need to be shared
 // between the seeder and prepper scripts. Those variables must be valid both inside
 // and outside the chroot, meaning that either one of these conditions holds:
@@ -548,6 +600,7 @@ func (s *Seeder) generateSharedEnvVars(env []string) ([]string, error) {
 	env = config.FilterEnvKey(env, "DEFAULT_MATRIXOS_DEV_DIR")
 	env = config.FilterEnvKey(env, "SEEDERS_PHASES_STATE_DIR")
 	env = config.FilterEnvKey(env, "SEEDER_DATE_CADENCE")
+	env = config.FilterEnvKey(env, "SEEDER_CHROOT_DATE")
 	env = config.FilterEnvKey(env, "SEEDER_OVERLAY_GIT_REPO")
 	env = config.FilterEnvKey(env, "DEFAULT_PRIVATE_GIT_REPO_PATH")
 	env = append(env,
@@ -558,6 +611,13 @@ func (s *Seeder) generateSharedEnvVars(env []string) ([]string, error) {
 		"SEEDER_OVERLAY_GIT_REPO="+overlayGitRepo,
 		"DEFAULT_PRIVATE_GIT_REPO_PATH="+defaultGitRepoPath,
 	)
+	if seedsVersioningCadence == "subdaily" {
+		subdailyDate, err := s.resolveSubdailyDate()
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, "SEEDER_CHROOT_DATE="+subdailyDate)
+	}
 	return env, nil
 }
 

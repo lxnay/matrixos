@@ -63,6 +63,38 @@ teardown() {
     [ "$output" = "20250601" ]
 }
 
+@test "get_chroot_date subdaily increments and respects SEEDER_CHROOT_DATE" {
+    local tmp_chroots="${TEST_TMPDIR}/chroots"
+    mkdir -p "${tmp_chroots}"
+    export SEEDER_CHROOTS_DIR="${tmp_chroots}"
+    export SEEDER_DATE_CADENCE="subdaily"
+    unset SEEDER_CHROOT_DATE
+
+    run params_lib.get_chroot_date
+    [ "$status" -eq 0 ]
+    [ "$output" = "20250611.01" ]
+
+    mkdir -p "${tmp_chroots}/bedrock-20250611.01" "${tmp_chroots}/gnome-20250611.09"
+    run params_lib.get_chroot_date
+    [ "$status" -eq 0 ]
+    [ "$output" = "20250611.10" ]
+
+    mkdir -p "${tmp_chroots}/bedrock-20250611.99"
+    run params_lib.get_chroot_date
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"overflow"* ]]
+
+    SEEDER_CHROOT_DATE="20250611.03"
+    run params_lib.get_chroot_date
+    [ "$status" -eq 0 ]
+    [ "$output" = "20250611.03" ]
+
+    SEEDER_CHROOT_DATE="bad-date"
+    run params_lib.get_chroot_date
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"invalid"* ]]
+}
+
 @test "get_chroot_date invalid cadence fails" {
     SEEDER_DATE_CADENCE="invalid"
     run params_lib.get_chroot_date

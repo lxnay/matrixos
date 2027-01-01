@@ -73,8 +73,9 @@ bedrock_params._find_select_chroot_dirs_for_derived_seeder() {
     local find_partial="${4:-}"  # can be empty
 
     (
+        export LC_ALL=C
         shopt -s nullglob
-        local regex="^${chroot_name_prefix}-[0-9]{8}$"
+        local regex="^${chroot_name_prefix}-[0-9]{8}(\.[0-9]{2})?$"
         local d=
         local valid_dirs=()
         for d in "${SEEDER_CHROOTS_DIR%/}/${chroot_name_prefix}"-*; do

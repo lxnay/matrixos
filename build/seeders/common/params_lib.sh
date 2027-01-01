@@ -1,15 +1,49 @@
 #!/bin/bash
 set -eu
 
-# The dating scheme is determined by SEEDER_DATE_CADENCE (daily, weekly, monthly).
-# - daily:   YYYYMMDD of today.
-# - weekly:  YYYYMMDD anchored to the most recent Monday (default).
-# - monthly: YYYYMM01 anchored to the first day of the current month.
+# The dating scheme is determined by SEEDER_DATE_CADENCE (daily, subdaily, weekly, monthly).
+# - daily:    YYYYMMDD of today.
+# - subdaily: YYYYMMDD.NN incrementing from existing *-YYYYMMDD.NN chroots (01..99).
+# - weekly:   YYYYMMDD anchored to the most recent Monday (default).
+# - monthly:  YYYYMM01 anchored to the first day of the current month.
+# When SEEDER_CHROOT_DATE is set, it is validated and returned verbatim so all
+# seeders in a single run share the exact same subdaily version.
 params_lib.get_chroot_date() {
+    if [ -n "${SEEDER_CHROOT_DATE:-}" ]; then
+        if [[ ! "${SEEDER_CHROOT_DATE}" =~ ^[0-9]{8}(\.[0-9]{2})?$ ]]; then
+            echo "params_lib.get_chroot_date: invalid SEEDER_CHROOT_DATE '${SEEDER_CHROOT_DATE}'" >&2
+            return 1
+        fi
+        echo "${SEEDER_CHROOT_DATE}"
+        return 0
+    fi
+
     local cadence="${SEEDER_DATE_CADENCE:-weekly}"
     case "${cadence}" in
         daily)
             date +%Y%m%d
+            ;;
+        subdaily)
+            local today chroots_dir d name suffix num max=0 next
+            today="$(date +%Y%m%d)"
+            chroots_dir="${SEEDER_CHROOTS_DIR:-${MATRIXOS_DEV_DIR:-}/out/seeder/chroots}"
+            if [ -d "${chroots_dir}" ]; then
+                for d in "${chroots_dir%/}"/*-"${today}".[0-9][0-9]; do
+                    [ -d "${d}" ] || continue
+                    name="$(basename "${d}")"
+                    suffix="${name##*.}"
+                    num=$((10#${suffix}))
+                    if [ "${num}" -gt "${max}" ]; then
+                        max="${num}"
+                    fi
+                done
+            fi
+            next=$((max + 1))
+            if [ "${next}" -gt 99 ]; then
+                echo "params_lib.get_chroot_date: subdaily sequence overflow (>99) for ${today}" >&2
+                return 1
+            fi
+            printf '%s.%02d\n' "${today}" "${next}"
             ;;
         weekly)
             date -d "$(( $(date +%u) - 1 )) days ago" +%Y%m%d

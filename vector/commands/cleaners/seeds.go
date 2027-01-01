@@ -1,7 +1,6 @@
 package cleaners
 
 import (
-	"cmp"
 	"fmt"
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/seeder"
@@ -13,7 +12,7 @@ import (
 )
 
 var (
-	ChrootDirNamePattern = regexp.MustCompile("([a-zA-Z0-9_]+)-([0-9]{8})")
+	ChrootDirNamePattern = regexp.MustCompile(`([a-zA-Z0-9_]+)-([0-9]{8}(?:\.[0-9]{2})?)$`)
 )
 
 func sortChrootDirs(dirs []string) []string {
@@ -31,9 +30,7 @@ func sortChrootDirs(dirs []string) []string {
 		if !hasB {
 			return 1
 		}
-		verA, _ := strconv.Atoi(matchesA[2])
-		verB, _ := strconv.Atoi(matchesB[2])
-		return cmp.Compare(verA, verB)
+		return compareDateVersion(matchesA[2], matchesB[2])
 	})
 	return dirs
 }

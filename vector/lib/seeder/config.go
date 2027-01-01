@@ -376,7 +376,7 @@ func (s *Seeder) GpgKeysDir() (string, error) {
 	return s.configItem("Seeder.GpgKeysDir")
 }
 
-func (s *Seeder) DevDir() (string, error) {
+func (s *SeederConfig) DevDir() (string, error) {
 	return s.configItem("matrixOS.Root")
 }
 
@@ -389,9 +389,9 @@ func (s *Seeder) GitRepo() (string, error) {
 }
 
 // SeedsVersioningCadence returns the configured seed versioning cadence.
-// Valid values are "daily", "weekly", or "monthly".
+// Valid values are "daily", "subdaily", "weekly", or "monthly".
 // If the value is not set, it defaults to "weekly".
-func (s *Seeder) SeedsVersioningCadence() (string, error) {
+func (s *SeederConfig) SeedsVersioningCadence() (string, error) {
 	v, err := s.cfg.GetItem("Seeder.SeedsVersioningCadence")
 	if err != nil {
 		return "", err
@@ -400,11 +400,11 @@ func (s *Seeder) SeedsVersioningCadence() (string, error) {
 		return "weekly", nil
 	}
 	switch v {
-	case "daily", "weekly", "monthly":
+	case "daily", "subdaily", "weekly", "monthly":
 		return v, nil
 	default:
 		return "", fmt.Errorf(
-			"invalid Seeder.SeedsVersioningCadence %q: must be daily, weekly, or monthly", v,
+			"invalid Seeder.SeedsVersioningCadence %q: must be daily, subdaily, weekly, or monthly", v,
 		)
 	}
 }

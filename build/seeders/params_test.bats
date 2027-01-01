@@ -413,3 +413,15 @@ teardown() {
         )
     done
 }
+
+@test "bedrock params: matches and orders subdaily YYYYMMDD.NN alongside YYYYMMDD" {
+    source "${BATS_TEST_DIRNAME}/00-bedrock/params.sh"
+    SEEDER_CHROOTS_DIR="${TEST_TMPDIR}/chroots"
+    for name in bedrock-20250611 bedrock-20250611.01 bedrock-20250611.02 bedrock-20250610; do
+        mkdir -p "${SEEDER_CHROOTS_DIR}/${name}/phases"
+        touch "${SEEDER_CHROOTS_DIR}/${name}/phases/done-prefix_myseeder"
+    done
+    local latest
+    latest=$(bedrock_params.find_latest_chroot_dir "myseeder" 2>/dev/null)
+    [ "${latest}" = "${SEEDER_CHROOTS_DIR}/bedrock-20250611.02" ]
+}

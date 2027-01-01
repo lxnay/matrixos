@@ -15,7 +15,7 @@ import (
 const (
 
 	// ImageFileNamePattern defines a regexp string to match for matrixOS image file names.
-	ImageFileNamePattern = "(matrixos.*)-([0-9]{8}).img(.zstd|.zst|.xz|.gz|.bz2|.qcow2|)(.pubkey.asc|.asc|.sha256|.packages.txt|)"
+	ImageFileNamePattern = `(matrixos.*)-([0-9]{8}(?:\.[0-9]{2})?)\.img(\.zstd|\.zst|\.xz|\.gz|\.bz2|\.qcow2|)(\.pubkey\.asc|\.asc|\.sha256|\.packages\.txt|)$`
 )
 
 type ImagesCleaner struct {
@@ -172,9 +172,7 @@ func (c *ImagesCleaner) Run() error {
 
 		// Sort dates by newest to oldest!
 		slices.SortFunc(dates, func(a, b string) int {
-			iA, _ := strconv.Atoi(a)
-			iB, _ := strconv.Atoi(b)
-			return iB - iA
+			return compareDateVersion(b, a)
 		})
 		dates = dates[minAmountOfImages:]
 

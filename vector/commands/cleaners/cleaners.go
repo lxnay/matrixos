@@ -1,14 +1,32 @@
 package cleaners
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"matrixos/vector/lib/config"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
+
+// compareDateVersion compares date version strings in YYYYMMDD or YYYYMMDD.NN
+// format (absent suffix sorts before .01 .. .99).
+func compareDateVersion(a, b string) int {
+	baseA, sufA, _ := strings.Cut(a, ".")
+	baseB, sufB, _ := strings.Cut(b, ".")
+	numA, _ := strconv.Atoi(baseA)
+	numB, _ := strconv.Atoi(baseB)
+	if c := cmp.Compare(numA, numB); c != 0 {
+		return c
+	}
+	subA, _ := strconv.Atoi(sufA)
+	subB, _ := strconv.Atoi(sufB)
+	return cmp.Compare(subA, subB)
+}
 
 // ICleaner defines the interface for a janitor cleaner.
 type ICleaner interface {

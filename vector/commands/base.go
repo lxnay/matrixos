@@ -236,6 +236,13 @@ func (c *BaseCommand) initBaseConfig() error {
 	if err := cfg.Load(); err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
+	if cadence := strings.TrimSpace(os.Getenv("SEEDER_DATE_CADENCE")); cadence != "" {
+		if err := cfg.AddOverlay(map[string][]string{
+			"Seeder.SeedsVersioningCadence": {cadence},
+		}); err != nil {
+			return fmt.Errorf("failed to apply SEEDER_DATE_CADENCE overlay: %w", err)
+		}
+	}
 	c.cfg = cfg
 	return nil
 }

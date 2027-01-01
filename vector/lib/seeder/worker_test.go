@@ -3175,3 +3175,76 @@ func TestSeedNoSyncClearsDirtyMarkerOnContextCancel(t *testing.T) {
 		t.Error("expected dirty marker to be synced and cleared after context cancellation")
 	}
 }
+
+func TestResolveSubdailyChrootDate(t *testing.T) {
+	chroots := t.TempDir()
+	today := "20270101"
+
+	got, err := ResolveSubdailyChrootDate(chroots, today, false)
+	if err != nil || got != "20270101.01" {
+		t.Fatalf("empty dir = (%q, %v), want (20270101.01, nil)", got, err)
+	}
+
+	for _, name := range []string{"bedrock-20270101", "bedrock-20270101.01", "gnome-20270101.09", "bedrock-20270102.50"} {
+		if err := os.MkdirAll(filepath.Join(chroots, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = ResolveSubdailyChrootDate(chroots, today, false)
+	if err != nil || got != "20270101.10" {
+		t.Fatalf("increment = (%q, %v), want (20270101.10, nil)", got, err)
+	}
+	got, err = ResolveSubdailyChrootDate(chroots, today, true)
+	if err != nil || got != "20270101.09" {
+		t.Fatalf("resume = (%q, %v), want (20270101.09, nil)", got, err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(chroots, "server-20270101.99"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveSubdailyChrootDate(chroots, today, false); err == nil {
+		t.Fatal("expected overflow error when .99 already exists")
+	}
+}
+
+func TestGenerateSharedEnvVars_PinsSubdailyChrootDate(t *testing.T) {
+	devDir := t.TempDir()
+	chroots := filepath.Join(devDir, "out", "seeder", "chroots")
+	if err := os.MkdirAll(chroots, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := workerTestConfig()
+	cfg.Items["matrixOS.Root"] = []string{devDir}
+	cfg.Items["matrixOS.DefaultRoot"] = []string{devDir}
+	cfg.Items["matrixOS.OverlayGitRepo"] = []string{"https://example.com/overlay.git"}
+	cfg.Items["matrixOS.DefaultPrivateGitRepoPath"] = []string{filepath.Join(devDir, "private")}
+	cfg.Items["Seeder.ChrootSeedersPhasesStateDir"] = []string{"/phases"}
+	cfg.Items["Seeder.ChrootSeederDoneFlagFileNamePrefix"] = []string{"seeder.complete"}
+	cfg.Items["Seeder.SeedsVersioningCadence"] = []string{"subdaily"}
+
+	sd, err := NewSeeder(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env1, err := sd.generateSharedEnvVars([]string{"SEEDER_CHROOT_DATE=stale"})
+	if err != nil {
+		t.Fatalf("first generateSharedEnvVars: %v", err)
+	}
+	today := time.Now().Format("20060102")
+	want := "SEEDER_CHROOT_DATE=" + today + ".01"
+	if !slices.Contains(env1, want) || slices.Contains(env1, "SEEDER_CHROOT_DATE=stale") {
+		t.Fatalf("unexpected env1: %v (want %s)", env1, want)
+	}
+
+	// Simulate another seeder creating .01 mid-run: same Seeder stays pinned to .01.
+	if err := os.MkdirAll(filepath.Join(chroots, "bedrock-"+today+".01"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env2, err := sd.generateSharedEnvVars(nil)
+	if err != nil {
+		t.Fatalf("second generateSharedEnvVars: %v", err)
+	}
+	if !slices.Contains(env2, want) {
+		t.Fatalf("expected pinned %s in env2, got %v", want, env2)
+	}
+}

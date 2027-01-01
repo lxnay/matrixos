@@ -79,6 +79,21 @@ teardown() {
     grep -qx "matrixos-gnome-20250210.img.zst" "${LATEST_FILE}"
 }
 
+@test "prepare_latest_file distinguishes subdaily YYYYMMDD.NN from YYYYMMDD" {
+    touch "${LOCAL_IMAGES_DIR}/matrixos-gnome-20250210.img.zst"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-gnome-20250210.01.img.zst"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-gnome-20250210.02.img.zst"
+    touch "${LOCAL_IMAGES_DIR}/matrixos-server-20250210.02.img.xz"
+
+    prepare_latest_file
+
+    [ "$(wc -l < "${LATEST_FILE}")" -eq 2 ]
+    grep -qx "matrixos-gnome-20250210.02.img.zst" "${LATEST_FILE}"
+    grep -qx "matrixos-server-20250210.02.img.xz" "${LATEST_FILE}"
+    ! grep -qx "matrixos-gnome-20250210.img.zst" "${LATEST_FILE}"
+    ! grep -qx "matrixos-gnome-20250210.01.img.zst" "${LATEST_FILE}"
+}
+
 # --- prepare_index_html ---
 
 @test "prepare_index_html creates index.html with file entries" {

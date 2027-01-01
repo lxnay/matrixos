@@ -651,3 +651,24 @@ empty_params.find_partial_chroot_dirs() { echo; }
 		}
 	}
 }
+
+func TestSortChrootDirs_Subdaily(t *testing.T) {
+	in := []string{
+		"/chroots/bedrock-20270101.10",
+		"/chroots/bedrock-20270101.02",
+		"/chroots/bedrock-20270102",
+		"/chroots/bedrock-20270101",
+		"/chroots/bedrock-20270101.01",
+	}
+	want := []string{
+		"/chroots/bedrock-20270101",
+		"/chroots/bedrock-20270101.01",
+		"/chroots/bedrock-20270101.02",
+		"/chroots/bedrock-20270101.10",
+		"/chroots/bedrock-20270102",
+	}
+	got := sortChrootDirs(in)
+	if !slices.Equal(got, want) {
+		t.Fatalf("sortChrootDirs() = %v, want %v", got, want)
+	}
+}

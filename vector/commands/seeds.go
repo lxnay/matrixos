@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -60,6 +61,9 @@ type SeedsCommand struct {
 
 	// Results populated during Run().
 	BuiltSeeders []string
+
+	// Pinned subdaily YYYYMMDD.NN date shared across workers and post-build.
+	chrootDate string
 
 	// cgroupRoot overrides the cgroup v2 mount point (for testing).
 	cgroupRoot string
@@ -164,9 +168,33 @@ func (c *SeedsCommand) updateStdWriters(sd seeder.ISeeder, name string) {
 // runSeeds implements the seeder workflow, mirroring the bash seeder
 // script's main() function.
 func (c *SeedsCommand) runSeeds() error {
+	// Pin subdaily chroot date once per run so parallel workers, params, and
+	// post-build share the exact same YYYYMMDD.NN directory name.
+	c.chrootDate = ""
+	scfg := seeder.NewSeederConfig(c.cfg)
+	if cadence, err := scfg.SeedsVersioningCadence(); err != nil {
+		return fmt.Errorf("failed to read seeds versioning cadence: %w", err)
+	} else if cadence == "subdaily" {
+		devDir, err := scfg.DevDir()
+		if err != nil {
+			return fmt.Errorf("failed to read dev dir: %w", err)
+		}
+		chrootsDir := filepath.Join(devDir, "out", "seeder", "chroots")
+		c.chrootDate, err = seeder.ResolveSubdailyChrootDate(
+			chrootsDir, time.Now().Format("20060102"), c.resume && !c.force,
+		)
+		if err != nil {
+			return fmt.Errorf("failed to resolve subdaily chroot date: %w", err)
+		}
+		c.Printf("Using subdaily chroot version: %s\n", c.chrootDate)
+	}
+
 	sd, err := newSeeder(
 		c.cfg,
-		&seeder.NewSeederOptions{},
+		&seeder.NewSeederOptions{
+			ChrootDate: c.chrootDate,
+			Resume:     c.resume,
+		},
 	)
 	if err != nil {
 		return fmt.Errorf("failed to initialize seeder: %w", err)
@@ -216,9 +244,6 @@ func (c *SeedsCommand) runSeeds() error {
 	if err := c.initOutputFiles(); err != nil {
 		return err
 	}
-
-	// Read resource config via SeederConfig.
-	scfg := seeder.NewSeederConfig(c.cfg)
 
 	// Determine parallelism level.
 	parallelism, err := scfg.Parallelism()
@@ -285,6 +310,11 @@ func (c *SeedsCommand) runSeeds() error {
 		Force:        c.force,
 		Stage3File:   c.stage3File,
 		NewSeeder: func(opts *seeder.NewSeederOptions) (seeder.ISeeder, error) {
+			if opts == nil {
+				opts = &seeder.NewSeederOptions{}
+			}
+			opts.ChrootDate = c.chrootDate
+			opts.Resume = c.resume
 			return newSeeder(c.cfg, opts)
 		},
 		NewStdoutWriter: func(label string) io.Writer {
@@ -368,8 +398,10 @@ func (c *SeedsCommand) runPostBuild(seeders []seeder.SeederInfo, paramsByName ma
 
 		if err := func() error {
 			sopts := &seeder.NewSeederOptions{
-				Stdout: c.UI.NewStdoutWriter(fmt.Sprintf("seeds:%s:post", info.Name)),
-				Stderr: c.UI.NewStderrWriter(fmt.Sprintf("seeds:%s:post", info.Name)),
+				Stdout:     c.UI.NewStdoutWriter(fmt.Sprintf("seeds:%s:post", info.Name)),
+				Stderr:     c.UI.NewStderrWriter(fmt.Sprintf("seeds:%s:post", info.Name)),
+				ChrootDate: c.chrootDate,
+				Resume:     c.resume,
 			}
 			flushWriters := func() {
 				worker.FlushWriters(sopts.Stdout, sopts.Stderr)

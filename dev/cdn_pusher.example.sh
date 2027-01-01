@@ -69,15 +69,15 @@ _load_r2_env() {
 
 prepare_latest_file() {
     echo "generating LATEST file..."
-    # Find the latest date (YYYYMMDD) from compressed raw image files
+    # Find the latest version (YYYYMMDD or YYYYMMDD.NN) from compressed raw image files
     local latest_date
     latest_date=$(find "${LOCAL_IMAGES_DIR}" -maxdepth 1 -type f \
         \( -name "*.img.zst" -o -name "*.img.zstd" -o -name "*.img.xz" \) \
-        -printf "%f\n" | grep -oE '[0-9]{8}' | sort -rn | head -n 1 || true)
+        -printf "%f\n" | grep -oE '[0-9]{8}(\.[0-9]{2})?' | LC_ALL=C sort -r | head -n 1 || true)
 
     if [ -n "${latest_date}" ]; then
         find "${LOCAL_IMAGES_DIR}" -maxdepth 1 -type f \
-            \( -name "*${latest_date}*.img.zst" -o -name "*${latest_date}*.img.zstd" -o -name "*${latest_date}*.img.xz" \) \
+            \( -name "*-${latest_date}.img.zst" -o -name "*-${latest_date}.img.zstd" -o -name "*-${latest_date}.img.xz" \) \
             -printf "%f\n" | sort > "${LATEST_FILE}"
     else
         : > "${LATEST_FILE}"

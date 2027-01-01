@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"syscall"
 
 	"matrixos/vector/lib/config"
@@ -34,9 +35,11 @@ type SeederInfo struct {
 
 // NewSeederOptions contains options for creating a new Seeder.
 type NewSeederOptions struct {
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
+	Stdin      io.Reader
+	Stdout     io.Writer
+	Stderr     io.Writer
+	ChrootDate string
+	Resume     bool
 }
 
 // SeedOptions contains options for running a seeder.
@@ -133,10 +136,15 @@ type ISeeder interface {
 type Seeder struct {
 	*SeederConfig
 	worker.IO
-	runner       runner.Func
-	userNSRunner runner.Func
-	chrootRunner runner.ChrootRunFunc
-	stdin        io.Reader
+	runner           runner.Func
+	userNSRunner     runner.Func
+	chrootRunner     runner.ChrootRunFunc
+	stdin            io.Reader
+	chrootDate       string
+	resume           bool
+	subdailyDateOnce sync.Once
+	subdailyDate     string
+	subdailyDateErr  error
 }
 
 // NewSeeder creates a new Seeder instance.
@@ -154,6 +162,8 @@ func NewSeeder(cfg config.IConfig, opts *NewSeederOptions) (*Seeder, error) {
 		userNSRunner: runner.UserNSRun,
 		chrootRunner: runner.ChrootRun,
 		stdin:        opts.Stdin,
+		chrootDate:   opts.ChrootDate,
+		resume:       opts.Resume,
 	}
 	s.SetStdout(opts.Stdout)
 	s.SetStderr(opts.Stderr)
