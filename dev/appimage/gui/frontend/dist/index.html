@@ -136,6 +136,25 @@
           </div>
         </div>
         <label class="inline-check"><input type="checkbox" id="enableGpg"> Enable OSTree GPG signing</label>
+        <div class="action-row">
+          <button type="button" id="btn-keygen" class="btn btn-small">Generate Keys…</button>
+          <button type="button" id="btn-export-certs" class="btn btn-small">Export MOK/KEK Certs…</button>
+        </div>
+        <div id="keys-action-hint" class="field-hint" hidden></div>
+        <details class="vm-extra-details" id="ostreeAdvanced">
+          <summary>OSTree Mirror &amp; Deltas</summary>
+          <div class="collapsible-body">
+            <label class="field">
+              <span>OSTree Remote URL (<code>Ostree.RemoteUrl</code>)</span>
+              <input type="text" id="ostreeRemoteUrl" placeholder="from matrixos.conf">
+            </label>
+            <label class="inline-check"><input type="checkbox" id="generateStaticDeltas"> Generate static deltas (<code>Releaser.GenerateStaticDeltas</code>)</label>
+            <div class="action-row">
+              <button type="button" id="btn-ostree-inspect" class="btn btn-small">Inspect Local OSTree</button>
+            </div>
+            <div id="ostree-refs-hint" class="field-hint" hidden></div>
+          </div>
+        </details>
       </div>
 
       <div class="card">
@@ -181,6 +200,12 @@
               <button type="button" class="btn btn-small" id="btn-custom-dir-browse" data-browse="customDir">Browse</button>
             </div>
             <div id="customDirHint" class="field-hint" hidden></div>
+            <div class="action-row">
+              <button type="button" id="btn-custom-skeleton" class="btn btn-small">Create Skeleton</button>
+              <button type="button" id="btn-custom-open-dir" class="btn btn-small">Open Folder</button>
+              <button type="button" id="btn-custom-edit-conf" class="btn btn-small">Edit profile.conf</button>
+              <button type="button" id="btn-custom-edit-flatpaks" class="btn btn-small">Edit flatpaks.txt</button>
+            </div>
           </div>
           <div class="two-col">
             <label class="field">
@@ -279,6 +304,15 @@
         </div>
 
         <div id="warnings-box" class="warnings" hidden></div>
+
+        <div id="build-progress-bar" class="build-progress" hidden>
+          <span class="bp-step" data-stage="seeds">Seeds</span>
+          <span class="bp-sep">&rarr;</span>
+          <span class="bp-step" data-stage="releases">Releases</span>
+          <span class="bp-sep">&rarr;</span>
+          <span class="bp-step" data-stage="images">Images</span>
+          <span id="build-progress-detail" class="bp-detail"></span>
+        </div>
 
         <div class="terminal-wrap">
           <div class="terminal-head">
@@ -435,6 +469,11 @@
             </div>
           </div>
           <pre id="boot-terminal" class="terminal"></pre>
+          <div id="boot-serial-input-bar" class="serial-input-bar" hidden>
+            <input type="text" id="boot-serial-input" placeholder="Send to serial console (Enter to send)…" autocomplete="off">
+            <button type="button" id="btn-boot-serial-send" class="btn btn-small">Send</button>
+            <button type="button" id="btn-boot-serial-ctrlc" class="btn btn-small">Ctrl-C</button>
+          </div>
         </div>
 
         <div id="boot-summary" class="card summary-card" hidden>
@@ -464,8 +503,10 @@
             <div class="input-row">
               <select id="flashImageSelect"><option value="">No flashable images found in Output Dir</option></select>
               <button type="button" id="btn-flash-img-refresh" class="btn btn-small">Refresh</button>
+              <button type="button" id="btn-flash-verify" class="btn btn-small">Verify</button>
               <button type="button" id="btn-flash-browse" class="btn btn-small">Browse</button>
             </div>
+            <div id="flash-verify-hint" class="field-hint" hidden></div>
           </div>
           <div class="field">
             <label for="flashDeviceSelect">Target USB Drive</label>
@@ -508,6 +549,51 @@
           </div>
           <div id="flash-summary-body" class="summary-body"></div>
         </div>
+
+        <details class="card collapsible-card" id="vectorFlashCard">
+          <summary><h2>Install to Disk / Dual-Boot (<code>vector flash</code>)</h2></summary>
+          <div class="collapsible-body">
+            <p class="hint">Launches <code>vector flash</code> in your host terminal so its interactive confirmations remain authoritative. Use <strong>Dry Run</strong> first to preview.</p>
+            <label class="field">
+              <span>Whole Disk (<code>--install-device</code>, wipes disk)</span>
+              <input type="text" id="vflashWholeDev" placeholder="e.g. /dev/nvme0n1 (leave blank for partition mode)">
+            </label>
+            <div class="two-col">
+              <label class="field">
+                <span>EFI Partition (<code>--efi-device-path</code>)</span>
+                <input type="text" id="vflashEfiDev" placeholder="/dev/nvme0n1p1">
+              </label>
+              <label class="field">
+                <span>Boot Partition (<code>--boot-device-path</code>)</span>
+                <input type="text" id="vflashBootDev" placeholder="/dev/nvme0n1p2">
+              </label>
+            </div>
+            <div class="two-col">
+              <label class="field">
+                <span>Root Partition (<code>--root-device-path</code>)</span>
+                <input type="text" id="vflashRootDev" placeholder="/dev/nvme0n1p3">
+              </label>
+              <label class="field">
+                <span>OSTree Ref (optional, <code>--ref</code>)</span>
+                <input type="text" id="vflashRef" placeholder="matrixos/amd64/dev/gnome">
+              </label>
+            </div>
+            <div class="two-col">
+              <label class="field">
+                <span>OSTree Repo (optional, <code>--ostree-repo</code>)</span>
+                <input type="text" id="vflashOstreeRepo" placeholder="optional path">
+              </label>
+              <label class="field">
+                <span>Custom Profile Dir (optional, <code>--custom-dir</code>)</span>
+                <input type="text" id="vflashCustomDir" placeholder="uses Personal Image Tweaks if blank">
+              </label>
+            </div>
+            <div class="action-row">
+              <button type="button" id="btn-vflash-dryrun" class="btn btn-small">Dry Run Preview</button>
+              <button type="button" id="btn-vflash-launch" class="btn btn-small btn-danger-outline">Launch in Terminal…</button>
+            </div>
+          </div>
+        </details>
       </div>
 
       <!-- TAB 4: CLEANUP -->

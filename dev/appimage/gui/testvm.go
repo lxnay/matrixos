@@ -862,6 +862,7 @@ type TestVMRunner struct {
 	mu      sync.Mutex
 	running bool
 	cancel  context.CancelFunc
+	stdin   io.WriteCloser
 	assets  AssetPaths
 }
 
@@ -887,8 +888,28 @@ func (t *TestVMRunner) tryStart(ctx context.Context) (context.Context, context.C
 func (t *TestVMRunner) finish(cancel context.CancelFunc) {
 	cancel()
 	t.mu.Lock()
+	stdin := t.stdin
+	t.stdin = nil
 	t.running, t.cancel = false, nil
 	t.mu.Unlock()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+}
+
+// SendInput writes raw bytes to the running serial-mode VM's stdin.
+func (t *TestVMRunner) SendInput(data string) error {
+	t.mu.Lock()
+	stdin := t.stdin
+	t.mu.Unlock()
+	if stdin == nil {
+		return errors.New("serial console input is only available when a serial VM is running")
+	}
+	if data == "" {
+		return nil
+	}
+	_, err := io.WriteString(stdin, data)
+	return err
 }
 
 // IsRunning reports whether a test VM session is active.
@@ -1038,14 +1059,37 @@ func (t *TestVMRunner) runWithCtx(runCtx context.Context, opts TestVMOptions, em
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 
+	var stdinPipe io.WriteCloser
+	if opts.DisplayMode == "serial" {
+		if sp, pipeErr := cmd.StdinPipe(); pipeErr == nil {
+			stdinPipe = sp
+		}
+	}
+
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
 	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
 		_ = pw.Close()
 		_ = pr.Close()
 		res.Error = fmt.Sprintf("failed to launch QEMU: %v", err)
 		return res
+	}
+	if stdinPipe != nil {
+		t.mu.Lock()
+		t.stdin = stdinPipe
+		t.mu.Unlock()
+		defer func() {
+			t.mu.Lock()
+			if t.stdin == stdinPipe {
+				t.stdin = nil
+			}
+			t.mu.Unlock()
+			_ = stdinPipe.Close()
+		}()
 	}
 	done := make(chan struct{})
 	go func() {

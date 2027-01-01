@@ -443,8 +443,15 @@ func (a *App) launch(action string, cfg BuilderConfig) error {
 		var once sync.Once
 		finish := func() { once.Do(func() { a.runner.finish(cancel) }) }
 		defer finish()
+		var progress BuildProgress
 		res := a.runner.runWithCtx(runCtx, action, cfg, func(line string) {
 			a.emit("terminal:line", line)
+			if action == "build" {
+				if next, changed := ParseBuildProgressLine(progress, line); changed {
+					progress = next
+					a.emit("build:progress", progress)
+				}
+			}
 		})
 		finish()
 		a.emit("run:status", StatusSnapshot{Running: false, Action: ""})
@@ -914,6 +921,11 @@ func (a *App) StartTestVM(opts TestVMOptions) error {
 // StopTestVM stops the running test VM, if any.
 func (a *App) StopTestVM() {
 	a.testVM.Stop()
+}
+
+// SendTestVMInput writes text/control input to the running serial-mode test VM.
+func (a *App) SendTestVMInput(data string) error {
+	return a.testVM.SendInput(data)
 }
 
 // PreviewConvertQCOW2 returns the resolved .img.qcow2 destination path and whether it exists.

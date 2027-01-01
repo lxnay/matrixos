@@ -253,6 +253,8 @@
       localRepoPath: $("localRepoPath").value.trim(),
       privateKeysDir: $("privateKeysDir").value.trim(),
       enableGpg: $("enableGpg").checked,
+      ostreeRemoteUrl: $("ostreeRemoteUrl") ? $("ostreeRemoteUrl").value.trim() : "",
+      generateStaticDeltas: $("generateStaticDeltas") ? $("generateStaticDeltas").checked : false,
       bootloader: $("bootloader").value,
       bootFilesystemType: $("bootFilesystemType").value,
       imageSize: $("imageSize").value.trim(),
@@ -1018,6 +1020,8 @@
     $("localRepoPath").value = cfg.localRepoPath || "";
     $("privateKeysDir").value = cfg.privateKeysDir || "";
     $("enableGpg").checked = !!cfg.enableGpg;
+    if ($("ostreeRemoteUrl")) $("ostreeRemoteUrl").value = cfg.ostreeRemoteUrl || "";
+    if ($("generateStaticDeltas")) $("generateStaticDeltas").checked = !!cfg.generateStaticDeltas;
     if (cfg.bootloader && imagerOptions && Array.isArray(imagerOptions.bootloaders) && !imagerOptions.bootloaders.includes(cfg.bootloader)) {
       appendLineTo($("terminal"), `[warn] Unknown bootloader '${cfg.bootloader}' in config; resetting to default.`);
       $("bootloader").value = "";
@@ -1099,16 +1103,8 @@
     syncVMKnobs(shrinkMax);
 
     const warnBox = $("warnings-box");
-    warnBox.textContent = "";
-    if (pf.warnings && pf.warnings.length > 0) {
-      warnBox.hidden = false;
-      pf.warnings.forEach((w, idx) => {
-        if (idx > 0) warnBox.appendChild(document.createElement("br"));
-        warnBox.appendChild(document.createTextNode(w));
-      });
-    } else {
-      warnBox.hidden = true;
-    }
+    lastPreflightWarnings = (pf.warnings && pf.warnings.slice()) || [];
+    renderWarningsBox();
 
     const bootWarn = $("boot-qemu-warn");
     if (bootWarn) {
@@ -1263,6 +1259,8 @@
     $("bootCPUsRange").disabled = busy;
     $("bootCPUs").disabled = busy;
     $("bootSSHPort").disabled = busy || !isUserNet;
+    const serialBar = $("boot-serial-input-bar");
+    if (serialBar) serialBar.hidden = !(bootRunning && isSerial);
     $("bootUseKVM").disabled = busy;
     $("btn-boot-refresh").disabled = busy;
     $("btn-boot-browse").disabled = busy;
@@ -1899,7 +1897,12 @@
 
     if (rt()) {
       rt().EventsOn("terminal:line", (l) => appendLineTo($("terminal"), l, $("autoscroll").checked));
-      rt().EventsOn("run:status", (s) => setBuildRunning(s.running, s.action));
+      rt().EventsOn("build:progress", updateBuildProgress);
+      rt().EventsOn("run:status", (s) => {
+        setBuildRunning(s.running, s.action);
+        if (s.running && s.action === "build") updateBuildProgress({ stage: "seeds", detail: "" });
+        if (!s.running) hideBuildProgress();
+      });
       rt().EventsOn("run:stopping", () => {
         if (buildRunning) {
           buildStopping = true;
@@ -1907,7 +1910,13 @@
           syncStage0Controls();
         }
       });
-      rt().EventsOn("run:complete", showBuildSummary);
+      rt().EventsOn("run:complete", (res) => {
+        showBuildSummary(res);
+        notifyIfUnfocused(
+          res.success ? `matrixOS ${res.action} complete` : `matrixOS ${res.action} failed`,
+          res.error || res.duration || ""
+        );
+      });
 
       rt().EventsOn("testvm:line", (l) => appendLineTo($("boot-terminal"), l));
       rt().EventsOn("testvm:status", setBootRunning);
@@ -1943,6 +1952,10 @@
           refreshOutputImages();
           refreshCleanupUsage();
         }
+        notifyIfUnfocused(
+          res.success ? "QCOW2 conversion complete" : "QCOW2 conversion failed",
+          res.error || res.outputPath || ""
+        );
       });
 
       rt().EventsOn("flash:line", (l) => appendLineTo($("flash-terminal"), l));
@@ -1956,6 +1969,10 @@
         $("flash-summary-body").textContent = res.error || `Wrote ${res.imagePath} to ${res.devicePath}. Safe to unplug.`;
         $("flashConfirm").checked = false;
         updateFlashButton();
+        notifyIfUnfocused(
+          res.success ? "USB flash complete" : "USB flash failed",
+          res.error || res.devicePath || ""
+        );
       });
 
       rt().EventsOn("clean:line", (l) => appendLineTo($("clean-terminal"), l));
@@ -2524,6 +2541,10 @@
     $("btn-flash-stop").addEventListener("click", () => goApp().StopFlash());
     $("btn-flash-copy").addEventListener("click", () => copyText($("flash-terminal").innerText, $("flash-terminal"), "USB flash log"));
     $("btn-flash-clear").addEventListener("click", () => { $("flash-terminal").textContent = ""; });
+    bindNewBacklogControls();
+    for (const id of ["terminal", "boot-terminal", "flash-terminal", "clean-terminal"]) {
+      attachConsoleSearch(id);
+    }
     document.addEventListener("visibilitychange", () => {
       if (resourceRefreshTimer !== null && !document.hidden) refreshLiveResources();
     });
@@ -2588,6 +2609,7 @@
       renderPreflight(pf);
       sessionInitialized = true;
       setBuildRunning(status.running, status.action);
+      refreshDiskWarnings();
       refreshOutputImages();
       refreshUSBDevices();
       refreshCleanupUsage();
@@ -2596,6 +2618,298 @@
     } catch (err) {
       appendLineTo($("terminal"), `[error] Initialization failed: ${err}`);
     }
+  }
+
+  let lastPreflightWarnings = [];
+  let lastDiskWarnings = [];
+
+  function renderWarningsBox() {
+    const warnBox = $("warnings-box");
+    if (!warnBox) return;
+    const all = lastPreflightWarnings.concat(lastDiskWarnings);
+    warnBox.textContent = "";
+    if (all.length === 0) {
+      warnBox.hidden = true;
+      return;
+    }
+    warnBox.hidden = false;
+    all.forEach((w, idx) => {
+      if (idx > 0) warnBox.appendChild(document.createElement("br"));
+      warnBox.appendChild(document.createTextNode(w));
+    });
+  }
+
+  async function refreshDiskWarnings() {
+    if (!goApp() || !goApp().CheckBuildDiskSpace) return;
+    try {
+      const list = await goApp().CheckBuildDiskSpace(readForm());
+      lastDiskWarnings = Array.isArray(list) ? list : [];
+      renderWarningsBox();
+    } catch (_) {}
+  }
+
+  function updateBuildProgress(p) {
+    const bar = $("build-progress-bar");
+    if (!bar || !p || !p.stage) return;
+    bar.hidden = false;
+    const order = ["seeds", "releases", "images"];
+    const curIdx = p.stage === "done" ? order.length : order.indexOf(p.stage);
+    for (const step of bar.querySelectorAll(".bp-step")) {
+      const idx = order.indexOf(step.getAttribute("data-stage"));
+      step.classList.toggle("done", idx >= 0 && idx < curIdx);
+      step.classList.toggle("active", p.stage !== "done" && idx === curIdx);
+    }
+    const detail = $("build-progress-detail");
+    if (detail) detail.textContent = p.detail || (p.stage === "done" ? "done" : "");
+  }
+
+  function hideBuildProgress() {
+    const bar = $("build-progress-bar");
+    if (bar) bar.hidden = true;
+  }
+
+  function notifyIfUnfocused(title, body) {
+    if (!goApp() || !goApp().Notify) return;
+    if (!document.hidden && document.hasFocus()) return;
+    goApp().Notify(title, body || "").catch(() => {});
+  }
+
+  function setHint(el, text, kind) {
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || "";
+    el.classList.remove("verify-ok", "verify-err");
+    if (kind === "ok") el.classList.add("verify-ok");
+    if (kind === "err") el.classList.add("verify-err");
+  }
+
+  function attachConsoleSearch(termId) {
+    const term = $(termId);
+    if (!term || !term.parentElement) return;
+    const wrap = term.parentElement;
+    const tools = wrap.querySelector(".terminal-tools");
+    const findBar = document.createElement("div");
+    findBar.className = "console-find-bar";
+    findBar.hidden = true;
+
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.placeholder = "Find in log…";
+    const countEl = document.createElement("span");
+    countEl.className = "console-find-count";
+    countEl.textContent = "0/0";
+    const mkBtn = (label, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn btn-small";
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      return b;
+    };
+
+    let matches = [];
+    let matchIdx = -1;
+    const scrollToLine = (idx) => {
+      if (idx < 0 || idx >= matches.length) return;
+      matchIdx = idx;
+      countEl.textContent = `${matchIdx + 1}/${matches.length}`;
+      const lineIdx = matches[matchIdx];
+      const total = Math.max(1, (term.textContent || "").split("\n").length);
+      term.scrollTop = Math.max(0, (term.scrollHeight * lineIdx) / total - term.clientHeight / 3);
+    };
+    const runSearch = (needle, isRegex) => {
+      matches = [];
+      matchIdx = -1;
+      const lines = (term.textContent || "").split("\n");
+      if (needle) {
+        lines.forEach((l, i) => {
+          const hit = isRegex ? needle.test(l) : l.toLowerCase().includes(needle.toLowerCase());
+          if (hit) matches.push(i);
+        });
+      }
+      if (matches.length > 0) scrollToLine(0);
+      else countEl.textContent = "0/0";
+    };
+
+    findBar.appendChild(inp);
+    findBar.appendChild(countEl);
+    findBar.appendChild(mkBtn("Prev", () => {
+      if (matches.length > 0) scrollToLine((matchIdx - 1 + matches.length) % matches.length);
+    }));
+    findBar.appendChild(mkBtn("Next", () => {
+      if (matches.length > 0) scrollToLine((matchIdx + 1) % matches.length);
+    }));
+    findBar.appendChild(mkBtn("Err", () => {
+      inp.value = "";
+      runSearch(/(ERROR|FAIL|fatal|panic):/i, true);
+    }));
+    findBar.appendChild(mkBtn("×", () => { findBar.hidden = true; }));
+
+    const toggle = () => {
+      findBar.hidden = !findBar.hidden;
+      if (!findBar.hidden) inp.focus();
+    };
+    inp.addEventListener("input", () => runSearch(inp.value, false));
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (matches.length > 0) scrollToLine((matchIdx + 1) % matches.length);
+        else runSearch(inp.value, false);
+      } else if (ev.key === "Escape") {
+        findBar.hidden = true;
+      }
+    });
+    if (tools) tools.insertBefore(mkBtn("Find", toggle), tools.firstChild);
+    wrap.insertBefore(findBar, term);
+    term.tabIndex = 0;
+    term.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
+        ev.preventDefault();
+        findBar.hidden = false;
+        inp.focus();
+      }
+    });
+  }
+
+  function collectVectorFlashReq(dryRun) {
+    const custom = ($("vflashCustomDir") && $("vflashCustomDir").value.trim()) || $("customDir").value.trim();
+    return {
+      localRepoPath: $("localRepoPath").value.trim(),
+      installDevice: $("vflashWholeDev").value.trim(),
+      efiDevicePath: $("vflashEfiDev").value.trim(),
+      bootDevicePath: $("vflashBootDev").value.trim(),
+      rootDevicePath: $("vflashRootDev").value.trim(),
+      ref: $("vflashRef").value.trim(),
+      ostreeRepo: $("vflashOstreeRepo").value.trim(),
+      customDir: custom,
+      dryRun: !!dryRun,
+    };
+  }
+
+  function bindNewBacklogControls() {
+    for (const id of ["subcommand", "cacheDir", "outputDir"]) {
+      const el = $(id);
+      if (el) el.addEventListener("change", refreshDiskWarnings);
+    }
+
+    const bindClick = (id, fn) => {
+      const el = $(id);
+      if (el) el.addEventListener("click", fn);
+    };
+
+    bindClick("btn-flash-verify", async () => {
+      const img = $("flashImageSelect").value;
+      const hint = $("flash-verify-hint");
+      if (!img) { setHint(hint, "Select an image first.", "err"); return; }
+      setHint(hint, "Verifying…", "");
+      try {
+        const res = await goApp().VerifyImage(img, $("localRepoPath").value.trim());
+        const parts = [res.sha256Msg];
+        if (res.gpgChecked) parts.push(res.gpgMsg);
+        setHint(hint, parts.join(" · "), res.ok ? "ok" : "err");
+      } catch (err) {
+        setHint(hint, String(err), "err");
+      }
+    });
+
+    bindClick("btn-custom-skeleton", async () => {
+      const dir = $("customDir").value.trim();
+      if (!dir) { setHint($("customDirHint"), "Choose a Custom Profile Dir first.", "err"); return; }
+      try {
+        await goApp().InitCustomProfileSkeleton(dir);
+        inspectCustomProfile(dir);
+      } catch (err) {
+        setHint($("customDirHint"), String(err), "err");
+      }
+    });
+    const openCustom = (item) => async () => {
+      const dir = $("customDir").value.trim();
+      if (!dir) { setHint($("customDirHint"), "Choose a Custom Profile Dir first.", "err"); return; }
+      try {
+        await goApp().OpenCustomProfileItem(dir, item);
+      } catch (err) {
+        setHint($("customDirHint"), String(err), "err");
+      }
+    };
+    bindClick("btn-custom-open-dir", openCustom(""));
+    bindClick("btn-custom-edit-conf", openCustom("profile.conf"));
+    bindClick("btn-custom-edit-flatpaks", openCustom("flatpaks.txt"));
+
+    bindClick("btn-keygen", async () => {
+      const hint = $("keys-action-hint");
+      try {
+        await goApp().LaunchKeygenTerminal(readForm());
+        setHint(hint, "Opened key generation terminal.", "ok");
+      } catch (err) {
+        setHint(hint, String(err), "err");
+      }
+    });
+    bindClick("btn-export-certs", async () => {
+      const hint = $("keys-action-hint");
+      try {
+        const dest = await goApp().BrowseDirectory("Export public SecureBoot certs to…", "");
+        if (!dest) return;
+        const files = await goApp().ExportSecureBootCerts(readForm(), dest);
+        setHint(hint, `Exported ${files.join(", ")} to ${dest}`, "ok");
+      } catch (err) {
+        setHint(hint, String(err), "err");
+      }
+    });
+
+    bindClick("btn-ostree-inspect", async () => {
+      const hint = $("ostree-refs-hint");
+      try {
+        const refs = await goApp().InspectHostOstreeRefs($("localRepoPath").value.trim());
+        setHint(hint, refs && refs.length > 0 ? refs.join(", ") : "No refs found.", "ok");
+      } catch (err) {
+        setHint(hint, String(err), "err");
+      }
+    });
+
+    const serialInp = $("boot-serial-input");
+    const sendSerial = async (data) => {
+      try {
+        await goApp().SendTestVMInput(data);
+      } catch (err) {
+        appendLineTo($("boot-terminal"), `[error] ${err}`);
+      }
+    };
+    bindClick("btn-boot-serial-send", () => {
+      if (!serialInp) return;
+      const val = serialInp.value;
+      serialInp.value = "";
+      sendSerial(val + "\n");
+    });
+    bindClick("btn-boot-serial-ctrlc", () => sendSerial("\x03"));
+    if (serialInp) {
+      serialInp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          const val = serialInp.value;
+          serialInp.value = "";
+          sendSerial(val + "\n");
+        }
+      });
+    }
+
+    bindClick("btn-vflash-dryrun", async () => {
+      const term = $("flash-terminal");
+      appendLineTo(term, "[vector flash] Running --dry-run preview…");
+      try {
+        const out = await goApp().PreviewVectorFlash(collectVectorFlashReq(true));
+        if (out) appendLineTo(term, out);
+      } catch (err) {
+        appendLineTo(term, `[error] ${err}`);
+      }
+    });
+    bindClick("btn-vflash-launch", async () => {
+      try {
+        await goApp().LaunchVectorFlash(collectVectorFlashReq(false));
+        appendLineTo($("flash-terminal"), "[vector flash] Launched in host terminal.");
+      } catch (err) {
+        appendLineTo($("flash-terminal"), `[error] ${err}`);
+      }
+    });
   }
 
   window.addEventListener("DOMContentLoaded", init);

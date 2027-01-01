@@ -780,3 +780,36 @@ func TestBuildTestVMQemuArgsExtended(t *testing.T) {
 		t.Errorf("expected egl-headless + -vnc for virgl vnc:\n%s", joined)
 	}
 }
+
+func TestTestVMRunner_SendInput(t *testing.T) {
+	r := NewTestVMRunner(AssetPaths{})
+	if err := r.SendInput("ls\n"); err == nil {
+		t.Fatal("expected error when no serial VM is running")
+	}
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	r.mu.Lock()
+	r.stdin = pw
+	r.mu.Unlock()
+
+	done := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 32)
+		n, _ := pr.Read(buf)
+		done <- string(buf[:n])
+	}()
+
+	if err := r.SendInput("root\n"); err != nil {
+		t.Fatalf("SendInput: %v", err)
+	}
+	if got := <-done; got != "root\n" {
+		t.Fatalf("got %q, want %q", got, "root\n")
+	}
+
+	_, cancel := context.WithCancel(context.Background())
+	r.finish(cancel)
+	if err := r.SendInput("x"); err == nil {
+		t.Fatal("expected error after finish closes stdin")
+	}
+}

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // HostDistro describes the host OS and Linux distribution for install hints.
@@ -261,4 +263,25 @@ func formatMissingToolMessage(tool string, d HostDistro) string {
 		return fmt.Sprintf("%s Install it on %s with: %s", subject, label, cmd)
 	}
 	return fmt.Sprintf("%s Install it with: %s", subject, cmd)
+}
+
+// SendDesktopNotification sends a best-effort desktop notification via notify-send.
+// It silently no-ops when notify-send is unavailable and never returns an error.
+func SendDesktopNotification(title, body string) {
+	bin := findHostBinary("notify-send")
+	if bin == "" {
+		return
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, bin, "--app-name=matrixOS Builder", title, body).Run()
+}
+
+// Notify sends a desktop notification on behalf of the unfocused frontend.
+func (a *App) Notify(title, body string) {
+	SendDesktopNotification(title, body)
 }

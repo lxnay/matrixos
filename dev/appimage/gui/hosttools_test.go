@@ -126,3 +126,10 @@ func TestParseCPUInfoFlags(t *testing.T) {
 		t.Fatalf("multi-cpu got (%v, %v, %v), want (true, true, false)", known, avx2, avx512)
 	}
 }
+
+func TestSendDesktopNotification_NoOpWhenMissing(t *testing.T) {
+	orig := hostLookPath
+	t.Cleanup(func() { hostLookPath = orig })
+	hostLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	SendDesktopNotification("Done", "Build finished")
+}
