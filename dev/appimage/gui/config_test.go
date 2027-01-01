@@ -1546,10 +1546,16 @@ func TestRenderSanitizedConfig_RedactsSecretsAndHostPaths(t *testing.T) {
 		"Custom": {
 			"ApiToken":   "tok_live_123",
 			"SecretVal":  "hunter2",
+			"ProxyPass":  "pw123",
+			"AuthHeader": "Bearer xyz",
 			"HostPath":   "/opt/alice/tools",
 			"FileUri":    "file:///tmp/alice/local",
 			"MirrorUrl":  "https://user:pass@mirror.example.com/repo",
+			"FtpUrl":     "ftp://u:p%ss@files.example.com/pub",
 			"SafeOption": "enabled",
+		},
+		"AppImage": {
+			"LastPath": "/home/alice/old",
 		},
 	}
 
@@ -1565,9 +1571,12 @@ func TestRenderSanitizedConfig_RedactsSecretsAndHostPaths(t *testing.T) {
 		"ghp_secret",
 		"tok_live_123",
 		"hunter2",
+		"pw123",
+		"Bearer xyz",
 		"/opt/alice/tools",
 		"file:///tmp/alice/local",
 		"user:pass@",
+		"u:p%ss@",
 	} {
 		if strings.Contains(rendered, forbidden) {
 			t.Errorf("sanitized config leaked %q:\n%s", forbidden, rendered)
@@ -1580,15 +1589,39 @@ func TestRenderSanitizedConfig_RedactsSecretsAndHostPaths(t *testing.T) {
 		"OutputDir=out/images",
 		"ApiToken=<redacted>",
 		"SecretVal=<redacted>",
+		"ProxyPass=<redacted>",
+		"AuthHeader=<redacted>",
 		"HostPath=<redacted-path>",
 		"FileUri=<redacted-path>",
+		"LastPath=<redacted-path>",
 		"MirrorUrl=https://mirror.example.com/repo",
+		"FtpUrl=ftp://files.example.com/pub",
 		"SafeOption=enabled",
 		"KeepFlag=yes",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("sanitized config missing %q:\n%s", want, rendered)
 		}
+	}
+
+	// Malformed URL with unescaped '%' in password and file:// GitRepo must be sanitized.
+	badURLCfg := DefaultConfig()
+	badURLCfg.GitRepo = "https://alice:p%ss@github.com/alice/matrixos.git"
+	gotBadURL, err := RenderSanitizedConfig(badURLCfg)
+	if err != nil {
+		t.Fatalf("RenderSanitizedConfig bad URL: %v", err)
+	}
+	if strings.Contains(gotBadURL, "p%ss") || !strings.Contains(gotBadURL, "GitRepo=https://github.com/alice/matrixos.git") {
+		t.Fatalf("malformed GitRepo password leaked:\n%s", gotBadURL)
+	}
+	fileGitCfg := DefaultConfig()
+	fileGitCfg.GitRepo = "file:///home/alice/repo"
+	gotFileGit, err := RenderSanitizedConfig(fileGitCfg)
+	if err != nil {
+		t.Fatalf("RenderSanitizedConfig file GitRepo: %v", err)
+	}
+	if strings.Contains(gotFileGit, "/home/alice") || strings.Contains(gotFileGit, "GitRepo=") {
+		t.Fatalf("file:// GitRepo leaked:\n%s", gotFileGit)
 	}
 
 	// Caller map must remain untouched.

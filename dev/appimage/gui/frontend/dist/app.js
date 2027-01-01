@@ -156,8 +156,10 @@
         await navigator.clipboard.writeText(text);
       }
       appendLineTo(logEl, `[ui] ${label} copied to clipboard.`);
+      return true;
     } catch (err) {
       appendLineTo(logEl, `[error] Copy failed: ${err}`);
+      return false;
     }
   }
 
@@ -2165,13 +2167,20 @@
       }
     });
 
+    let shareResetTimer = null;
     $("btn-share").addEventListener("click", async () => {
       const btn = $("btn-share");
       try {
         const text = await goApp().RenderSanitizedConfig(readForm());
-        await copyText(text, $("terminal"), "Sanitized config (EncryptionKey and host paths redacted)");
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = "Share Config"; }, 1500);
+        const ok = await copyText(text, $("terminal"), "Sanitized config (EncryptionKey and host paths redacted)");
+        if (ok) {
+          if (shareResetTimer) clearTimeout(shareResetTimer);
+          btn.textContent = "Copied!";
+          shareResetTimer = setTimeout(() => {
+            btn.textContent = "Share Config";
+            shareResetTimer = null;
+          }, 1500);
+        }
       } catch (err) {
         appendLineTo($("terminal"), `[error] Share failed: ${err}`);
       }

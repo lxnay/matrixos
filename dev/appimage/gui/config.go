@@ -1475,29 +1475,42 @@ func isHostLocalPath(s string) bool {
 	return filepath.IsAbs(t) || t == "~" || strings.HasPrefix(t, "~/")
 }
 
-func sanitizeURLForSharing(raw string) string {
+var urlAuthorityUserRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#]*@`)
+
+func sanitizeURLForSharing(raw string, clearFile bool) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+		if clearFile {
+			return ""
+		}
+		return "<redacted-path>"
+	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
+		if urlAuthorityUserRe.MatchString(trimmed) {
+			return urlAuthorityUserRe.ReplaceAllString(trimmed, "$1")
+		}
+		if clearFile && strings.Contains(trimmed, "://") && strings.Contains(trimmed, "@") {
+			return ""
+		}
 		return trimmed
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "file":
-		return ""
-	case "http", "https", "git", "ssh":
+	if u.User != nil {
 		u.User = nil
 		return u.String()
-	default:
-		return trimmed
 	}
+	return trimmed
 }
 
 func isSensitiveConfigKey(key string) bool {
 	lower := strings.ToLower(key)
-	for _, needle := range []string{"key", "secret", "token", "password", "passphrase"} {
+	if strings.Contains(lower, "publickey") {
+		return false
+	}
+	for _, needle := range []string{"key", "secret", "token", "pass", "auth", "cred", "cookie", "bearer"} {
 		if strings.Contains(lower, needle) {
 			return true
 		}
@@ -1505,8 +1518,9 @@ func isSensitiveConfigKey(key string) bool {
 	return false
 }
 
-// SanitizeConfigForSharing returns a deep copy of cfg with EncryptionKey,
-// host-specific paths, URL credentials, and sensitive ExtraSections entries redacted.
+// SanitizeConfigForSharing returns a copy of cfg (with copied maps) with
+// EncryptionKey, host-specific paths, URL credentials, and sensitive
+// ExtraSections entries redacted.
 func SanitizeConfigForSharing(cfg BuilderConfig) BuilderConfig {
 	out := cfg
 	out.EncryptionKey = ""
@@ -1522,8 +1536,8 @@ func SanitizeConfigForSharing(cfg BuilderConfig) BuilderConfig {
 	if isHostLocalPath(out.OutputDir) {
 		out.OutputDir = "out/images"
 	}
-	out.GitRepo = sanitizeURLForSharing(out.GitRepo)
-	out.OstreeRemoteUrl = sanitizeURLForSharing(out.OstreeRemoteUrl)
+	out.GitRepo = sanitizeURLForSharing(out.GitRepo, true)
+	out.OstreeRemoteUrl = sanitizeURLForSharing(out.OstreeRemoteUrl, true)
 	if cfg.ExtraPackages != nil {
 		out.ExtraPackages = make(map[string]string, len(cfg.ExtraPackages))
 		for k, v := range cfg.ExtraPackages {
@@ -1541,17 +1555,10 @@ func SanitizeConfigForSharing(cfg BuilderConfig) BuilderConfig {
 				switch {
 				case v != "" && isSensitiveConfigKey(k):
 					copied[k] = "<redacted>"
-				case isHostLocalPath(v) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "file://"):
+				case isHostLocalPath(v):
 					copied[k] = "<redacted-path>"
 				default:
-					if u, err := url.Parse(strings.TrimSpace(v)); err == nil && u.User != nil {
-						scheme := strings.ToLower(u.Scheme)
-						if scheme == "http" || scheme == "https" || scheme == "git" || scheme == "ssh" {
-							u.User = nil
-							v = u.String()
-						}
-					}
-					copied[k] = v
+					copied[k] = sanitizeURLForSharing(v, false)
 				}
 			}
 			if len(copied) > 0 {
