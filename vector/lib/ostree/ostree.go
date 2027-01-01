@@ -102,7 +102,10 @@ type IOstree interface {
 	// PruneBranches prunes the ostree repo restricted to the given branches.
 	// Callers must hold LockRepo.
 	PruneBranches(branches []string) error
-	// GenerateStaticDelta generates a static delta for an ostree repository.
+	// GenerateStaticDelta generates a chunked incremental static delta from the
+	// branch's parent commit. Branches without a parent commit (or with a missing
+	// parent object) are skipped cleanly instead of generating --empty deltas.
+	// May run outside LockRepo as long as Prune/UpdateSummary do not run concurrently.
 	GenerateStaticDelta() error
 	// UpdateSummary updates the summary of an ostree repository.
 	UpdateSummary() error
@@ -261,14 +264,19 @@ func (o *Ostree) ostreeRun(args ...string) error {
 	return o.runCmd(o.Stdout(), o.Stderr(), o.verbose, args...)
 }
 
-// ostreeRunCapture runs an ostree command and captures its stdout.
-func (o *Ostree) ostreeRunCapture(args ...string) (io.Reader, error) {
+// ostreeRunCaptureTo runs an ostree command, capturing stdout and directing stderr to stderr.
+func (o *Ostree) ostreeRunCaptureTo(stderr io.Writer, args ...string) (io.Reader, error) {
 	if o.verbose {
 		o.PrintError(">> Executing: ostree (stdout capture) %s\n", strings.Join(args, " "))
 	}
 	stdo := new(bytes.Buffer)
-	err := o.runCmd(stdo, o.Stderr(), false, args...)
+	err := o.runCmd(stdo, stderr, false, args...)
 	return stdo, err
+}
+
+// ostreeRunCapture runs an ostree command and captures its stdout.
+func (o *Ostree) ostreeRunCapture(args ...string) (io.Reader, error) {
+	return o.ostreeRunCaptureTo(o.Stderr(), args...)
 }
 
 var pathExists = filesystems.PathExists

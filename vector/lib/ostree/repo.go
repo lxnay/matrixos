@@ -1,6 +1,7 @@
 package ostree
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,9 @@ var (
 
 // LockRepo acquires an exclusive in-process lock for repoDir and returns its
 // unlock function. This serializes ostree repository mutations (init, remote
-// setup, commit, prune, static-delta, summary) across concurrent workers.
+// setup, commit, prune, summary, and standalone static-delta) across concurrent
+// workers. When DeferFinalize is set, Releaser.Release runs static-delta
+// generation outside LockRepo before FinalizeRepo runs.
 func LockRepo(repoDir string) func() {
 	key := filesystems.CanonicalPath(repoDir)
 	repoLocksMu.Lock()
@@ -268,6 +271,28 @@ func (o *Ostree) PruneBranches(branches []string) error {
 	return o.pruneBranchesFromRepo(repoDir, branches, keepObjectsYoungerThan)
 }
 
+func (o *Ostree) parentCommitFromRepo(repoDir, ref string) (string, error) {
+	var errBuf bytes.Buffer
+	stdout, err := o.ostreeRunCaptureTo(&errBuf, "rev-parse", "--repo="+repoDir, ref+"^")
+	if err != nil {
+		if strings.Contains(errBuf.String(), "has no parent") || strings.Contains(err.Error(), "no parent") {
+			return "", nil
+		}
+		if errBuf.Len() > 0 {
+			fmt.Fprint(o.Stderr(), errBuf.String())
+		}
+		return "", err
+	}
+	lines, err := readerToList(stdout)
+	if err != nil {
+		return "", err
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return lines[0], nil
+}
+
 func (o *Ostree) GenerateStaticDelta() error {
 	ref := o.ref
 	if ref == "" {
@@ -286,43 +311,43 @@ func (o *Ostree) GenerateStaticDelta() error {
 		return err
 	}
 
-	// Non-fatal: the branch might not have a previous commit.
-	revOld, _ := o.lastCommitFromRepo(repoDir, ref+"^")
+	revOld, err := o.parentCommitFromRepo(repoDir, ref)
+	if err != nil {
+		return err
+	}
+	if revOld == "" {
+		o.Print("Skipping static delta generation for %s: no parent commit (first release on branch).\n", ref)
+		return nil
+	}
 
-	if revOld != "" {
-		err := o.runCmd(
-			io.Discard,
-			o.Stderr(),
-			o.verbose,
-			"--repo="+repoDir,
-			"rev-parse",
+	if err := o.runCmd(
+		io.Discard,
+		o.Stderr(),
+		o.verbose,
+		"--repo="+repoDir,
+		"rev-parse",
+		revOld,
+	); err != nil {
+		o.PrintError(
+			"WARNING: rev-parse for old revision %s failed; skipping static delta generation.\n",
 			revOld,
 		)
-		if err != nil {
-			o.PrintError(
-				"WARNING: rev-parse for old revision %s failed, Falling back to full delta ...\n",
-				revOld,
-			)
-			revOld = ""
-		}
+		return nil
 	}
 	// SAFETY CHECK: Does the parent object actually exist?
-	if revOld != "" {
-		err := o.runCmd(
-			io.Discard,
-			o.Stderr(),
-			o.verbose,
-			"show",
-			"--repo="+repoDir,
+	if err := o.runCmd(
+		io.Discard,
+		o.Stderr(),
+		o.verbose,
+		"show",
+		"--repo="+repoDir,
+		revOld,
+	); err != nil {
+		o.PrintError(
+			"WARNING: Parent commit %s is missing or unreadable; skipping static delta generation.\n",
 			revOld,
 		)
-		if err != nil {
-			o.PrintError(
-				"WARNING: Parent commit %s is referenced but missing. Falling back to full delta.\n",
-				revOld,
-			)
-			revOld = ""
-		}
+		return nil
 	}
 
 	args := []string{
@@ -330,15 +355,10 @@ func (o *Ostree) GenerateStaticDelta() error {
 		"static-delta", "generate",
 		"--if-not-exists",
 		"--to=" + revNew,
+		"--from=" + revOld,
 		"--min-fallback-size=0",
 		"--disable-bsdiff",
 		"--max-chunk-size=64",
-	}
-
-	if revOld == "" {
-		args = append(args, "--empty")
-	} else {
-		args = append(args, "--from="+revOld)
 	}
 
 	return o.ostreeRun(args...)

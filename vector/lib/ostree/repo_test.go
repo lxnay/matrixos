@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -795,40 +796,91 @@ func TestGenerateStaticDelta_Args(t *testing.T) {
 		}
 	})
 
-	t.Run("without parent commit uses --empty without --inline", func(t *testing.T) {
+	t.Run("without parent commit skips static delta generation quietly", func(t *testing.T) {
 		o, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: "matrixos/amd64/dev/test"})
 		if err != nil {
 			t.Fatalf("NewOstree: %v", err)
 		}
-		var deltaArgs []string
+		var stderr strings.Builder
+		o.SetStderr(&stderr)
+		var deltaCalled bool
 		o.runner = func(cmd *runner.Cmd) error {
 			switch {
 			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test":
 				fmt.Fprintln(cmd.Stdout, "newrev123")
 			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
-				return fmt.Errorf("no parent")
+				fmt.Fprintln(cmd.Stderr, "error: Commit newrev123 has no parent")
+				return fmt.Errorf("exit status 1")
 			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
-				deltaArgs = append([]string(nil), cmd.Args...)
+				deltaCalled = true
 			}
 			return nil
 		}
 		if err := o.GenerateStaticDelta(); err != nil {
 			t.Fatalf("GenerateStaticDelta: %v", err)
 		}
-		for _, want := range []string{
-			"--if-not-exists",
-			"--to=newrev123",
-			"--empty",
-			"--min-fallback-size=0",
-			"--disable-bsdiff",
-			"--max-chunk-size=64",
-		} {
-			if !slices.Contains(deltaArgs, want) {
-				t.Errorf("missing %q in delta args: %v", want, deltaArgs)
-			}
+		if deltaCalled {
+			t.Errorf("expected static-delta generate to be skipped for first-ever branch commit")
 		}
-		if slices.Contains(deltaArgs, "--inline") {
-			t.Errorf("unexpected --inline in delta args: %v", deltaArgs)
+		if stderr.Len() != 0 {
+			t.Errorf("expected empty stderr for parentless branch, got %q", stderr.String())
+		}
+	})
+
+	t.Run("parent rev-parse real error propagates instead of masking as no parent", func(t *testing.T) {
+		o, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: "matrixos/amd64/dev/test"})
+		if err != nil {
+			t.Fatalf("NewOstree: %v", err)
+		}
+		var stderr strings.Builder
+		o.SetStderr(&stderr)
+		o.runner = func(cmd *runner.Cmd) error {
+			switch {
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test":
+				fmt.Fprintln(cmd.Stdout, "newrev123")
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
+				fmt.Fprintln(cmd.Stderr, "error: Permission denied")
+				return fmt.Errorf("exit status 1")
+			}
+			return nil
+		}
+		if err := o.GenerateStaticDelta(); err == nil {
+			t.Fatal("expected real rev-parse error to propagate")
+		}
+		if !strings.Contains(stderr.String(), "Permission denied") {
+			t.Errorf("expected stderr to preserve error, got %q", stderr.String())
+		}
+	})
+
+	t.Run("with missing parent object warns and skips static delta generation", func(t *testing.T) {
+		o, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: "matrixos/amd64/dev/test"})
+		if err != nil {
+			t.Fatalf("NewOstree: %v", err)
+		}
+		var stderr strings.Builder
+		o.SetStderr(&stderr)
+		var deltaCalled bool
+		o.runner = func(cmd *runner.Cmd) error {
+			switch {
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test":
+				fmt.Fprintln(cmd.Stdout, "newrev123")
+			case len(cmd.Args) >= 3 && cmd.Args[0] == "rev-parse" && cmd.Args[2] == "matrixos/amd64/dev/test^":
+				fmt.Fprintln(cmd.Stdout, "oldrev456")
+			case len(cmd.Args) >= 1 && cmd.Args[0] == "show":
+				return fmt.Errorf("missing object")
+			case len(cmd.Args) >= 3 && cmd.Args[1] == "static-delta" && cmd.Args[2] == "generate":
+				deltaCalled = true
+			}
+			return nil
+		}
+		if err := o.GenerateStaticDelta(); err != nil {
+			t.Fatalf("GenerateStaticDelta: %v", err)
+		}
+		if deltaCalled {
+			t.Errorf("expected static-delta generate to be skipped when parent object is missing")
+		}
+		if !strings.Contains(stderr.String(), "WARNING:") {
+			t.Errorf("expected WARNING on stderr, got %q", stderr.String())
 		}
 	})
 }
@@ -889,6 +941,13 @@ func TestGenerateStaticDelta_ChunkedHTTPPull_Integration(t *testing.T) {
 		t.Fatalf("Commit v1: %v", err)
 	}
 	v1 := runOstree("rev-parse", "--repo="+serverRepo, ref)
+	// First commit on branch has no parent: GenerateStaticDelta must skip cleanly without creating --empty deltas.
+	if err := srvOt.GenerateStaticDelta(); err != nil {
+		t.Fatalf("GenerateStaticDelta (v1, no parent): %v", err)
+	}
+	if list := runOstree("--repo="+serverRepo, "static-delta", "list"); list != "" && list != "(No static deltas)" {
+		t.Fatalf("expected no static delta for first-ever branch commit v1, got %q", list)
+	}
 	if err := srvOt.UpdateSummary(); err != nil {
 		t.Fatalf("UpdateSummary v1: %v", err)
 	}
@@ -959,5 +1018,122 @@ func TestGenerateStaticDelta_ChunkedHTTPPull_Integration(t *testing.T) {
 	}
 	if got := runOstree("cat", "--repo="+clientRepo, "origin:"+ref, "/usr/share/doc/c.txt"); got != "new-in-v2" {
 		t.Fatalf("c.txt = %q, want %q", got, "new-in-v2")
+	}
+}
+
+func TestGenerateStaticDelta_ConcurrentWithCommit_Integration(t *testing.T) {
+	checkOstreeAvailable(t)
+	t.Setenv("TMPDIR", t.TempDir())
+
+	const refA = "matrixos/amd64/dev/branch-a"
+	const refB = "matrixos/amd64/dev/branch-b"
+	const refC = "matrixos/amd64/dev/branch-c"
+	serverRepo := filepath.Join(t.TempDir(), "server-repo")
+	treeA := t.TempDir()
+	treeB := t.TempDir()
+	treeC := t.TempDir()
+	for _, d := range []string{treeA, treeB, treeC} {
+		if err := os.MkdirAll(filepath.Join(d, "usr/share"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(treeA, "usr/share/a.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(treeB, "usr/share/b.txt"), []byte("b1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(treeC, "usr/share/c.txt"), []byte("c1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.MockConfig{
+		Items: map[string][]string{"Ostree.RepoDir": {serverRepo}},
+		Bools: map[string]bool{"Ostree.Gpg": false},
+	}
+	otA, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: refA})
+	if err != nil {
+		t.Fatalf("NewOstree A: %v", err)
+	}
+	otB, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: refB})
+	if err != nil {
+		t.Fatalf("NewOstree B: %v", err)
+	}
+	otC, err := NewOstree(NewOstreeOptions{Config: cfg, Ref: refC})
+	if err != nil {
+		t.Fatalf("NewOstree C: %v", err)
+	}
+	if err := otA.InitRepo(); err != nil {
+		t.Fatalf("InitRepo: %v", err)
+	}
+	if err := otA.Commit(CommitOptions{Subject: "a1", ImageDir: treeA}); err != nil {
+		t.Fatalf("Commit a1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(treeA, "usr/share/a.txt"), []byte("v2-updated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := otA.Commit(CommitOptions{Subject: "a2", ImageDir: treeA}); err != nil {
+		t.Fatalf("Commit a2: %v", err)
+	}
+	if err := otC.Commit(CommitOptions{Subject: "c1", ImageDir: treeC}); err != nil {
+		t.Fatalf("Commit c1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(treeC, "usr/share/c.txt"), []byte("c2-updated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := otC.Commit(CommitOptions{Subject: "c2", ImageDir: treeC}); err != nil {
+		t.Fatalf("Commit c2: %v", err)
+	}
+
+	errCh := make(chan error, 3)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		errCh <- otA.GenerateStaticDelta()
+	}()
+	go func() {
+		defer wg.Done()
+		errCh <- otC.GenerateStaticDelta()
+	}()
+	go func() {
+		defer wg.Done()
+		unlock := LockRepo(serverRepo)
+		defer unlock()
+		errCh <- otB.Commit(CommitOptions{Subject: "b1", ImageDir: treeB})
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("concurrent delta/commit failed: %v", err)
+		}
+	}
+	if err := otA.UpdateSummary(); err != nil {
+		t.Fatalf("UpdateSummary: %v", err)
+	}
+	if _, err := otB.LastCommit(); err != nil {
+		t.Fatalf("branch B commit missing: %v", err)
+	}
+	out, err := exec.Command("ostree", "--repo="+serverRepo, "static-delta", "list").CombinedOutput()
+	if err != nil {
+		t.Fatalf("static-delta list failed: %v\n%s", err, out)
+	}
+	list := string(out)
+	for _, pair := range []struct {
+		ot   *Ostree
+		name string
+	}{{otA, "A"}, {otC, "C"}} {
+		parent, err := pair.ot.parentCommitFromRepo(serverRepo, pair.ot.ref)
+		if err != nil || parent == "" {
+			t.Fatalf("branch %s parent = %q (%v)", pair.name, parent, err)
+		}
+		head, err := pair.ot.LastCommit()
+		if err != nil {
+			t.Fatalf("branch %s head: %v", pair.name, err)
+		}
+		if !strings.Contains(list, parent+"-"+head) {
+			t.Errorf("static-delta list missing %s-%s for branch %s:\n%s", parent, head, pair.name, list)
+		}
 	}
 }

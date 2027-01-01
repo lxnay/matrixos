@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"matrixos/vector/lib/filesystems"
@@ -225,13 +226,22 @@ func (r *Releaser) Release(opts CommitOptions) error {
 		return err
 	}
 
-	// Serialize ostree repository mutations (commit, prune, delta, summary)
+	genDeltas, err := r.GenerateStaticDeltas()
+	if err != nil {
+		return err
+	}
+
+	// Serialize ostree repository mutations (commit, prune, summary)
 	// across parallel release workers targeting the same repository.
+	// When DeferFinalize is set (ParallelRelease / Build), release LockRepo
+	// right after Commit so slow static-delta generation runs in parallel
+	// without stalling sibling commits; FinalizeRepo still serializes
+	// PruneBranches + UpdateSummary after all workers exit.
 	repoDir, err := r.ostree.RepoDir()
 	if err != nil {
 		return err
 	}
-	unlock := ostree.LockRepo(repoDir)
+	unlock := sync.OnceFunc(ostree.LockRepo(repoDir))
 	defer unlock()
 
 	// Build and run the ostree commit.
@@ -260,12 +270,10 @@ func (r *Releaser) Release(opts CommitOptions) error {
 		if err := r.ostree.Prune(); err != nil {
 			return fmt.Errorf("ostree prune failed: %w", err)
 		}
+	} else {
+		unlock()
 	}
 
-	genDeltas, err := r.GenerateStaticDeltas()
-	if err != nil {
-		return err
-	}
 	if genDeltas {
 		if err := r.ostree.GenerateStaticDelta(); err != nil {
 			return fmt.Errorf("ostree static delta generation failed: %w", err)

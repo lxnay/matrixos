@@ -226,3 +226,118 @@ func (b *buildDetectOstree) BranchToFull() (string, error) {
 	b.buildTouched.Store(true)
 	return "", errors.New("should not reach build")
 }
+
+type blockingDeltaOstree struct {
+	*ostree.MockOstree
+	deltaEntered chan struct{}
+	releaseDelta chan struct{}
+	committed    chan struct{}
+}
+
+func (b *blockingDeltaOstree) Commit(opts ostree.CommitOptions) error {
+	if b.committed != nil {
+		close(b.committed)
+	}
+	return nil
+}
+
+func (b *blockingDeltaOstree) GenerateStaticDelta() error {
+	if b.deltaEntered != nil {
+		close(b.deltaEntered)
+	}
+	if b.releaseDelta != nil {
+		<-b.releaseDelta
+	}
+	return nil
+}
+
+func TestReleaser_DeferFinalizeRunsStaticDeltaOutsideLockRepo(t *testing.T) {
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "ostree-repo")
+	newRel := func(branch string, ot ostree.IOstree) *Releaser {
+		t.Helper()
+		imgDir := filepath.Join(tmp, "img-"+branch)
+		if err := os.MkdirAll(filepath.Join(imgDir, "usr/var/db/pkg/cat/pkg-1.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.MockConfig{
+			Items: map[string][]string{
+				"Releaser.ReadOnlyVdb":     {"usr/var/db/pkg"},
+				"Seeder.ChrootMetadataDir": {"etc/metadata"},
+			},
+			Bools: map[string]bool{
+				"Releaser.GenerateStaticDeltas": true,
+			},
+		}
+		r, err := NewReleaser(cfg, ot, &NewReleaserOptions{
+			ImageDir: imgDir,
+			Ref:      "matrixos/amd64/dev/" + branch,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.SetStdout(io.Discard)
+		r.SetStderr(io.Discard)
+		return r
+	}
+
+	deltaEntered := make(chan struct{})
+	releaseDelta := make(chan struct{})
+	bCommitted := make(chan struct{})
+
+	otA := &blockingDeltaOstree{
+		MockOstree: &ostree.MockOstree{
+			RepoDir_:     repoDir,
+			OsName_:      "matrixos",
+			FancyOsName_: "matrixOS",
+			Ref_:         "matrixos/amd64/dev/a",
+		},
+		deltaEntered: deltaEntered,
+		releaseDelta: releaseDelta,
+	}
+	otB := &blockingDeltaOstree{
+		MockOstree: &ostree.MockOstree{
+			RepoDir_:     repoDir,
+			OsName_:      "matrixos",
+			FancyOsName_: "matrixOS",
+			Ref_:         "matrixos/amd64/dev/b",
+		},
+		committed: bCommitted,
+	}
+
+	rA := newRel("a", otA)
+	rB := newRel("b", otB)
+
+	errA := make(chan error, 1)
+	go func() {
+		errA <- rA.Release(CommitOptions{Branch: "matrixos/amd64/dev/a", DeferFinalize: true})
+	}()
+
+	select {
+	case <-deltaEntered:
+	case err := <-errA:
+		t.Fatalf("worker A exited before GenerateStaticDelta: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for worker A to enter GenerateStaticDelta")
+	}
+
+	errB := make(chan error, 1)
+	go func() {
+		errB <- rB.Release(CommitOptions{Branch: "matrixos/amd64/dev/b", DeferFinalize: true})
+	}()
+
+	select {
+	case <-bCommitted:
+	case <-time.After(3 * time.Second):
+		close(releaseDelta)
+		t.Fatal("worker B commit stalled while worker A was inside GenerateStaticDelta (LockRepo held)")
+	}
+	close(releaseDelta)
+
+	if err := <-errA; err != nil {
+		t.Fatalf("worker A failed: %v", err)
+	}
+	if err := <-errB; err != nil {
+		t.Fatalf("worker B failed: %v", err)
+	}
+}
