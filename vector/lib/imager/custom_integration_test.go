@@ -195,6 +195,9 @@ func TestIntegrationCustomProfile_OstreeUpgradeAndBranchSwitchSurvival(t *testin
 	}
 	repoDir := filepath.Join(tmp, "repo")
 	sysroot := filepath.Join(tmp, "sysroot")
+	// Clear FS_IMMUTABLE_FL set by `ostree admin deploy` when running as root
+	// before t.TempDir() cleanup removes sysroot (LIFO order).
+	t.Cleanup(func() { clearImmutableOnOstreeDeploys(sysroot) })
 	const (
 		osName      = "matrixos"
 		mainBranch  = "matrixos/amd64/dev/test"
