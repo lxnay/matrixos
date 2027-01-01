@@ -1,6 +1,8 @@
 package filesystems
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -217,4 +219,189 @@ func TestQemuSnapshotTmpDir(t *testing.T) {
 		t.Fatalf("QemuSnapshotTmpDir returned literal /tmp when fallbackSubdir is empty")
 	}
 	cleanup3()
+}
+
+func makePycBytes(magic uint16, flags, mtime, size uint32, body []byte) []byte {
+	buf := make([]byte, pycHeaderSize+len(body))
+	binary.LittleEndian.PutUint16(buf[0:2], magic)
+	buf[2] = '\r'
+	buf[3] = '\n'
+	binary.LittleEndian.PutUint32(buf[4:8], flags)
+	binary.LittleEndian.PutUint32(buf[8:12], mtime)
+	binary.LittleEndian.PutUint32(buf[12:16], size)
+	copy(buf[pycHeaderSize:], body)
+	return buf
+}
+
+func TestNormalizePycTimestamps_PatchesPEP552AndPreservesOthers(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	body := []byte("bytecode-payload")
+
+	tsPath := filepath.Join(dir, "usr", "lib", "python3.14", "__pycache__", "mod.cpython-314.pyc")
+	if err := os.MkdirAll(filepath.Dir(tsPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	origTS := makePycBytes(3627, 0, 0x6af1026f, 87190, body)
+	if err := os.WriteFile(tsPath, origTS, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	uncheckedHash := makePycBytes(3627, 1, 0x11223344, 0x55667788, body)
+	uncheckedPath := filepath.Join(dir, "unchecked.pyc")
+	if err := os.WriteFile(uncheckedPath, uncheckedHash, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	checkedHash := makePycBytes(3627, 3, 0x11223344, 0x55667788, body)
+	checkedPath := filepath.Join(dir, "checked.pyc")
+	if err := os.WriteFile(checkedPath, checkedHash, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := makePycBytes(3391, 0, 0x11223344, 87190, body)
+	legacyPath := filepath.Join(dir, "legacy-3391.pyc")
+	if err := os.WriteFile(legacyPath, legacy, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	minPEP552 := makePycBytes(3392, 0, 0x11223344, 87190, body)
+	minPEP552Path := filepath.Join(dir, "pep552-3392.pyc")
+	if err := os.WriteFile(minPEP552Path, minPEP552, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	shortPath := filepath.Join(dir, "short-15.pyc")
+	shortData := makePycBytes(3627, 0, 0x11223344, 87190, nil)[:15]
+	if err := os.WriteFile(shortPath, shortData, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	exact16Path := filepath.Join(dir, "exact-16.pyc")
+	exact16Data := makePycBytes(3627, 0, 0x11223344, 87190, nil)
+	if err := os.WriteFile(exact16Path, exact16Data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe.pyc"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "dir.pyc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	badMagicPath := filepath.Join(dir, "badmagic.pyc")
+	badMagic := []byte("0123456789abcdefXYZ")
+	if err := os.WriteFile(badMagicPath, badMagic, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	nonPycPath := filepath.Join(dir, "notapyc.bin")
+	if err := os.WriteFile(nonPycPath, origTS, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	outsidePath := filepath.Join(outside, "ext.pyc")
+	if err := os.WriteFile(outsidePath, origTS, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsidePath, filepath.Join(dir, "link.pyc")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NormalizePycTimestamps(dir, 0); err != nil {
+		t.Fatalf("NormalizePycTimestamps: %v", err)
+	}
+
+	wantTS := makePycBytes(3627, 0, 0, 87190, body)
+	if got, err := os.ReadFile(tsPath); err != nil || !bytes.Equal(got, wantTS) {
+		t.Fatalf("timestamp pyc = %x (err=%v), want %x", got, err, wantTS)
+	}
+	wantMinPEP552 := makePycBytes(3392, 0, 0, 87190, body)
+	if got, err := os.ReadFile(minPEP552Path); err != nil || !bytes.Equal(got, wantMinPEP552) {
+		t.Fatalf("pep552-3392 pyc = %x (err=%v), want %x", got, err, wantMinPEP552)
+	}
+	wantExact16 := makePycBytes(3627, 0, 0, 87190, nil)
+	if got, err := os.ReadFile(exact16Path); err != nil || !bytes.Equal(got, wantExact16) {
+		t.Fatalf("exact-16 pyc = %x (err=%v), want %x", got, err, wantExact16)
+	}
+	for name, want := range map[string][]byte{
+		uncheckedPath: uncheckedHash,
+		checkedPath:   checkedHash,
+		legacyPath:    legacy,
+		shortPath:     shortData,
+		badMagicPath:  badMagic,
+		nonPycPath:    origTS,
+		outsidePath:   origTS,
+	} {
+		if got, err := os.ReadFile(name); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s modified unexpectedly: got=%x want=%x err=%v", name, got, want, err)
+		}
+	}
+
+	// Non-zero target verifies little-endian encoding.
+	if err := NormalizePycTimestamps(dir, 0x01020304); err != nil {
+		t.Fatalf("NormalizePycTimestamps(non-zero): %v", err)
+	}
+	wantNonZero := makePycBytes(3627, 0, 0x01020304, 87190, body)
+	if got, err := os.ReadFile(tsPath); err != nil || !bytes.Equal(got, wantNonZero) {
+		t.Fatalf("non-zero pyc = %x (err=%v), want %x", got, err, wantNonZero)
+	}
+}
+
+func TestNormalizePycTimestamps_HardlinkAndReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("opt-body")
+	orig := makePycBytes(3627, 0, 0x6af1026f, 1234, body)
+	want := makePycBytes(3627, 0, 0, 1234, body)
+
+	a := filepath.Join(dir, "a.cpython-314.pyc")
+	b := filepath.Join(dir, "a.cpython-314.opt-1.pyc")
+	if err := os.WriteFile(a, orig, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(a, b); err != nil {
+		t.Fatal(err)
+	}
+
+	ro := filepath.Join(dir, "readonly.pyc")
+	if err := os.WriteFile(ro, orig, 0444); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run twice to verify idempotency.
+	for range 2 {
+		if err := NormalizePycTimestamps(dir, 0); err != nil {
+			t.Fatalf("NormalizePycTimestamps: %v", err)
+		}
+	}
+
+	var stA, stB unix.Stat_t
+	if err := unix.Lstat(a, &stA); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Lstat(b, &stB); err != nil {
+		t.Fatal(err)
+	}
+	if stA.Ino != stB.Ino || stA.Nlink != 2 {
+		t.Errorf("hardlink broken: inoA=%d inoB=%d nlink=%d", stA.Ino, stB.Ino, stA.Nlink)
+	}
+	for _, p := range []string{a, b, ro} {
+		if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s = %x (err=%v), want %x", p, got, err, want)
+		}
+	}
+	fi, err := os.Lstat(ro)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0444 {
+		t.Errorf("readonly.pyc mode = %#o, want 0444", fi.Mode().Perm())
+	}
+}
+
+func TestNormalizePycTimestamps_NonexistentRoot(t *testing.T) {
+	if err := NormalizePycTimestamps("/tmp/does-not-exist-pyc-normalize-test", 0); err == nil {
+		t.Fatal("expected error for nonexistent root")
+	}
 }

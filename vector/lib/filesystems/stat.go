@@ -1,7 +1,10 @@
 package filesystems
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -9,6 +12,13 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+)
+
+const (
+	pycHeaderSize     = 16
+	pycMinPEP552Magic = uint16(3392) // Python 3.7a4 (PEP 552, first 16-byte header)
+	pycMtimeOffset    = 8
+	pycTimestampFlag  = uint32(0)
 )
 
 // NormalizeTimestamps recursively sets the access and modification times of
@@ -44,6 +54,96 @@ func NormalizeTimestamps(root string, t time.Time) error {
 		if err := unix.UtimesNanoAt(unix.AT_FDCWD, dirs[i], ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return fmt.Errorf("timestamp normalization of %s failed: %w", dirs[i], err)
 		}
+	}
+	return nil
+}
+
+// NormalizePycTimestamps rewrites the source-mtime header field (bytes 8..11)
+// of PEP 552 timestamp-based .pyc files under root to mtime (keeping the magic,
+// flags, source size, and bytecode untouched). This prevents Python from
+// treating every deployed .pyc as stale when OSTree sets /usr mtimes to 0.
+func NormalizePycTimestamps(root string, mtime uint32) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() || filepath.Ext(d.Name()) != ".pyc" {
+			return nil
+		}
+		return normalizePycFile(path, mtime)
+	})
+}
+
+func normalizePycFile(path string, mtime uint32) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open pyc %s: %w", path, err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return fmt.Errorf("fstat pyc %s: %w", path, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil
+	}
+
+	var hdr [pycHeaderSize]byte
+	_, err = io.ReadFull(f, hdr[:])
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read pyc header %s: %w", path, err)
+	}
+	if hdr[2] != '\r' || hdr[3] != '\n' ||
+		binary.LittleEndian.Uint16(hdr[0:2]) < pycMinPEP552Magic ||
+		binary.LittleEndian.Uint32(hdr[4:8]) != pycTimestampFlag ||
+		binary.LittleEndian.Uint32(hdr[pycMtimeOffset:pycMtimeOffset+4]) == mtime {
+		return nil
+	}
+	return writePycMtime(path, f, &st, mtime)
+}
+
+func writePycMtime(path string, rf *os.File, origStat *unix.Stat_t, mtime uint32) (retErr error) {
+	const openFlags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
+	fd, err := unix.Open(path, openFlags, 0)
+	if errors.Is(err, unix.EACCES) {
+		origMode := origStat.Mode & 0o7777
+		if chmodErr := unix.Fchmod(int(rf.Fd()), origMode|0o200); chmodErr != nil {
+			return fmt.Errorf("fchmod pyc %s: %w", path, chmodErr)
+		}
+		defer func() {
+			if restoreErr := unix.Fchmod(int(rf.Fd()), origMode); restoreErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore mode %s: %w", path, restoreErr))
+			}
+		}()
+		fd, err = unix.Open(path, openFlags, 0)
+	}
+	if err != nil {
+		return fmt.Errorf("open pyc %s for write: %w", path, err)
+	}
+	wf := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(int(wf.Fd()), &st); err != nil {
+		_ = wf.Close()
+		return fmt.Errorf("fstat pyc %s for write: %w", path, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Dev != origStat.Dev || st.Ino != origStat.Ino {
+		_ = wf.Close()
+		return fmt.Errorf("pyc %s changed concurrently while updating", path)
+	}
+	var buf [4]byte
+	binary.LittleEndian.PutUint32(buf[:], mtime)
+	_, writeErr := wf.WriteAt(buf[:], pycMtimeOffset)
+	closeErr := wf.Close()
+	if writeErr != nil {
+		return fmt.Errorf("write pyc mtime %s: %w", path, writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close pyc %s: %w", path, closeErr)
 	}
 	return nil
 }

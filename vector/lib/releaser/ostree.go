@@ -215,6 +215,13 @@ func (r *Releaser) Release(opts CommitOptions) error {
 		strings.Join(pkgList, "\n"),
 	)
 
+	// Match OSTree's zeroed /usr mtimes so deployed Python doesn't treat
+	// every timestamp-based PEP 552 .pyc file as stale.
+	r.Print("Normalizing PEP 552 .pyc source-mtime headers at %s ...\n", r.imageDir)
+	if err := filesystems.NormalizePycTimestamps(r.imageDir, 0); err != nil {
+		return err
+	}
+
 	// Normalise timestamps before commit.
 	r.Print(
 		"Normalizing files at %s before ostree commit to have same timestamp ...\n",

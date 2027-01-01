@@ -2,6 +2,7 @@ package releaser
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -998,5 +999,46 @@ func TestListPackages_UsesProvidedImageDir(t *testing.T) {
 	}
 	if len(pkgs) != 1 || pkgs[0] != "net-misc/curl-8.5" {
 		t.Fatalf("expected [net-misc/curl-8.5], got %v", pkgs)
+	}
+}
+
+func TestRelease_NormalizesPycTimestamps(t *testing.T) {
+	r, _ := releaseTestSetup(t)
+	pycDir := filepath.Join(r.imageDir, "usr", "lib", "python3.14", "__pycache__")
+	if err := os.MkdirAll(pycDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	buildPyc := func(flags, mtime uint32) []byte {
+		buf := make([]byte, 20)
+		binary.LittleEndian.PutUint16(buf[0:2], 3627)
+		buf[2], buf[3] = '\r', '\n'
+		binary.LittleEndian.PutUint32(buf[4:8], flags)
+		binary.LittleEndian.PutUint32(buf[8:12], mtime)
+		binary.LittleEndian.PutUint32(buf[12:16], 4096)
+		copy(buf[16:], "code")
+		return buf
+	}
+
+	tsPath := filepath.Join(pycDir, "locale.cpython-314.pyc")
+	hashPath := filepath.Join(pycDir, "hashed.cpython-314.pyc")
+	if err := os.WriteFile(tsPath, buildPyc(0, 0x6af1026f), 0644); err != nil {
+		t.Fatal(err)
+	}
+	wantHash := buildPyc(3, 0x12345678)
+	if err := os.WriteFile(hashPath, wantHash, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.Release(CommitOptions{Branch: "matrixos/stable"}); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	wantTS := buildPyc(0, 0)
+	if got, err := os.ReadFile(tsPath); err != nil || !bytes.Equal(got, wantTS) {
+		t.Fatalf("timestamp pyc = %x (err=%v), want %x", got, err, wantTS)
+	}
+	if got, err := os.ReadFile(hashPath); err != nil || !bytes.Equal(got, wantHash) {
+		t.Fatalf("hash pyc = %x (err=%v), want %x", got, err, wantHash)
 	}
 }
