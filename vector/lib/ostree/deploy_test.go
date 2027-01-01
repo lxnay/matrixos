@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/runner"
+	"matrixos/vector/lib/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,8 +88,8 @@ func TestDeploy(t *testing.T) {
 
 func TestDeployIntegration(t *testing.T) {
 	checkOstreeAvailable(t)
-	if os.Getuid() != 0 {
-		t.Skip("Skipping Deploy integration test: requires root privileges")
+	if testutil.RunInUserNSForTest(t) {
+		return
 	}
 
 	// Ensure we are using the real runCommand (in case other tests mocked it)

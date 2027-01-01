@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"matrixos/vector/lib/runner"
+	"matrixos/vector/lib/testutil"
 )
 
 func TestMountpointToDevice(t *testing.T) {
@@ -270,8 +271,8 @@ func TestCleanupCryptsetupDevices(t *testing.T) {
 }
 
 func TestRemountReadWriteIntegration(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("skipping integration test: requires root")
+	if testutil.RunInUserNSForTest(t) {
+		return
 	}
 
 	tmpDir := t.TempDir()

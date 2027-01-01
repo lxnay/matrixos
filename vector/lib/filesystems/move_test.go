@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"matrixos/vector/lib/testutil"
 )
 
 // --- Move (same device / fast path) ---
@@ -642,8 +644,8 @@ func mountTmpfs(t *testing.T, target string) {
 }
 
 func TestMove_FileCrossDeviceReal(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("skipping cross-device test: must run as root")
+	if testutil.RunInUserNSForTest(t) {
+		return
 	}
 
 	base := t.TempDir()
@@ -688,8 +690,8 @@ func TestMove_FileCrossDeviceReal(t *testing.T) {
 }
 
 func TestMove_DirCrossDeviceReal(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("skipping cross-device test: must run as root")
+	if testutil.RunInUserNSForTest(t) {
+		return
 	}
 
 	base := t.TempDir()

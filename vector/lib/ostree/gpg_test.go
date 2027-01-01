@@ -5,6 +5,7 @@ import (
 	"io"
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/runner"
+	"matrixos/vector/lib/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,8 +96,8 @@ func TestOstreeKillGpgDaemons_BadConfig(t *testing.T) {
 }
 
 func TestPatchGpgHomeDir(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("Skipping TestPatchGpgHomeDir: requires root privileges for chown")
+	if testutil.RunInUserNSForTest(t) {
+		return
 	}
 	tmpDir := t.TempDir()
 	homeDir := filepath.Join(tmpDir, "gpg-home")

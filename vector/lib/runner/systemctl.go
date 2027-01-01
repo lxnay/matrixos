@@ -11,7 +11,7 @@ import (
 // host-side `systemctl --root=` never invokes systemd-sysv-install (which
 // attempts to chroot into the target rootfs on Debian/Ubuntu).
 func SystemctlRootEnv(base []string) []string {
-	return withEnvVar(base, "SYSTEMCTL_SKIP_SYSV", "1")
+	return WithEnvVar(base, "SYSTEMCTL_SKIP_SYSV", "1")
 }
 
 // RunSystemctlRoot executes host-side `systemctl` with SYSTEMCTL_SKIP_SYSV=1.

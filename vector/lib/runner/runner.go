@@ -62,9 +62,9 @@ func UserNSArgs(name string, args []string) []string {
 	return out
 }
 
-// withEnvVar returns a copy of base with existing entries for key removed and
+// WithEnvVar returns a copy of base with existing entries for key removed and
 // key=val appended. It never mutates base.
-func withEnvVar(base []string, key, val string) []string {
+func WithEnvVar(base []string, key, val string) []string {
 	prefix := key + "="
 	out := make([]string, 0, len(base)+1)
 	for _, entry := range base {
@@ -104,7 +104,7 @@ func ReexecInUserNS() error {
 		childArgs = args[1:]
 	}
 	argv := append([]string{unsharePath}, UserNSArgs(exe, childArgs)...)
-	env := withEnvVar(processEnviron(), InUserNSEnvVar, "1")
+	env := WithEnvVar(processEnviron(), InUserNSEnvVar, "1")
 	return execSyscall(unsharePath, argv, env)
 }
 
