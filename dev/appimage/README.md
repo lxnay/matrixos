@@ -22,15 +22,26 @@ chmod +x matrixOS-Builder-x86_64.AppImage
 ## Features
 
 - **Build**: runs the full matrixOS pipeline inside an isolated Stage 0 Debian
-  Trixie MicroVM with persistent btrfs cache, graphical Stage 0 RAM & vCPU
-  sliders (defaulting to **1/2 of currently available host RAM** and **1/2 of
-  host CPUs**, saved/loaded in `[AppImage]` of your `.ini` profile), automatic
-  **Variants** detection/selection (hidden when none exist; supports including
-  or excluding variants alongside base flavors, or variant-only `releases`),
-  collapsible **Personal Image Tweaks** (`--custom-dir` profile folder with
-  live validation summary plus inline hostname, extra kernel args, Flatpak mode,
-  and Flatpak app IDs), live
-  embedded console, one-click **Open Output Folder** buttons, and an actionable
+  Trixie MicroVM with persistent btrfs cache, **Images only** remote OSTree
+  pull and flavor/variant ref filtering (`--only-releases`,
+  `--include-full-branches`), **graceful Stop / Force Stop** preserving
+  `Resume seeders`, **session persistence & lossless INI round-trip** (`0600`,
+  stripping `EncryptionKey`), graphical Stage 0 RAM & vCPU sliders (defaulting
+  to **1/2 of currently available host RAM** and **1/2 of host CPUs**,
+  saved/loaded in `[AppImage]` of your `.ini` profile), automatic **Variants**
+  detection/selection (hidden when none exist; supports including or excluding
+  variants alongside base flavors, or variant-only `releases`), collapsible
+  **Personal Image Tweaks** (`--custom-dir` profile folder with live validation
+  summary, **Create Skeleton**, **Open Folder**, **Edit `profile.conf`**,
+  **Edit `flatpaks.txt`** via `xdg-open`, plus inline hostname, extra kernel
+  args, Flatpak mode, and Flatpak app IDs), **Repository & Keys** actions
+  (**Generate Keys…**, public-only **Export MOK/KEK Certs…**, and collapsed
+  **OSTree Mirror & Deltas** for `Ostree.RemoteUrl`,
+  `Releaser.GenerateStaticDeltas`, and read-only local ref inspection),
+  non-blocking low-disk-space pre-flight warnings, compact live build stage
+  progress bar (`Seeds → Releases → Images`), shared **Find** / **Err** log
+  search (`Ctrl+F`) across all consoles, unfocused desktop notifications
+  (`notify-send`), one-click **Open Output Folder** buttons, and an actionable
   completion summary (**Open Output Folder**, **Open Log**, **Copy Output
   Path**, plus **Boot** / **Flash** quick-jump actions on finished artifacts).
 - **Chroot & Stage 0 Shell**: Build-tab chroot selector (built
@@ -54,7 +65,8 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   sliders defaulting to `min(available/2, 8)` GiB and `min(CPUs/2, 8)` saved as
   `BootMemoryGiB`/`BootCPUs` under `[AppImage]`, preserving the original
   image/drive SHA-256 hash; optional persistent writes toggle for
-  `.qcow2`/`.img`). Also includes **Convert to QCOW2** (host `qemu-img`,
+  `.qcow2`/`.img`, plus interactive serial console input bar with **Send** and
+  **Ctrl-C** when `Display Mode = serial`). Also includes **Convert to QCOW2** (host `qemu-img`,
   optional compression, `.sha256` sidecar, overwrite prompt; also available via
   `--headless --action=convert-qcow2 --image=<path> [--compress=true|false]
   [--overwrite]`).
@@ -64,6 +76,10 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   the block device directly with `O_EXCL` or via `UDisks2` D-Bus `OpenDevice`
   (falling back to `pkexec dd` when `UDisks2` is unavailable), and streams
   `.img`, `.img.zst`, `.img.zstd`, `.img.xz`, `.img.gz`, or `.img.bz2` decompression unprivileged.
+  Includes a **Verify** button (`.sha256` sidecar + optional detached `.asc`/`.sig`
+  checked against repo `pubkeys/` in an isolated temporary GPG homedir) and a
+  collapsible **Install to Disk / Dual-Boot (`vector flash`)** launcher with
+  **Dry Run Preview** and host-terminal launch.
 - **Cleanup**: selective cleanup tab for Stage 0 workspace targets (`chroots`
   with per-chroot checkboxes from `chroots.json` / `Refresh`, `releases`,
   `ostree`, `images` with per-file checkboxes from `stage0-images.json` /

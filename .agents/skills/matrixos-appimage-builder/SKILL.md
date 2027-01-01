@@ -67,6 +67,7 @@ Interactive shells:
 - **Workspace lives inside `workspace.img`** (sparse btrfs, default `300 GiB`, grow-only). Host `./vector/vector dev enter` **cannot see** Stage 0 chroots — use `--action=enter` or `--attach` (or the GUI **Chroot Shell** / **Stage 0 Shell** buttons).
 - **Cache sharing vs signing isolation**: `distfiles` and `downloads` are shared via 9p when present; `binpkgs` is shared only when `private-keys` is set so unsigned builds stay isolated inside `workspace.img`.
 - **Graceful stop**: First **Stop** during a build requests a clean Stage 0 shutdown (`SIGTERM` → `syncfs()` → clear `seeder.nosync_dirty_*` → unmount `/workspace`). Click **Force Stop** to terminate QEMU immediately.
+- **GUI extras**: Includes **Verify** (`.sha256` + detached GPG via temp homedir), collapsible **Install to Disk / Dual-Boot (`vector flash`)** (dry-run preview + host terminal), **Create Skeleton** / `xdg-open` custom-profile buttons, **Generate Keys…** / public-only **Export MOK/KEK Certs…**, collapsed **OSTree Mirror & Deltas** (`Ostree.RemoteUrl`, `GenerateStaticDeltas`, local `ostree refs`), serial console input bar, live build stage bar, `Ctrl+F` log search, disk pre-flight warnings, and unfocused `notify-send` alerts.
 
 ## 3. Build, Test & Release the AppImage
 
