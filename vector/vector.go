@@ -32,6 +32,7 @@ Usage:
   jailbreak   - permanently turns this system into a regular mutable Gentoo.
   dev 	      - development toolkit command, orchestrates development workflow and tools.
     check           checks that the host has all the required binaries/data to run the build workflow.
+    enter           enters a seeded chroot interactively.
     janitor         cleans up development toolkit artifacts, such as old images and downloads.
     vm              runs generated image tests using QEMU.
   flash       - install (flash) the running matrixOS system to a block device or partitions.

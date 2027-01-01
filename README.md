@@ -8,7 +8,7 @@
 
 Spin up your own custom, upgrade-safe Linux OS in minutes — by hand or with your favorite AI coding agent (**Claude Code**, **Codex**, **Antigravity**) using <a href="docs/custom-images.md">declarative image profiles</a> and built-in agent skills.
 
-*`emerge once, deploy everywhere`*
+*`one prompt to deploy your OS everywhere`*
 
 <p>
   <a href="https://images.matrixos.org"><strong>Download Pre-Built Images</strong></a>
@@ -81,6 +81,7 @@ Spin up your own custom, upgrade-safe Linux OS in minutes — by hand or with yo
   - [2. Docker (`dev/docker/`)](#2-docker-devdocker)
   - [3. Native Host Builds](#3-native-host-builds)
   - [Customizing Your Distro](#customizing-your-distro)
+  - [Built-in Agent Skills](#built-in-agent-skills)
 - [Known Issues](#known-issues)
 - [Contributing](#contributing)
 - [License](#license)
@@ -338,6 +339,23 @@ See [build/README.md](build/README.md) and [docs/designs/rootless-build.md](docs
 > If you fork this repository to customize builds, update `GitRepo` in `conf/matrixos.conf` to point to your fork.
 
 Run `vector build --help` or `vector dev --help` for CLI options (`seeds`, `releases`, `images`, `enter`, `janitor`, `check`, `vm`).
+
+### Built-in Agent Skills
+
+matrixOS ships 10 built-in agent skills under `.agents/skills/` ready for **Claude Code**, **Codex**, and **Antigravity**:
+
+| Skill | What it automates |
+| --- | --- |
+| [`matrixos-custom-flavor`](.agents/skills/matrixos-custom-flavor/SKILL.md) | Custom images (`--custom-dir`), release variants, derived seeds, and new flavors |
+| [`matrixos-seeding`](.agents/skills/matrixos-seeding/SKILL.md) | Rootless Gentoo stage3 seeding, inspection, resuming, and cleanup |
+| [`matrixos-docker-build`](.agents/skills/matrixos-docker-build/SKILL.md) | Hardened rootless Docker / Compose build pipeline (`dev/docker/`) |
+| [`matrixos-appimage-builder`](.agents/skills/matrixos-appimage-builder/SKILL.md) | Running, automating (`--headless`/`--attach`), building, and testing the AppImage |
+| [`matrixos-appimage-screenshots`](.agents/skills/matrixos-appimage-screenshots/SKILL.md) | Recapturing and visually verifying AppImage GUI screenshots |
+| [`matrixos-cloudflare-r2`](.agents/skills/matrixos-cloudflare-r2/SKILL.md) | One-shot Cloudflare R2 CDN bucket, scoped S3 key, `rclone`, and mirror setup |
+| [`matrixos-keys-and-fork`](.agents/skills/matrixos-keys-and-fork/SKILL.md) | Fork config, `private/` GPG & SecureBoot keys, and key isolation |
+| [`matrixos-image-vm-flash`](.agents/skills/matrixos-image-vm-flash/SKILL.md) | Building images, QEMU/OVMF VM tests, `vector flash`, and `setupOS` |
+| [`matrixos-system-admin`](.agents/skills/matrixos-system-admin/SKILL.md) | Atomic upgrades, rollbacks, branches, `kargs`, `systemd-sysext`, `readwrite`, and `jailbreak` |
+| [`matrixos-build-server`](.agents/skills/matrixos-build-server/SKILL.md) | Unattended `vector build all`, janitor retention, static deltas, and Docker mail |
 
 ## Known Issues
 
