@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -42,6 +43,13 @@ var allowedPublicCertExts = map[string]bool{
 func writeFileIfMissing(path string, content []byte) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if errors.Is(err, os.ErrExist) {
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular file: %s", path)
+		}
 		return nil
 	}
 	if err != nil {
@@ -193,7 +201,16 @@ func validatePublicCertBytes(path string, data []byte) error {
 			if strings.Contains(upper, "PRIVATE") {
 				return fmt.Errorf("refusing PEM block containing private key material: %s", filepath.Base(path))
 			}
-			if upper != "CERTIFICATE" && upper != "X509 CERTIFICATE" && upper != "PUBLIC KEY" {
+			switch upper {
+			case "CERTIFICATE", "X509 CERTIFICATE":
+				if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+					return fmt.Errorf("invalid PEM certificate in %s: %w", filepath.Base(path), err)
+				}
+			case "PUBLIC KEY":
+				if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
+					return fmt.Errorf("invalid PEM public key in %s: %w", filepath.Base(path), err)
+				}
+			default:
 				return fmt.Errorf("refusing unexpected PEM block type %q in %s", block.Type, filepath.Base(path))
 			}
 			count++
@@ -201,6 +218,9 @@ func validatePublicCertBytes(path string, data []byte) error {
 		}
 		if count == 0 {
 			return fmt.Errorf("no valid public PEM certificate found in %s", filepath.Base(path))
+		}
+		if len(bytes.TrimSpace(rest)) > 0 {
+			return fmt.Errorf("refusing trailing non-PEM data in %s", filepath.Base(path))
 		}
 		return nil
 	case ".der", ".cer":
@@ -290,6 +310,13 @@ func ExportSecureBootCerts(cfg BuilderConfig, destDir string) ([]string, error) 
 		privRoot = cleanPriv
 	}
 
+	checkRoot := privRoot
+	if checkRoot == "" {
+		if p, err := repoCfg.GetItem("matrixOS.PrivateGitRepoPath"); err == nil && filepath.IsAbs(strings.TrimSpace(p)) {
+			checkRoot = filepath.Clean(strings.TrimSpace(p))
+		}
+	}
+
 	type pendingExport struct {
 		outName string
 		data    []byte
@@ -306,28 +333,47 @@ func ExportSecureBootCerts(cfg BuilderConfig, destDir string) ([]string, error) 
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", entry.key, err)
 		}
-		data, ext, err := readValidatedPublicCert(privRoot, src)
+		data, ext, err := readValidatedPublicCert(checkRoot, src)
 		if err != nil {
 			return nil, fmt.Errorf("export %s: %w", entry.key, err)
 		}
 		pending = append(pending, pendingExport{outName: entry.base + ext, data: data})
 	}
 
+	for _, item := range pending {
+		dst := filepath.Join(cleanDest, item.outName)
+		if _, err := os.Lstat(dst); err == nil {
+			return nil, fmt.Errorf("destination already exists: %s", dst)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat %s: %w", dst, err)
+		}
+	}
+
 	exported := make([]string, 0, len(pending))
+	created := make([]string, 0, len(pending))
+	rollback := func() {
+		for _, p := range created {
+			_ = os.Remove(p)
+		}
+	}
 	for _, item := range pending {
 		dst := filepath.Join(cleanDest, item.outName)
 		fd, err := unix.Open(dst, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o644)
 		if err != nil {
-			return exported, fmt.Errorf("create %s: %w", dst, err)
+			rollback()
+			return nil, fmt.Errorf("create %s: %w", dst, err)
 		}
+		created = append(created, dst)
 		f := os.NewFile(uintptr(fd), dst)
 		_, writeErr := f.Write(item.data)
 		closeErr := f.Close()
 		if writeErr != nil {
-			return exported, fmt.Errorf("write %s: %w", dst, writeErr)
+			rollback()
+			return nil, fmt.Errorf("write %s: %w", dst, writeErr)
 		}
 		if closeErr != nil {
-			return exported, fmt.Errorf("close %s: %w", dst, closeErr)
+			rollback()
+			return nil, fmt.Errorf("close %s: %w", dst, closeErr)
 		}
 		exported = append(exported, item.outName)
 	}

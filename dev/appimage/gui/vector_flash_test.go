@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -56,5 +58,28 @@ func TestBuildVectorFlashArgs(t *testing.T) {
 		if _, err := BuildVectorFlashArgs(bad); err == nil {
 			t.Errorf("expected error for %+v", bad)
 		}
+	}
+}
+
+func TestResolveVectorBinary_SkipsNonExecutable(t *testing.T) {
+	repo := t.TempDir()
+	vecDir := filepath.Join(repo, "vector")
+	if err := os.MkdirAll(vecDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vecBin := filepath.Join(vecDir, "vector")
+	if err := os.WriteFile(vecBin, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, err := resolveVectorBinary(repo); err == nil {
+		t.Fatal("expected non-executable vector/vector to be rejected")
+	}
+	if err := os.Chmod(vecBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveVectorBinary(repo)
+	if err != nil || got != vecBin {
+		t.Fatalf("got (%q, %v), want (%q, nil)", got, err, vecBin)
 	}
 }

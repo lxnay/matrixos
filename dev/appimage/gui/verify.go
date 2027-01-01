@@ -158,7 +158,7 @@ func verifyDetachedGPG(ctx context.Context, imagePath, sigPath string, pubKeys [
 	}
 
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, gpgBin, "--homedir", homeDir, "--batch", "--no-tty", "--no-auto-key-locate", "--verify", "--", sigPath, imagePath)
+	cmd := exec.CommandContext(ctx, gpgBin, "--homedir", homeDir, "--batch", "--no-tty", "--no-auto-key-locate", "--keyserver-options", "no-auto-key-retrieve", "--verify", "--", sigPath, imagePath)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())

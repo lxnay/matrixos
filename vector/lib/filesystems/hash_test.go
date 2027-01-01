@@ -212,4 +212,13 @@ func TestVerifySha256(t *testing.T) {
 	if err := VerifySha256(img, filepath.Join(tmpDir, "missing.sha256")); err == nil {
 		t.Error("expected error for missing sidecar")
 	}
+
+	// Oversized sidecar must be rejected cleanly.
+	oversized := filepath.Join(tmpDir, "huge.sha256")
+	if err := os.WriteFile(oversized, make([]byte, maxSha256SidecarBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySha256(img, oversized); err == nil {
+		t.Error("expected error for oversized sidecar")
+	}
 }

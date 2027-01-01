@@ -3,6 +3,8 @@ package main
 import (
 	"regexp"
 	"strings"
+
+	"matrixos/vector/lib/worker"
 )
 
 // BuildProgress summarizes the current pipeline stage parsed from Stage 0 / vector log lines.
@@ -16,7 +18,7 @@ var seederNameRe = regexp.MustCompile(`\b(\d{2}-[a-zA-Z][a-zA-Z0-9._-]*)\b`)
 // ParseBuildProgressLine inspects a single log line emitted by vector/Stage 0
 // and updates the current build progress snapshot on stage/flavor transitions.
 func ParseBuildProgressLine(cur BuildProgress, line string) (BuildProgress, bool) {
-	trimmed := strings.TrimSpace(line)
+	trimmed := strings.TrimSpace(worker.StripANSI(line))
 	if trimmed == "" {
 		return cur, false
 	}

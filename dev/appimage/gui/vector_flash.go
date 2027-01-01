@@ -107,7 +107,7 @@ func BuildVectorFlashArgs(req VectorFlashRequest) ([]string, error) {
 func resolveVectorBinary(localRepoPath string) (string, error) {
 	if trimmed := strings.TrimSpace(localRepoPath); trimmed != "" {
 		cand := filepath.Join(filepath.Clean(trimmed), "vector", "vector")
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+		if info, err := os.Stat(cand); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
 			return cand, nil
 		}
 	}

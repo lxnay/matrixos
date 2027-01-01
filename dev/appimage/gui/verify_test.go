@@ -78,9 +78,11 @@ func TestVerifyImage_Sha256(t *testing.T) {
 }
 
 func TestVerifyImage_InvalidPathAndSigDetection(t *testing.T) {
-	res := VerifyImage("bad\npath.img", "")
-	if res.OK || res.Sha256OK {
-		t.Fatalf("expected invalid path failure, got %+v", res)
+	for _, bad := range []string{"bad\npath.img", "-rf.img", "  --flag.img"} {
+		res := VerifyImage(bad, "")
+		if res.OK || res.Sha256OK {
+			t.Fatalf("expected invalid path failure for %q, got %+v", bad, res)
+		}
 	}
 
 	dir := t.TempDir()
@@ -94,7 +96,7 @@ func TestVerifyImage_InvalidPathAndSigDetection(t *testing.T) {
 	if err := os.WriteFile(img+".sig", []byte("not-a-valid-sig"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res = VerifyImage(img, "")
+	res := VerifyImage(img, "")
 	if !res.Sha256OK || !res.GpgChecked || res.GpgOK || res.OK {
 		t.Fatalf("expected SHA-256 OK + GPG checked fail, got %+v", res)
 	}

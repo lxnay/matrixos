@@ -2092,7 +2092,11 @@
       refreshCleanupUsage();
     });
     $("flashConfirm").addEventListener("change", updateFlashButton);
-    $("flashImageSelect").addEventListener("change", updateFlashButton);
+    $("flashImageSelect").addEventListener("change", () => {
+      const hint = $("flash-verify-hint");
+      if (hint) { hint.hidden = true; hint.textContent = ""; }
+      updateFlashButton();
+    });
     $("flashDeviceSelect").addEventListener("change", () => { updateMountedWarning(); updateFlashButton(); });
 
     for (const btn of document.querySelectorAll("[data-browse]")) {
@@ -2377,7 +2381,11 @@
     });
     $("btn-clean-stop").addEventListener("click", () => goApp().StopBuild());
     $("btn-clean-copy").addEventListener("click", () => copyText($("clean-terminal").innerText, $("clean-terminal"), "Cleanup log"));
-    $("btn-clean-clear").addEventListener("click", () => { $("clean-terminal").textContent = ""; });
+    $("btn-clean-clear").addEventListener("click", () => {
+      const t = $("clean-terminal");
+      t.textContent = "";
+      if (t._resetSearch) t._resetSearch();
+    });
     $("btn-wipe-cache").addEventListener("click", async () => {
       const dir = $("cacheDir").value.trim();
       if (!dir) {
@@ -2396,7 +2404,11 @@
       }
     });
     $("btn-stop").addEventListener("click", () => goApp().StopBuild());
-    $("btn-clear").addEventListener("click", () => { $("terminal").textContent = ""; });
+    $("btn-clear").addEventListener("click", () => {
+      const t = $("terminal");
+      t.textContent = "";
+      if (t._resetSearch) t._resetSearch();
+    });
     $("btn-copy").addEventListener("click", () => copyText($("terminal").innerText, $("terminal"), "Console output"));
 
     $("bootImageSelect").addEventListener("change", syncBootSnapshotControl);
@@ -2511,7 +2523,11 @@
       else goApp().StopTestVM();
     });
     $("btn-boot-copy").addEventListener("click", () => copyText($("boot-terminal").innerText, $("boot-terminal"), "Test VM console output"));
-    $("btn-boot-clear").addEventListener("click", () => { $("boot-terminal").textContent = ""; });
+    $("btn-boot-clear").addEventListener("click", () => {
+      const t = $("boot-terminal");
+      t.textContent = "";
+      if (t._resetSearch) t._resetSearch();
+    });
 
     $("btn-flash-img-refresh").addEventListener("click", refreshOutputImages);
     $("btn-flash-dev-refresh").addEventListener("click", refreshUSBDevices);
@@ -2544,7 +2560,11 @@
     });
     $("btn-flash-stop").addEventListener("click", () => goApp().StopFlash());
     $("btn-flash-copy").addEventListener("click", () => copyText($("flash-terminal").innerText, $("flash-terminal"), "USB flash log"));
-    $("btn-flash-clear").addEventListener("click", () => { $("flash-terminal").textContent = ""; });
+    $("btn-flash-clear").addEventListener("click", () => {
+      const t = $("flash-terminal");
+      t.textContent = "";
+      if (t._resetSearch) t._resetSearch();
+    });
     bindNewBacklogControls();
     for (const id of ["terminal", "boot-terminal", "flash-terminal", "clean-terminal"]) {
       attachConsoleSearch(id);
@@ -2713,6 +2733,11 @@
 
     let matches = [];
     let matchIdx = -1;
+    term._resetSearch = () => {
+      matches = [];
+      matchIdx = -1;
+      countEl.textContent = "0/0";
+    };
     const scrollToMatch = (idx) => {
       if (idx < 0 || idx >= matches.length) return;
       matchIdx = idx;

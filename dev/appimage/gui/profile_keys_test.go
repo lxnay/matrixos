@@ -80,6 +80,15 @@ func TestInitCustomProfileSkeleton_Idempotent(t *testing.T) {
 	if !summary.Valid {
 		t.Errorf("skeleton should be valid, got error: %s", summary.Error)
 	}
+
+	// Symlinked profile.conf must be refused instead of silently skipped.
+	symConfDir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "profile.conf"), filepath.Join(symConfDir, "profile.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitCustomProfileSkeleton(symConfDir); err == nil {
+		t.Error("expected refusal for symlinked profile.conf")
+	}
 }
 
 func TestOpenCustomProfileItem_RejectsBadItemsAndSymlinks(t *testing.T) {
@@ -113,12 +122,15 @@ func TestValidatePublicCertFile_RefusesPrivateKeys(t *testing.T) {
 	dir := t.TempDir()
 
 	for name, data := range map[string][]byte{
-		"db.key":      derPriv,
-		"fake.pem":    pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: derPriv}),
-		"fake.der":    derPriv,
-		"esl.esl":     derCert,
-		"garbage.pem": []byte("not a pem cert"),
-		"auth.auth":   derCert,
+		"db.key":            derPriv,
+		"fake.pem":          pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: derPriv}),
+		"relabelled.pem":    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derPriv}),
+		"trailing-junk.pem": append(append([]byte{}, pemCert...), []byte("-----BEGIN PRIVATE KEY-----\ntruncated")...),
+		"fake-pubkey.pem":   pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: derPriv}),
+		"fake.der":          derPriv,
+		"esl.esl":           derCert,
+		"garbage.pem":       []byte("not a pem cert"),
+		"auth.auth":         derCert,
 	} {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, data, 0o644); err != nil {
@@ -219,5 +231,17 @@ SecureBootKekPublicKey = secureboot/keys/KEK/KEK.der
 	}
 	if _, err := ExportSecureBootCerts(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: symPriv}, t.TempDir()); err == nil {
 		t.Error("expected refusal for symlinked parent dir in PrivateKeysDir")
+	}
+
+	// Pre-existing second target must fail without leaving partial first export.
+	partialDest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(partialDest, "matrixos-secureboot-kek.der"), []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportSecureBootCerts(BuilderConfig{LocalRepoPath: repo, PrivateKeysDir: priv}, partialDest); err == nil {
+		t.Error("expected error when second destination file already exists")
+	}
+	if _, err := os.Lstat(filepath.Join(partialDest, "matrixos-secureboot-cert.pem")); !os.IsNotExist(err) {
+		t.Errorf("first cert should not be left behind on failed export, got err=%v", err)
 	}
 }
