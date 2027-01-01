@@ -23,7 +23,7 @@ Tickable checklist of GUI pipeline gaps and planned improvements.
 
 ## Deferred
 
-- [ ] **Automated Agent Skill Judge Harness**: Scripted CI runner for the on-demand agent-performs-skill + judge-agent evaluation (procedure documented in `.agents/references/review-and-verification.md`).
+- [ ] **Automated Agent Skill Judge Harness (microVM, standalone)**: Self-contained, forkable directory (extractable to its own repo for reuse across projects) that runs performer + judge skill evaluations inside a clean, ephemeral microVM with only the agent CLIs wired, repo checked out, and API keys or a host-to-microVM TCP pipe — eliminating host side effects. *(Static lint `dev/skills_test.bats`, `AGENTS.md` Rule 9, and the on-demand rubric in `.agents/references/review-and-verification.md` remain in place.)*
 
 ## Dropped
 
