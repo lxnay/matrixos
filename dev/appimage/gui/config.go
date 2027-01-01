@@ -83,25 +83,25 @@ type CustomProfileSummary struct {
 // settings. It loads/saves standard INI files compatible with conf/matrixos.conf.
 type BuilderConfig struct {
 	// Pipeline selection
-	Subcommand      string            `json:"subcommand"` // all, seeds, releases, images
-	Flavors         []string          `json:"flavors"`
+	Subcommand           string            `json:"subcommand"` // all, seeds, releases, images
+	Flavors              []string          `json:"flavors"`
 	OnlyVariants         []string          `json:"onlyVariants,omitempty"`
 	SkipVariants         []string          `json:"skipVariants,omitempty"`
 	ImagesUseLocalOstree bool              `json:"imagesUseLocalOstree"`
 	IncludeFullBranches  bool              `json:"includeFullBranches"`
 	Resume               bool              `json:"resume"`
-	ForceSeeds      bool              `json:"forceSeeds"`
-	ForceRelease    bool              `json:"forceRelease"`
-	ForceImages     bool              `json:"forceImages"`
-	SkipImages      bool              `json:"skipImages"`
-	Verbose         bool              `json:"verbose"`
-	SeederFsSync    bool              `json:"seederFsSync"`
-	CommonFlags     string            `json:"commonFlags"`
-	ExtraUse        string            `json:"extraUse"`
-	CpuFlagsX86     string            `json:"cpuFlagsX86"`
-	MakeOpts        string            `json:"makeOpts"`
-	PortageFeatures string            `json:"portageFeatures"`
-	ExtraPackages   map[string]string `json:"extraPackages,omitempty"`
+	ForceSeeds           bool              `json:"forceSeeds"`
+	ForceRelease         bool              `json:"forceRelease"`
+	ForceImages          bool              `json:"forceImages"`
+	SkipImages           bool              `json:"skipImages"`
+	Verbose              bool              `json:"verbose"`
+	SeederFsSync         bool              `json:"seederFsSync"`
+	CommonFlags          string            `json:"commonFlags"`
+	ExtraUse             string            `json:"extraUse"`
+	CpuFlagsX86          string            `json:"cpuFlagsX86"`
+	MakeOpts             string            `json:"makeOpts"`
+	PortageFeatures      string            `json:"portageFeatures"`
+	ExtraPackages        map[string]string `json:"extraPackages,omitempty"`
 
 	// Repository & signing keys
 	GitRepo        string `json:"gitRepo"`
