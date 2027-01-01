@@ -1209,7 +1209,7 @@ _exec_cancellable_stage1() {
             _log "Graceful stop requested; sending SIGTERM to Stage 1 (PID ${STAGE1_PID}) ..."
             kill -TERM "${STAGE1_PID}" 2>/dev/null || true
         fi
-        read -r -t 0.5 _ < /dev/null || true
+        sleep 0.5
     done
     local rc=0
     wait "${STAGE1_PID}" || rc="${?}"

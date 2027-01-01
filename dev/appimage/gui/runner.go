@@ -919,6 +919,7 @@ func listArtifacts(outDir string) []ArtifactInfo {
 // Stage0Runner executes one Stage 0 MicroVM run at a time and streams output.
 type Stage0Runner struct {
 	mu            sync.Mutex
+	runID         uint64
 	running       bool
 	action        string
 	cancel        context.CancelFunc
@@ -993,6 +994,7 @@ func writeStopRequestedMarker(cfgShare string) error {
 // second Stop call (Force Stop).
 func (r *Stage0Runner) Stop() (graceful bool) {
 	r.mu.Lock()
+	id := r.runID
 	cancel := r.cancel
 	action := r.action
 	cfgShare := r.cfgShare
@@ -1006,34 +1008,61 @@ func (r *Stage0Runner) Stop() (graceful bool) {
 		r.mu.Unlock()
 		return false
 	}
-	if action == "build" && cfgShare != "" && !alreadyRequested {
+	tryGraceful := action == "build" && cfgShare != "" && !alreadyRequested
+	r.mu.Unlock()
+
+	if tryGraceful {
 		if err := writeStopRequestedMarker(cfgShare); err == nil {
-			r.stopRequested = true
-			r.graceTimer = time.AfterFunc(timeout, func() {
-				r.mu.Lock()
-				c := r.cancel
+			r.mu.Lock()
+			if r.runID != id || r.cancel == nil {
+				r.mu.Unlock()
+				return false
+			}
+			if !r.stopRequested {
+				r.stopRequested = true
 				wl := r.writeLineFn
-				r.graceTimer = nil
+				r.graceTimer = time.AfterFunc(timeout, func() {
+					r.mu.Lock()
+					if r.runID != id {
+						r.mu.Unlock()
+						return
+					}
+					c := r.cancel
+					twl := r.writeLineFn
+					r.graceTimer = nil
+					r.mu.Unlock()
+					if twl != nil {
+						twl("[host] Graceful stop timed out; force-stopping Stage 0 VM...")
+					}
+					if c != nil {
+						c()
+					}
+				})
 				r.mu.Unlock()
 				if wl != nil {
-					wl("[host] Graceful stop timed out; force-stopping Stage 0 VM...")
+					wl("[host] Graceful stop requested (waiting for clean chroot sync & unmount; click Force Stop to terminate immediately)...")
 				}
-				if c != nil {
-					c()
-				}
-			})
-			r.mu.Unlock()
-			if writeLine != nil {
-				writeLine("[host] Graceful stop requested (waiting for clean chroot sync & unmount; click Force Stop to terminate immediately)...")
+				return true
 			}
-			return true
+			alreadyRequested = true
+			writeLine = r.writeLineFn
+			cancel = r.cancel
+			r.mu.Unlock()
 		}
+	}
+
+	r.mu.Lock()
+	if r.runID != id || r.cancel == nil {
+		r.mu.Unlock()
+		return false
 	}
 	if r.graceTimer != nil {
 		r.graceTimer.Stop()
 		r.graceTimer = nil
 	}
 	r.stopRequested = true
+	cancel = r.cancel
+	writeLine = r.writeLineFn
 	r.mu.Unlock()
 	if alreadyRequested && writeLine != nil {
 		writeLine("[host] Force-stopping Stage 0 VM...")
@@ -1068,6 +1097,7 @@ func (r *Stage0Runner) tryStart(ctx context.Context, action string) (context.Con
 		ctx = context.Background()
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	r.runID++
 	r.running, r.action, r.cancel = true, action, cancel
 	r.cfgShare, r.stopRequested, r.writeLineFn = "", false, nil
 	if r.graceTimer != nil {
@@ -1491,11 +1521,12 @@ func (r *Stage0Runner) runWithCtx(runCtx context.Context, action string, cfg Bui
 	logClosed := false
 	writeLine := func(line string) {
 		logMu.Lock()
-		if !logClosed {
+		closed := logClosed
+		if !closed {
 			_, _ = io.WriteString(prep.logF, line+"\n")
 		}
 		logMu.Unlock()
-		if onLine != nil {
+		if !closed && onLine != nil {
 			onLine(line)
 		}
 	}

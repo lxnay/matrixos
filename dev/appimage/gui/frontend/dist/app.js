@@ -2535,11 +2535,13 @@
         saveSessionNow();
       }
     });
-    document.addEventListener("change", (ev) => {
+    const handleSessionChange = (ev) => {
       const target = ev && ev.target;
       if (!target || target.type === "password" || target.closest("#tab-flash, #tab-cleanup")) return;
       scheduleSessionSave();
-    });
+    };
+    document.addEventListener("change", handleSessionChange);
+    document.addEventListener("input", handleSessionChange);
   }
 
   async function init() {
@@ -2555,8 +2557,9 @@
     }
     try {
       const loadCfg = goApp().LoadSessionConfig ? goApp().LoadSessionConfig() : goApp().DefaultConfig();
-      const [cfg, pf, status, imgOpts, seedOpts] = await Promise.all([
+      const [cfg, defaults, pf, status, imgOpts, seedOpts] = await Promise.all([
         loadCfg,
+        goApp().DefaultConfig(),
         goApp().Preflight(),
         goApp().GetStatus(),
         goApp().GetImagerOptions ? goApp().GetImagerOptions() : Promise.resolve(null),
@@ -2570,11 +2573,12 @@
         seederOptions = seedOpts;
         populateCommonFlagsPresets(seedOpts);
       }
-      if (cfg && cfg.diskSizeGiB) defaultDiskSizeGiB = cfg.diskSizeGiB;
-      if (cfg && cfg.vmMemoryGiB) defaultVMMemoryGiB = cfg.vmMemoryGiB;
-      if (cfg && cfg.vmCPUs) defaultVMCPUs = cfg.vmCPUs;
-      if (cfg && cfg.bootMemoryGiB) defaultBootMemoryGiB = cfg.bootMemoryGiB;
-      if (cfg && cfg.bootCPUs) defaultBootCPUs = cfg.bootCPUs;
+      const base = defaults || cfg;
+      if (base && base.diskSizeGiB) defaultDiskSizeGiB = base.diskSizeGiB;
+      if (base && base.vmMemoryGiB) defaultVMMemoryGiB = base.vmMemoryGiB;
+      if (base && base.vmCPUs) defaultVMCPUs = base.vmCPUs;
+      if (base && base.bootMemoryGiB) defaultBootMemoryGiB = base.bootMemoryGiB;
+      if (base && base.bootCPUs) defaultBootCPUs = base.bootCPUs;
       await Promise.all([
         refreshFlavors(cfg.localRepoPath, cfg.flavors, cfg.subcommand, cfg.onlyVariants),
         refreshVariants(cfg.localRepoPath, cfg.onlyVariants, cfg.skipVariants),

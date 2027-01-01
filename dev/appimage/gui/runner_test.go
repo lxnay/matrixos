@@ -1195,4 +1195,34 @@ func TestStage0RunnerGracefulStopAndEscalation(t *testing.T) {
 	if res.Success || res.ExitCode != 130 || res.Error != "operation cancelled" {
 		t.Fatalf("unexpected finalizeRunResult for graceful stop: %+v", res)
 	}
+
+	// Stale runID guard: starting run #2 must not be affected by run #1's timer firing late.
+	r3 := NewStage0Runner(AssetPaths{})
+	r3.graceTimeout = 40 * time.Millisecond
+	_, cancel3a, ok := r3.tryStart(context.Background(), "build")
+	if !ok {
+		t.Fatal("tryStart(3a) failed")
+	}
+	r3.setActiveShare(t.TempDir(), nil)
+	if !r3.Stop() {
+		t.Fatal("expected graceful stop on run 3a")
+	}
+	r3.clearActiveShare()
+	r3.finish(cancel3a)
+
+	ctx3b, cancel3b, ok := r3.tryStart(context.Background(), "build")
+	if !ok {
+		t.Fatal("tryStart(3b) failed")
+	}
+	var run3bLines []string
+	r3.setActiveShare(t.TempDir(), func(s string) { run3bLines = append(run3bLines, s) })
+	time.Sleep(80 * time.Millisecond)
+	if ctx3b.Err() != nil {
+		t.Fatal("stale timer from run 3a cancelled run 3b")
+	}
+	if len(run3bLines) > 0 {
+		t.Fatalf("stale timer from run 3a logged into run 3b: %v", run3bLines)
+	}
+	r3.clearActiveShare()
+	r3.finish(cancel3b)
 }

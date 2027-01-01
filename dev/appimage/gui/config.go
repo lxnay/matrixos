@@ -618,12 +618,23 @@ func (c BuilderConfig) Validate(action string) error {
 
 func validateExtraSections(extra map[string]map[string]string) error {
 	for sec, kv := range extra {
-		if sec == "" || hasControlChars(sec) || strings.ContainsAny(sec, "[]") {
+		trimmedSec := strings.TrimSpace(sec)
+		if trimmedSec == "" || trimmedSec != sec || hasControlChars(sec) || strings.ContainsAny(sec, "[]") {
 			return fmt.Errorf("invalid extra INI section name %q", sec)
 		}
+		if sec == "Seeder.ExtraPackages" {
+			return fmt.Errorf("managed INI section %q is not allowed in extraSections", sec)
+		}
 		for k, v := range kv {
-			if k == "" || hasControlChars(k) || strings.Contains(k, "=") || strings.HasPrefix(k, "#") || strings.HasPrefix(k, ";") {
+			trimmedKey := strings.TrimSpace(k)
+			if trimmedKey == "" || trimmedKey != k || hasControlChars(k) || strings.Contains(k, "=") || strings.HasPrefix(trimmedKey, "#") || strings.HasPrefix(trimmedKey, ";") {
 				return fmt.Errorf("invalid extra INI key %q in [%s]", k, sec)
+			}
+			if sec == "AppImage" && managedAppImageKeys[k] {
+				return fmt.Errorf("managed INI key [%s].%s is not allowed in extraSections", sec, k)
+			}
+			if managed := managedMatrixKeys[sec]; managed != nil && managed[k] {
+				return fmt.Errorf("managed INI key [%s].%s is not allowed in extraSections", sec, k)
 			}
 			if hasControlChars(v) {
 				return fmt.Errorf("extra INI value for [%s].%s contains forbidden control character", sec, k)
@@ -1183,7 +1194,7 @@ func captureExtraSections(raw map[string]map[string]string) map[string]map[strin
 		extra[sec][k] = v
 	}
 	for sec, kv := range raw {
-		if sec == "Seeder.ExtraPackages" {
+		if sec == "" || sec == "Seeder.ExtraPackages" {
 			continue
 		}
 		for k, v := range kv {
@@ -1418,6 +1429,11 @@ func LoadSessionConfig(path string) (BuilderConfig, bool, error) {
 func SaveSessionConfig(path string, cfg BuilderConfig) error {
 	sanitized := cfg
 	sanitized.EncryptionKey = ""
+	if im := sanitized.ExtraSections["Imager"]; im != nil {
+		if _, hasKey := im["EncryptionKey"]; hasKey {
+			return errors.New("managed INI key [Imager].EncryptionKey is not allowed in extraSections")
+		}
+	}
 	return saveConfig(path, sanitized, true, true)
 }
 

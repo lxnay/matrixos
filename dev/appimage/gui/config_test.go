@@ -1440,13 +1440,18 @@ func TestConfigLosslessRoundTripAndBootPersistence(t *testing.T) {
 		t.Fatalf("Boot fields lost on round-trip: %+v", reloaded)
 	}
 
-	// ExtraSections injection rejection.
+	// ExtraSections injection and managed-key override rejection.
 	badCases := []map[string]map[string]string{
 		{"Bad]Sec": {"K": "v"}},
 		{"Bad\nSec": {"K": "v"}},
+		{" LeadingSpace": {"K": "v"}},
 		{"Good": {"Bad=Key": "v"}},
 		{"Good": {"#Comment": "v"}},
+		{"Good": {" #Comment": "v"}},
 		{"Good": {"K": "line1\nline2"}},
+		{"Imager": {"EncryptionKey": "leak-me"}},
+		{"AppImage": {"Subcommand": "images"}},
+		{"Seeder.ExtraPackages": {"20-gnome": "app-editors/vim"}},
 	}
 	for _, extra := range badCases {
 		bad := DefaultConfig()
@@ -1454,6 +1459,28 @@ func TestConfigLosslessRoundTripAndBootPersistence(t *testing.T) {
 		if err := bad.Validate("build"); err == nil {
 			t.Errorf("expected Validate error for ExtraSections=%+v", extra)
 		}
+		if _, err := RenderDropInConf(bad); err == nil {
+			t.Errorf("expected RenderDropInConf error for ExtraSections=%+v", extra)
+		}
+		if err := SaveSessionConfig(filepath.Join(dir, "bad-session.conf"), bad); err == nil {
+			t.Errorf("expected SaveSessionConfig error for ExtraSections=%+v", extra)
+		}
+	}
+
+	// Global INI keys (empty section) must not be captured into ExtraSections.
+	globalPath := filepath.Join(dir, "global.conf")
+	if err := os.WriteFile(globalPath, []byte("TopLevel=ignored\n[Releaser]\nGenerateStaticDeltas=true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gLoaded, err := LoadConfig(globalPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(global): %v", err)
+	}
+	if _, hasGlobal := gLoaded.ExtraSections[""]; hasGlobal {
+		t.Fatalf("expected global empty section not to be captured: %+v", gLoaded.ExtraSections)
+	}
+	if err := gLoaded.Validate("build"); err != nil {
+		t.Fatalf("expected loaded global config to validate cleanly: %v", err)
 	}
 }
 
