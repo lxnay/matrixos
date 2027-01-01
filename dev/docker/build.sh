@@ -192,6 +192,9 @@ main() {
     if [ -n "${MATRIXOS_ENABLE_SEND_MAIL:-}" ]; then
         env_args+=(-e "MATRIXOS_ENABLE_SEND_MAIL=${MATRIXOS_ENABLE_SEND_MAIL}")
     fi
+    if [ -n "${SEEDER_DATE_CADENCE:-}" ]; then
+        env_args+=(-e "SEEDER_DATE_CADENCE=${SEEDER_DATE_CADENCE}")
+    fi
 
     local run_args=(compose "${compose_args[@]}" run --rm)
     if [ "${#env_args[@]}" -gt 0 ]; then

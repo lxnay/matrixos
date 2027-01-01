@@ -272,3 +272,18 @@ EOF
     [ "$status" -eq 0 ]
     [ "$output" = "compose -f ${EXPECTED_COMPOSE} run --rm matrixos-builder ./dev/build.sh all" ]
 }
+
+@test "docker/build.sh forwards SEEDER_DATE_CADENCE when non-empty" {
+    run env MATRIXOS_DOCKER_MEMORY=0 MATRIXOS_DOCKER_CPUS=0 \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        SEEDER_DATE_CADENCE=subdaily \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all
+    [ "$status" -eq 0 ]
+    [ "$output" = "compose -f ${EXPECTED_COMPOSE} run --rm -e SEEDER_DATE_CADENCE=subdaily matrixos-builder ./dev/build.sh all" ]
+
+    run env -u SEEDER_DATE_CADENCE MATRIXOS_DOCKER_MEMORY=0 MATRIXOS_DOCKER_CPUS=0 \
+        PATH="${STUB_BIN}:${PATH}" VECTOR_CMD="${STUB_BIN}/vector-noop" \
+        bash "${BATS_TEST_DIRNAME}/build.sh" all
+    [ "$status" -eq 0 ]
+    [ "$output" = "compose -f ${EXPECTED_COMPOSE} run --rm matrixos-builder ./dev/build.sh all" ]
+}
