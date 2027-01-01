@@ -326,6 +326,12 @@ func (a *App) SaveConfigFile(cfg BuilderConfig) (string, error) {
 	return path, nil
 }
 
+// RenderSanitizedConfig returns a shareable INI config with secrets and
+// host-specific paths redacted.
+func (a *App) RenderSanitizedConfig(cfg BuilderConfig) (string, error) {
+	return RenderSanitizedConfig(cfg)
+}
+
 func launchDesktopOpen(target string) error {
 	if !strings.HasPrefix(target, "/") || strings.ContainsAny(target, "\x00\r\n") {
 		return fmt.Errorf("refusing unsafe desktop open target %q", target)

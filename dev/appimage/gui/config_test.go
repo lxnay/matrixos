@@ -1525,3 +1525,96 @@ func TestSessionConfigStripsEncryptionKeyAndUses0600(t *testing.T) {
 		t.Fatalf("unexpected loaded session config: %+v", loaded)
 	}
 }
+
+func TestRenderSanitizedConfig_RedactsSecretsAndHostPaths(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Encryption = true
+	cfg.EncryptionKey = "super-secret-luks"
+	cfg.LocalRepoPath = "/home/alice/repos/matrixos"
+	cfg.PrivateKeysDir = "/home/alice/private"
+	cfg.CustomDir = "/home/alice/custom-profile"
+	cfg.CacheDir = "/home/alice/.cache/matrixos"
+	cfg.OutputDir = "~/Downloads/matrixos-images"
+	cfg.BootSharedDir = "/home/alice/share"
+	cfg.GitRepo = "https://alice:ghp_secret@github.com/alice/matrixos.git"
+	cfg.OstreeRemoteUrl = "file:///home/alice/ostree/repo"
+	cfg.ExtraSections = map[string]map[string]string{
+		"Imager": {
+			"EncryptionKey": "leaked-extra-key",
+			"KeepFlag":      "yes",
+		},
+		"Custom": {
+			"ApiToken":   "tok_live_123",
+			"SecretVal":  "hunter2",
+			"HostPath":   "/opt/alice/tools",
+			"FileUri":    "file:///tmp/alice/local",
+			"MirrorUrl":  "https://user:pass@mirror.example.com/repo",
+			"SafeOption": "enabled",
+		},
+	}
+
+	rendered, err := RenderSanitizedConfig(cfg)
+	if err != nil {
+		t.Fatalf("RenderSanitizedConfig: %v", err)
+	}
+	for _, forbidden := range []string{
+		"super-secret-luks",
+		"leaked-extra-key",
+		"/home/alice",
+		"~/Downloads",
+		"ghp_secret",
+		"tok_live_123",
+		"hunter2",
+		"/opt/alice/tools",
+		"file:///tmp/alice/local",
+		"user:pass@",
+	} {
+		if strings.Contains(rendered, forbidden) {
+			t.Errorf("sanitized config leaked %q:\n%s", forbidden, rendered)
+		}
+	}
+	for _, want := range []string{
+		"# Sanitized for sharing:",
+		"GitRepo=https://github.com/alice/matrixos.git",
+		"CacheDir=out/appimage/cache",
+		"OutputDir=out/images",
+		"ApiToken=<redacted>",
+		"SecretVal=<redacted>",
+		"HostPath=<redacted-path>",
+		"FileUri=<redacted-path>",
+		"MirrorUrl=https://mirror.example.com/repo",
+		"SafeOption=enabled",
+		"KeepFlag=yes",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("sanitized config missing %q:\n%s", want, rendered)
+		}
+	}
+
+	// Caller map must remain untouched.
+	if cfg.ExtraSections["Custom"]["ApiToken"] != "tok_live_123" || cfg.EncryptionKey != "super-secret-luks" {
+		t.Fatal("SanitizeConfigForSharing mutated caller config")
+	}
+
+	// Output must load cleanly back through LoadConfig.
+	tmp := filepath.Join(t.TempDir(), "shared.conf")
+	if err := os.WriteFile(tmp, []byte(rendered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(tmp)
+	if err != nil {
+		t.Fatalf("LoadConfig on sanitized config failed: %v\n%s", err, rendered)
+	}
+	if loaded.EncryptionKey != "" || loaded.LocalRepoPath != "" || loaded.PrivateKeysDir != "" || loaded.CustomDir != "" || loaded.BootSharedDir != "" {
+		t.Fatalf("loaded sanitized config retained host/secret values: %+v", loaded)
+	}
+	if strings.Contains(rendered, "RemoteUrl=") {
+		t.Fatalf("sanitized config should omit cleared file:// OstreeRemoteUrl:\n%s", rendered)
+	}
+	if loaded.OstreeRemoteUrl != DefaultConfig().OstreeRemoteUrl {
+		t.Fatalf("expected default OstreeRemoteUrl after clearing file://, got %q", loaded.OstreeRemoteUrl)
+	}
+	if loaded.CacheDir != "out/appimage/cache" || loaded.OutputDir != "out/images" {
+		t.Fatalf("unexpected fallback CacheDir/OutputDir: %q / %q", loaded.CacheDir, loaded.OutputDir)
+	}
+}

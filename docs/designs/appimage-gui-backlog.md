@@ -18,11 +18,11 @@ Tickable checklist of GUI pipeline gaps and planned improvements.
 - [x] **#12 — Multi-image / SHA-256 & GPG verification UX** (`2ed2e5a`, `c505383`): **Verify** button in Flash tab backed by canonical `filesystems.VerifySha256` and isolated temp-homedir `gpg --verify` against repo `pubkeys/`.
 - [x] **#13 — Key generation & public SecureBoot cert export** (`f513b0d`, `c505383`): **Generate Keys…** terminal launcher (`private/make.sh` or bootstrap guide) and public-only **Export MOK/KEK Certs…** using `config.RebasePrivateRepoPath` (refusing `.key` and `PRIVATE KEY` headers).
 - [x] **#14 — Post-build desktop notifications** (`c505383`): Best-effort `notify-send` alert on Build, Flash, and Convert completion when the window is unfocused.
+- [x] **#15 — Reproducible config sharing**: **Share Config** button in the topbar copies a sanitized INI profile via `RenderSanitizedConfig` (sharing `renderPortableConfig` with `SaveConfig`/`SaveSessionConfig`), redacting `EncryptionKey`, URL credentials, host-specific paths, and sensitive `ExtraSections` keys.
 - [x] **Agent Skill static lint & AGENTS.md sync rule** (`3aad3ca`): `dev/skills_test.bats` (run by `./dev/test.sh`), Hard Rule 9 in `AGENTS.md`, and on-demand agent-as-judge procedure in `.agents/references/review-and-verification.md`.
 
 ## Deferred
 
-- [ ] **#15 — Reproducible config sharing**: Copy/export a sanitized config (redacting `EncryptionKey` and host-specific absolute paths) for bug reports or sharing.
 - [ ] **Automated Agent Skill Judge Harness**: Scripted CI runner for the on-demand agent-performs-skill + judge-agent evaluation (procedure documented in `.agents/references/review-and-verification.md`).
 
 ## Dropped

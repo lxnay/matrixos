@@ -26,7 +26,9 @@ chmod +x matrixOS-Builder-x86_64.AppImage
   pull and flavor/variant ref filtering (`--only-releases`,
   `--include-full-branches`), **graceful Stop / Force Stop** preserving
   `Resume seeders`, **session persistence & lossless INI round-trip** (`0600`,
-  stripping `EncryptionKey`), graphical Stage 0 RAM & vCPU sliders (defaulting
+  stripping `EncryptionKey`), **Share Config** (copies a sanitized INI profile
+  redacting `EncryptionKey`, URL credentials, and host-specific paths),
+  graphical Stage 0 RAM & vCPU sliders (defaulting
   to **1/2 of currently available host RAM** and **1/2 of host CPUs**,
   saved/loaded in `[AppImage]` of your `.ini` profile), automatic **Variants**
   detection/selection (hidden when none exist; supports including or excluding

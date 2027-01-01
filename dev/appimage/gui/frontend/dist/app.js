@@ -2165,6 +2165,18 @@
       }
     });
 
+    $("btn-share").addEventListener("click", async () => {
+      const btn = $("btn-share");
+      try {
+        const text = await goApp().RenderSanitizedConfig(readForm());
+        await copyText(text, $("terminal"), "Sanitized config (EncryptionKey and host paths redacted)");
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = "Share Config"; }, 1500);
+      } catch (err) {
+        appendLineTo($("terminal"), `[error] Share failed: ${err}`);
+      }
+    });
+
     const launchStage0 = async (action, cfg, fn) => {
       if (buildRunning || cleanRunning) return;
       saveSessionNow();

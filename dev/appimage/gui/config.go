@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1469,13 +1470,105 @@ func SaveConfig(path string, cfg BuilderConfig) error {
 	return saveConfig(path, cfg, false, false)
 }
 
-func saveConfig(path string, cfg BuilderConfig, allowEmptyEncKey, forcePrivateMode bool) error {
+func isHostLocalPath(s string) bool {
+	t := strings.TrimSpace(s)
+	return filepath.IsAbs(t) || t == "~" || strings.HasPrefix(t, "~/")
+}
+
+func sanitizeURLForSharing(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "file":
+		return ""
+	case "http", "https", "git", "ssh":
+		u.User = nil
+		return u.String()
+	default:
+		return trimmed
+	}
+}
+
+func isSensitiveConfigKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, needle := range []string{"key", "secret", "token", "password", "passphrase"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeConfigForSharing returns a deep copy of cfg with EncryptionKey,
+// host-specific paths, URL credentials, and sensitive ExtraSections entries redacted.
+func SanitizeConfigForSharing(cfg BuilderConfig) BuilderConfig {
+	out := cfg
+	out.EncryptionKey = ""
+	out.LocalRepoPath = ""
+	out.PrivateKeysDir = ""
+	out.BootSharedDir = ""
+	if isHostLocalPath(out.CustomDir) {
+		out.CustomDir = ""
+	}
+	if isHostLocalPath(out.CacheDir) {
+		out.CacheDir = "out/appimage/cache"
+	}
+	if isHostLocalPath(out.OutputDir) {
+		out.OutputDir = "out/images"
+	}
+	out.GitRepo = sanitizeURLForSharing(out.GitRepo)
+	out.OstreeRemoteUrl = sanitizeURLForSharing(out.OstreeRemoteUrl)
+	if cfg.ExtraPackages != nil {
+		out.ExtraPackages = make(map[string]string, len(cfg.ExtraPackages))
+		for k, v := range cfg.ExtraPackages {
+			out.ExtraPackages[k] = v
+		}
+	}
+	if cfg.ExtraSections != nil {
+		out.ExtraSections = make(map[string]map[string]string, len(cfg.ExtraSections))
+		for sec, kv := range cfg.ExtraSections {
+			copied := make(map[string]string, len(kv))
+			for k, v := range kv {
+				if sec == "Imager" && k == "EncryptionKey" {
+					continue
+				}
+				switch {
+				case v != "" && isSensitiveConfigKey(k):
+					copied[k] = "<redacted>"
+				case isHostLocalPath(v) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "file://"):
+					copied[k] = "<redacted-path>"
+				default:
+					if u, err := url.Parse(strings.TrimSpace(v)); err == nil && u.User != nil {
+						scheme := strings.ToLower(u.Scheme)
+						if scheme == "http" || scheme == "https" || scheme == "git" || scheme == "ssh" {
+							u.User = nil
+							v = u.String()
+						}
+					}
+					copied[k] = v
+				}
+			}
+			if len(copied) > 0 {
+				out.ExtraSections[sec] = copied
+			}
+		}
+	}
+	return out
+}
+
+func renderPortableConfig(cfg BuilderConfig, allowEmptyEncKey bool) (string, error) {
 	if err := cfg.validate("build", allowEmptyEncKey); err != nil {
-		return err
+		return "", err
 	}
 	dropIn, err := renderDropInConf(cfg, allowEmptyEncKey)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var b strings.Builder
 	b.WriteString(dropIn)
@@ -1546,7 +1639,7 @@ func saveConfig(path string, cfg BuilderConfig, allowEmptyEncKey, forcePrivateMo
 	fmt.Fprintf(&b, "BootPersistWrites=%t\n", cfg.BootPersistWrites)
 	cacheMode, err := normalizeDiskCacheMode(cfg.DiskCacheMode)
 	if err != nil {
-		return err
+		return "", err
 	}
 	fmt.Fprintf(&b, "DiskSizeGiB=%d\n", cfg.DiskSizeGiB)
 	fmt.Fprintf(&b, "DiskCacheMode=%s\n", cacheMode)
@@ -1554,6 +1647,24 @@ func saveConfig(path string, cfg BuilderConfig, allowEmptyEncKey, forcePrivateMo
 	fmt.Fprintf(&b, "CacheDir=%s\n", cfg.CacheDir)
 	fmt.Fprintf(&b, "OutputDir=%s\n", cfg.OutputDir)
 	writeSortedKeys(&b, cfg.ExtraSections["AppImage"])
+	return b.String(), nil
+}
+
+// RenderSanitizedConfig renders a portable INI profile safe for sharing in bug
+// reports (redacting EncryptionKey, credentials, and host-specific paths).
+func RenderSanitizedConfig(cfg BuilderConfig) (string, error) {
+	body, err := renderPortableConfig(SanitizeConfigForSharing(cfg), true)
+	if err != nil {
+		return "", err
+	}
+	return "# Sanitized for sharing: EncryptionKey and host-specific paths redacted.\n" + body, nil
+}
+
+func saveConfig(path string, cfg BuilderConfig, allowEmptyEncKey, forcePrivateMode bool) error {
+	content, err := renderPortableConfig(cfg, allowEmptyEncKey)
+	if err != nil {
+		return err
+	}
 
 	mode := os.FileMode(0o644)
 	if forcePrivateMode || cfg.EncryptionKey != "" {
@@ -1576,7 +1687,7 @@ func saveConfig(path string, cfg BuilderConfig, allowEmptyEncKey, forcePrivateMo
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if _, err := tmp.WriteString(b.String()); err != nil {
+	if _, err := tmp.WriteString(content); err != nil {
 		_ = tmp.Close()
 		return err
 	}
