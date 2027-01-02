@@ -103,6 +103,11 @@ func (c *SeedsCleaner) Run() error {
 		return err
 	}
 
+	preferSubdaily, err := c.preferSubdaily()
+	if err != nil {
+		return err
+	}
+
 	var markedForRemoval []string
 
 	for _, info := range infos {
@@ -158,7 +163,7 @@ func (c *SeedsCleaner) Run() error {
 			continue
 		}
 
-		sortedChrootDirs := sortChrootDirs(consideredDirs, c.preferSubdaily())
+		sortedChrootDirs := sortChrootDirs(consideredDirs, preferSubdaily)
 		for _, chrootDir := range sortedChrootDirs {
 			fmt.Fprintf(c.stdout, "[%s|sorted] Dir: %s\n", info.Name, chrootDir)
 		}

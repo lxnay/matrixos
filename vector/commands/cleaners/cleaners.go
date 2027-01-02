@@ -75,12 +75,18 @@ func (c *baseCleaner) isDryRunKey(key string) (bool, error) {
 	return val == "true", nil
 }
 
-func (c *baseCleaner) preferSubdaily() bool {
+func (c *baseCleaner) preferSubdaily() (bool, error) {
 	if c.cfg == nil {
-		return false
+		return false, nil
 	}
 	cadence, err := seeder.NewSeederConfig(c.cfg).SeedsVersioningCadence()
-	return err == nil && cadence == "subdaily"
+	if err != nil {
+		if errors.Is(err, seeder.ErrInvalidSeedsVersioningCadence) {
+			return false, err
+		}
+		return false, nil
+	}
+	return cadence == "subdaily", nil
 }
 
 func deletePaths(paths []string, stdout, stderr io.Writer) error {

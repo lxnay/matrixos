@@ -1,6 +1,7 @@
 package seeder
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -388,6 +389,9 @@ func (s *Seeder) GitRepo() (string, error) {
 	return s.configItem("matrixOS.GitRepo")
 }
 
+// ErrInvalidSeedsVersioningCadence indicates an unsupported Seeder.SeedsVersioningCadence value.
+var ErrInvalidSeedsVersioningCadence = errors.New("invalid Seeder.SeedsVersioningCadence")
+
 // ValidateSeedsVersioningCadence checks that v is a supported seed versioning cadence.
 func ValidateSeedsVersioningCadence(v string) error {
 	switch v {
@@ -395,7 +399,8 @@ func ValidateSeedsVersioningCadence(v string) error {
 		return nil
 	default:
 		return fmt.Errorf(
-			"invalid Seeder.SeedsVersioningCadence %q: must be daily, subdaily, weekly, or monthly", v,
+			"%w %q: must be daily, subdaily, weekly, or monthly",
+			ErrInvalidSeedsVersioningCadence, v,
 		)
 	}
 }

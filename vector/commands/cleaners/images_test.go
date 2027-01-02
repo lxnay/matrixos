@@ -336,4 +336,34 @@ func TestImagesCleaner_SubdailyRetention(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("InvalidCadenceFailsClosed", func(t *testing.T) {
+		imgDir := t.TempDir()
+		for _, name := range []string{
+			"matrixos_test-20270101.img.zst",
+			"matrixos_test-20270101.01.img.zst",
+		} {
+			if err := os.WriteFile(filepath.Join(imgDir, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := &config.MockConfig{Items: map[string][]string{
+			"Imager.ImagesDir":                {imgDir},
+			"ImagesCleaner.MinAmountOfImages": {"1"},
+			"ImagesCleaner.DryRun":            {"false"},
+			"Seeder.SeedsVersioningCadence":   {"sub-daily"},
+		}}
+		cleaner := &ImagesCleaner{}
+		if err := cleaner.Init(cfg, os.Stdout, os.Stderr); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleaner.Run(); err == nil {
+			t.Fatal("expected error for invalid Seeder.SeedsVersioningCadence")
+		}
+		for _, keep := range []string{"matrixos_test-20270101.img.zst", "matrixos_test-20270101.01.img.zst"} {
+			if _, err := os.Stat(filepath.Join(imgDir, keep)); err != nil {
+				t.Errorf("expected image %s to be preserved on config error: %v", keep, err)
+			}
+		}
+	})
 }

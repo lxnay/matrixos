@@ -115,6 +115,11 @@ func (c *ImagesCleaner) Run() error {
 		return err
 	}
 
+	preferSubdaily, err := c.preferSubdaily()
+	if err != nil {
+		return err
+	}
+
 	fmt.Fprintf(c.stdout, "Cleaning old images from %s ...\n", imgDir)
 
 	regex, err := regexp.Compile(ImageFileNamePattern)
@@ -171,7 +176,6 @@ func (c *ImagesCleaner) Run() error {
 		}
 
 		// Sort dates by newest to oldest!
-		preferSubdaily := c.preferSubdaily()
 		slices.SortFunc(dates, func(a, b string) int {
 			return compareDateVersion(b, a, preferSubdaily)
 		})
