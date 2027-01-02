@@ -194,9 +194,13 @@ func TestCleanRootfs_HappyPath(t *testing.T) {
 		"var/lib/systemd/coredump/junk",
 		"var/tmp/portage/junk",
 		"usr/include",
+		"matrixos/.git/objects",
+		"matrixos/conf",
 	} {
 		os.MkdirAll(filepath.Join(imageDir, d), 0o755)
 	}
+	os.WriteFile(filepath.Join(imageDir, "matrixos/.git/HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+	os.WriteFile(filepath.Join(imageDir, "matrixos/conf/matrixos.conf"), []byte("[matrixOS]\n"), 0o644)
 	// Create files that should be removed.
 	for _, f := range []string{
 		"etc/resolv.conf",
@@ -256,6 +260,14 @@ func TestCleanRootfs_HappyPath(t *testing.T) {
 	// Verify /etc/resolv.conf was removed.
 	if _, err := os.Stat(filepath.Join(imageDir, "etc/resolv.conf")); !os.IsNotExist(err) {
 		t.Error("etc/resolv.conf should have been removed")
+	}
+
+	// Verify /matrixos/.git was removed while keeping /matrixos itself intact.
+	if _, err := os.Stat(filepath.Join(imageDir, "matrixos/.git")); !os.IsNotExist(err) {
+		t.Error("matrixos/.git should have been removed")
+	}
+	if _, err := os.Stat(filepath.Join(imageDir, "matrixos/conf/matrixos.conf")); err != nil {
+		t.Errorf("matrixos/conf/matrixos.conf should be preserved: %v", err)
 	}
 
 	// Verify Portage directory was created.
@@ -609,6 +621,76 @@ func TestPostCleanShrink_DisablesMergeSyncFeature(t *testing.T) {
 	for _, flag := range []string{"--depclean", "--with-bdeps=n", "--complete-graph"} {
 		if !strings.Contains(joined, flag+"\n") {
 			t.Fatalf("expected PostCleanShrink chroot args to contain %q, got %q", flag, gotArgs)
+		}
+	}
+}
+
+func TestPostCleanShrink_StripsDocsAndDevMetadataPreservingManPages(t *testing.T) {
+	mockMountSyscalls(t)
+
+	imageDir := t.TempDir()
+	devDir := t.TempDir()
+	initDir := filepath.Join(devDir, "build", "init")
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(initDir, "init.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// Create directories/files that must be removed or emptied.
+	removed := []string{
+		"usr/include/foo.h",
+		"usr/share/doc/pkg/README",
+		"usr/share/gtk-doc/html/index.html",
+		"usr/share/info/coreutils.info",
+		"usr/share/gir-1.0/Gtk-4.0.gir",
+		"usr/lib/pkgconfig/foo.pc",
+		"usr/lib64/pkgconfig/bar.pc",
+		"usr/share/pkgconfig/baz.pc",
+	}
+	// Create runtime files and man pages that must survive.
+	preserved := []string{
+		"usr/share/man/man1/ls.1.gz",
+		"usr/lib64/girepository-1.0/Gtk-4.0.typelib",
+		"usr/lib64/libfoo.so.1",
+	}
+	for _, rel := range append(append([]string(nil), removed...), preserved...) {
+		p := filepath.Join(imageDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := &config.MockConfig{
+		Items: map[string][]string{"matrixOS.Root": {devDir}},
+		Bools: map[string]bool{},
+	}
+	qa, _ := validation.New(cfg)
+	r := &Releaser{
+		ReleaserConfig: &ReleaserConfig{cfg: cfg},
+		ostree:         &ostree.MockOstree{},
+		chrootRunner:   runner.ChrootRunFunc(func(c *runner.ChrootCmd) error { return nil }),
+		qa:             qa,
+		imageDir:       imageDir,
+	}
+	r.SetStdout(&bytes.Buffer{})
+	r.SetStderr(&bytes.Buffer{})
+
+	if err := r.PostCleanShrink(); err != nil {
+		t.Fatalf("PostCleanShrink: %v", err)
+	}
+	for _, rel := range removed {
+		if _, err := os.Stat(filepath.Join(imageDir, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s should have been removed by PostCleanShrink", rel)
+		}
+	}
+	for _, rel := range preserved {
+		if _, err := os.Stat(filepath.Join(imageDir, rel)); err != nil {
+			t.Errorf("%s should have been preserved by PostCleanShrink: %v", rel, err)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"matrixos/vector/lib/filesystems"
 	"matrixos/vector/lib/worker"
@@ -58,6 +59,22 @@ func (r *Releaser) CleanRootfs() error {
 		defaultPrivPath,
 		"/var/lib/sbctl/keys",
 		"/var/tmp/ostree-gpg-private",
+	}
+
+	// Remove .git from the chroot dev toolkit copy (default /matrixos/.git)
+	// before releasing so git history does not bloat every OSTree image while
+	// keeping the rest of /matrixos intact.
+	defaultRoot := "/matrixos"
+	if v, err := r.cfg.GetItem("matrixOS.DefaultRoot"); err == nil && strings.TrimSpace(v) != "" {
+		defaultRoot = strings.TrimSpace(v)
+	}
+	if filepath.Clean("/"+defaultRoot) != "/" {
+		devGitRel := filepath.Join(defaultRoot, ".git")
+		canonRoot := filesystems.CanonicalPath(r.imageDir)
+		canonDevGit := filesystems.CanonicalPath(filepath.Join(r.imageDir, devGitRel))
+		if canonRoot != "" && filesystems.IsSubpathOrEqual(canonRoot, canonDevGit) && canonDevGit != canonRoot {
+			removeDirs = append(removeDirs, devGitRel)
+		}
 	}
 
 	emptyDirs := []string{
@@ -160,9 +177,17 @@ func (r *Releaser) PostCleanShrink() error {
 		return err
 	}
 
-	removeDirs := []string{"/usr/include"}
+	removeDirs := []string{
+		"/usr/include",
+		"/usr/share/doc",
+		"/usr/share/gtk-doc",
+		"/usr/share/info",
+		"/usr/share/gir-1.0",
+	}
 	emptyDirs := []string{
 		"/usr/lib/pkgconfig",
+		"/usr/lib64/pkgconfig",
+		"/usr/share/pkgconfig",
 		"/var/db/repos",
 		"/usr/src",
 	}
