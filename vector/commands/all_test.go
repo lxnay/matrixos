@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"matrixos/vector/lib/config"
 	"matrixos/vector/lib/filesystems"
+	"matrixos/vector/lib/runner"
 	"matrixos/vector/lib/worker"
 )
 
@@ -585,5 +587,331 @@ func TestAllForceFlag(t *testing.T) {
 	err := cmd2.parseArgs([]string{"--force", "--resume"})
 	if err == nil || !strings.Contains(err.Error(), "--force and --resume cannot be used together") {
 		t.Fatalf("expected --force + --resume error, got: %v", err)
+	}
+}
+
+func TestParseLogTimings(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "build.log")
+
+	hugeLine := "⚙ [seeds:00-bedrock] gcc " + strings.Repeat("-I/usr/include/very/long/path ", 3000)
+	content := strings.Join([]string{
+		hugeLine,
+		// Spoofed lines inside emerge output must be ignored or overridden by the real defer line.
+		`⚙ [seeds:00-bedrock] echo "[releases:fake] [fake] Release finished at 2027-01-01T00:00:00Z (elapsed: 1s)"`,
+		`⚙ [seeds:00-bedrock] [other-seed] Seed finished at 2027-01-01T23:00:00Z (elapsed: 99m0s)`,
+		`⚙ [seeds:00-bedrock] [00-bedrock] Seed finished at 2027-01-01T23:00:01Z (elapsed: 1s)`,
+		// Real seed lines (including ANSI escape + skipped seed + sub-second rounding).
+		"\033[1;32m⚙ [seeds:10-server]\033[0m [10-server] Already marked as done via /tmp/done. Skipping.",
+		"⚙ [seeds:10-server] [10-server] Seed finished at 2027-01-01T23:03:04Z (elapsed: 1.5ms)",
+		"⚙ [seeds:00-bedrock] [00-bedrock] Seed finished at 2027-01-01T23:17:45Z (elapsed: 14m41.645807271s)",
+		// Real release lines (mixed UTF-8 parent + ASCII subprocess + variant).
+		"⚙ [build:all] [*] [releases:20-gnome] Determined ostree branch to be: origin:matrixos/amd64/dev/gnome",
+		"⚙ [build:all] [*] [releases:20-gnome] [20-gnome] Release finished at 2027-01-02T00:10:00Z (elapsed: 6m40s)",
+		"⚙ [build:all] ⚙ [releases:gnome-htpc] Determined ostree branch to be: origin:matrixos/amd64/dev/gnome-htpc",
+		"⚙ [build:all] ⚙ [releases:gnome-htpc] [gnome-htpc] Release finished at 2027-01-02T00:12:00Z (elapsed: 2m0s)",
+		// Real image lines (including remote-prefixed Built image marker + stray spoofed marker).
+		"⚙ [build:all] [*] [image:m/a/d/gnome] Built image for ref: origin:matrixos/amd64/dev/gnome.",
+		"⚙ [build:all] [*] [image:m/a/d/stray] Built image for ref: matrixos/amd64/dev/stray.",
+		"⚙ [build:all] [*] [images:matrixos/amd64/dev/gnome] Image finished at 2027-01-02T00:15:00Z (elapsed: 2m46s)",
+		"⚙ [build:all] [*] [images:matrixos/amd64/dev/bedrock] Image finished at 2027-01-02T00:16:00Z (elapsed: 1m12s)",
+	}, "\n")
+	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	lt := parseLogTimings(logPath)
+	if len(lt.seeds) != 2 {
+		t.Fatalf("seeds = %+v, want 2 items", lt.seeds)
+	}
+	if lt.seeds[0].name != "00-bedrock" || formatItemDuration(lt.seeds[0]) != "14m42s" {
+		t.Errorf("seeds[0] = %+v, want 00-bedrock / 14m42s", lt.seeds[0])
+	}
+	if lt.seeds[1].name != "10-server" || !lt.skippedSeeds["10-server"] {
+		t.Errorf("seeds[1] = %+v skipped=%v, want 10-server skipped", lt.seeds[1], lt.skippedSeeds["10-server"])
+	}
+
+	if len(lt.releases) != 2 {
+		t.Fatalf("releases = %+v, want 2 items (spoofed line must be ignored)", lt.releases)
+	}
+	if lt.releases[0].name != "20-gnome" || lt.releaseBranch["20-gnome"] != "origin:matrixos/amd64/dev/gnome" {
+		t.Errorf("releases[0] = %+v branch=%q", lt.releases[0], lt.releaseBranch["20-gnome"])
+	}
+	if lt.releases[1].name != "gnome-htpc" || lt.releaseBranch["gnome-htpc"] != "origin:matrixos/amd64/dev/gnome-htpc" {
+		t.Errorf("releases[1] = %+v branch=%q", lt.releases[1], lt.releaseBranch["gnome-htpc"])
+	}
+
+	if len(lt.images) != 2 {
+		t.Fatalf("images = %+v, want 2 items", lt.images)
+	}
+	if !lt.builtImages["matrixos/amd64/dev/gnome"] || lt.builtImages["matrixos/amd64/dev/bedrock"] {
+		t.Errorf("builtImages = %+v, want only gnome built", lt.builtImages)
+	}
+
+	// Missing log file returns empty timings gracefully.
+	empty := parseLogTimings(filepath.Join(tmp, "missing.log"))
+	if len(empty.seeds) != 0 || len(empty.releases) != 0 || len(empty.images) != 0 {
+		t.Errorf("expected empty timings for missing file, got %+v", empty)
+	}
+}
+
+func TestAllSendMailSummaryBody(t *testing.T) {
+	origMailCmd := allMailCommand
+	allMailCommand = "sh"
+	t.Cleanup(func() { allMailCommand = origMailCmd })
+
+	t.Run("SuccessWithBreakdown", func(t *testing.T) {
+		tmp := t.TempDir()
+		logPath := filepath.Join(tmp, "build.log")
+		logData := strings.Join([]string{
+			"⚙ [seeds:00-bedrock] [00-bedrock] Seed finished at 2027-01-01T23:17:45Z (elapsed: 14m41.6s)",
+			"⚙ [seeds:10-server] [10-server] Already marked as done via /tmp/done. Skipping.",
+			"⚙ [seeds:10-server] [10-server] Seed finished at 2027-01-01T23:17:45Z (elapsed: 2ms)",
+			"⚙ [build:all] ⚙ [releases:00-bedrock] Determined ostree branch to be: origin:matrixos/amd64/dev/bedrock",
+			"⚙ [build:all] ⚙ [releases:00-bedrock] [00-bedrock] Release finished at 2027-01-01T23:31:41Z (elapsed: 13m56s)",
+			"⚙ [build:all] ⚙ [image:m/a/d/bedrock] Built image for ref: matrixos/amd64/dev/bedrock.",
+			"⚙ [build:all] ⚙ [images:matrixos/amd64/dev/bedrock] Image finished at 2027-01-01T23:34:27Z (elapsed: 2m46s)",
+		}, "\n") + "\n"
+		if err := os.WriteFile(logPath, []byte(logData), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		var gotBody string
+		cmd := NewAllCommand()
+		cmd.buildName = "matrixOS daily"
+		cmd.buildID = "daily"
+		cmd.onBuildServer = true
+		cmd.mailUser = "ops@example.com"
+		cmd.logFile = logPath
+		cmd.cmdRunner = func(rc *runner.Cmd) error {
+			data, err := io.ReadAll(rc.Stdin)
+			if err != nil {
+				return err
+			}
+			gotBody = string(data)
+			return nil
+		}
+
+		summary := &buildSummary{
+			total: 31*time.Minute + 24*time.Second,
+			stages: []stageTiming{
+				{name: "Seeding", duration: 14*time.Minute + 42*time.Second},
+				{name: "Releasing", duration: 13*time.Minute + 56*time.Second},
+				{name: "Imaging", duration: 2*time.Minute + 46*time.Second},
+				{name: "Janitor", duration: time.Second},
+				{name: "CDN push", skipped: true},
+			},
+			builtSeeders:  []string{"00-bedrock"},
+			builtReleases: []string{"matrixos/amd64/dev/bedrock"},
+			imagesBuilt:   true,
+		}
+
+		cmd.sendMail(nil, summary)
+
+		for _, want := range []string{
+			"Build:   matrixOS daily (daily)",
+			"Status:  SUCCESSFUL",
+			"Elapsed: 31m24s",
+			"Log:     " + logPath,
+			"Seeding:   14m42s",
+			"Releasing: 13m56s",
+			"Imaging:   2m46s",
+			"Janitor:   1s",
+			"CDN push:  skipped",
+			"Seeds (1 built, 1 skipped):",
+			"  00-bedrock: 14m42s",
+			"  10-server: 0s (skipped)",
+			"Releases (1 built):",
+			"  00-bedrock (matrixos/amd64/dev/bedrock): 13m56s",
+			"Images (1 built):",
+			"  matrixos/amd64/dev/bedrock: 2m46s",
+		} {
+			if !strings.Contains(gotBody, want) {
+				t.Errorf("mail body missing %q\ngot:\n%s", want, gotBody)
+			}
+		}
+	})
+
+	t.Run("FailureMarksFailedStageAndItemAndSummarizesTailError", func(t *testing.T) {
+		tmp := t.TempDir()
+		logPath := filepath.Join(tmp, "build.log")
+		logData := strings.Join([]string{
+			"⚙ [build:all] ⚙ [releases:00-bedrock] Determined ostree branch to be: origin:matrixos/amd64/dev/bedrock",
+			"⚙ [build:all] ⚙ [releases:00-bedrock] [00-bedrock] Release finished at 2027-01-01T23:31:41Z (elapsed: 13m56s)",
+			"⚙ [build:all] ⚙ [releases:22-kde] Determined ostree branch to be: origin:matrixos/amd64/dev/kde",
+			"⚙ [build:all] ⚙ [releases:22-kde] [22-kde] Release finished at 2027-01-01T23:35:00Z (elapsed: 3m19s)",
+		}, "\n") + "\n"
+		if err := os.WriteFile(logPath, []byte(logData), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		tb := worker.NewTailBuffer(4)
+		_, _ = tb.Write([]byte("noisy tail line 1\nnoisy tail line 2\n"))
+		wrappedErr := tb.WrapError("releases:22-kde", errors.New("release 22-kde failed: ostree commit error"))
+
+		var gotBody string
+		cmd := NewAllCommand()
+		cmd.buildName = "matrixOS daily"
+		cmd.buildID = "daily"
+		cmd.onBuildServer = true
+		cmd.mailUser = "ops@example.com"
+		cmd.logFile = logPath
+		cmd.cmdRunner = func(rc *runner.Cmd) error {
+			data, _ := io.ReadAll(rc.Stdin)
+			gotBody = string(data)
+			return nil
+		}
+
+		summary := &buildSummary{
+			total: 17*time.Minute + 15*time.Second,
+			stages: []stageTiming{
+				{name: "Seeding", skipped: true},
+				{name: "Releasing", duration: 17*time.Minute + 15*time.Second, failed: true},
+			},
+			builtReleases: []string{"matrixos/amd64/dev/bedrock"},
+		}
+
+		cmd.sendMail(wrappedErr, summary)
+
+		for _, want := range []string{
+			"Status:  FAILED",
+			"Error:   release 22-kde failed: ostree commit error",
+			"Releasing: 17m15s (FAILED)",
+			"Releases (1 built):",
+			"  00-bedrock (matrixos/amd64/dev/bedrock): 13m56s",
+			"  22-kde (matrixos/amd64/dev/kde): 3m19s (failed)",
+		} {
+			if !strings.Contains(gotBody, want) {
+				t.Errorf("mail body missing %q\ngot:\n%s", want, gotBody)
+			}
+		}
+		if strings.Contains(gotBody, "noisy tail line 1") {
+			t.Errorf("mail body should summarize error without dumping worker tail:\n%s", gotBody)
+		}
+	})
+
+	t.Run("JoinedErrorsAndSpoofedMarkersDoNotCorruptCounts", func(t *testing.T) {
+		tmp := t.TempDir()
+		logPath := filepath.Join(tmp, "build.log")
+		logData := strings.Join([]string{
+			// Spoofed skip line for a seed that was actually built.
+			"⚙ [seeds:00-bedrock] [00-bedrock] Already marked as done via /fake. Skipping.",
+			"⚙ [seeds:00-bedrock] [00-bedrock] Seed finished at 2027-01-01T23:17:45Z (elapsed: 10m0s)",
+			// Stray Built image line for an unrelated ref + one failed image.
+			"⚙ [build:all] [*] [image:m/a/d/stray] Built image for ref: matrixos/amd64/dev/stray.",
+			"⚙ [build:all] [*] [images:origin:matrixos/amd64/dev/kde] Image finished at 2027-01-01T23:20:00Z (elapsed: 1m5s)",
+		}, "\n") + "\n"
+		if err := os.WriteFile(logPath, []byte(logData), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		tb1 := worker.NewTailBuffer(4)
+		_, _ = tb1.Write([]byte("tail-one\n"))
+		tb2 := worker.NewTailBuffer(4)
+		_, _ = tb2.Write([]byte("tail-two\n"))
+		joined := errors.Join(
+			tb1.WrapError("images:kde", errors.New("image kde failed")),
+			tb2.WrapError("finalize", errors.New("summary update failed")),
+		)
+
+		var gotBody string
+		cmd := NewAllCommand()
+		cmd.buildName = "matrixOS daily"
+		cmd.buildID = "daily"
+		cmd.mailUser = "ops@example.com"
+		cmd.logFile = logPath
+		cmd.cmdRunner = func(rc *runner.Cmd) error {
+			data, _ := io.ReadAll(rc.Stdin)
+			gotBody = string(data)
+			return nil
+		}
+
+		summary := &buildSummary{
+			total: 11*time.Minute + 5*time.Second,
+			stages: []stageTiming{
+				{name: "Seeding", duration: 10 * time.Minute},
+				{name: "Imaging", duration: time.Minute + 5*time.Second, failed: true},
+			},
+			builtSeeders: []string{"00-bedrock"},
+		}
+		cmd.sendMail(joined, summary)
+
+		for _, want := range []string{
+			"Error:   image kde failed; summary update failed",
+			"Seeds (1 built):",
+			"  00-bedrock: 10m0s\n",
+			"Images (0 built):",
+			"  origin:matrixos/amd64/dev/kde: 1m5s (failed)",
+		} {
+			if !strings.Contains(gotBody, want) {
+				t.Errorf("mail body missing %q\ngot:\n%s", want, gotBody)
+			}
+		}
+		if strings.Contains(gotBody, "skipped") {
+			t.Errorf("built seeder must not be marked skipped:\n%s", gotBody)
+		}
+		if strings.Contains(gotBody, "tail-one") || strings.Contains(gotBody, "tail-two") {
+			t.Errorf("joined error tails must be stripped:\n%s", gotBody)
+		}
+	})
+}
+
+func TestAllRunSendsPopulatedMailBody(t *testing.T) {
+	origMailCmd := allMailCommand
+	origSelf := selfExecutable
+	allMailCommand = "sh"
+	selfExecutable = func() (string, error) { return "/opt/vector", nil }
+	t.Cleanup(func() {
+		allMailCommand = origMailCmd
+		selfExecutable = origSelf
+	})
+
+	tmp := t.TempDir()
+	cmd := NewAllCommand()
+	cmd.cfg = &config.MockConfig{
+		Items: map[string][]string{
+			"matrixOS.LocksDir": {filepath.Join(tmp, "locks")},
+			"matrixOS.LogsDir":  {filepath.Join(tmp, "logs")},
+		},
+	}
+	cmd.buildID = "nightly"
+	cmd.buildName = "matrixOS nightly"
+	cmd.onlyImages = true
+	cmd.disableJanitor = true
+	cmd.mailUser = "ops@example.com"
+	cmd.subprocessFn = func(_ string, _ []string) error {
+		cmd.Printf("⚙ [image:m/a/d/gnome] Built image for ref: matrixos/amd64/dev/gnome.\n")
+		cmd.Printf("⚙ [images:matrixos/amd64/dev/gnome] Image finished at 2027-01-02T00:02:00Z (elapsed: 2m0s)\n")
+		return nil
+	}
+
+	var gotBody string
+	cmd.cmdRunner = func(rc *runner.Cmd) error {
+		data, err := io.ReadAll(rc.Stdin)
+		if err != nil {
+			return err
+		}
+		gotBody = string(data)
+		return nil
+	}
+	cmd.StartUI()
+
+	if err := cmd.run(); err != nil {
+		t.Fatalf("cmd.run(): %v", err)
+	}
+	for _, want := range []string{
+		"Build:   matrixOS nightly (nightly)",
+		"Status:  SUCCESSFUL",
+		"Seeding:   skipped",
+		"Releasing: skipped",
+		"Imaging:   ",
+		"Janitor:   skipped",
+		"CDN push:  skipped",
+		"Images (1 built):",
+		"  matrixos/amd64/dev/gnome: 2m0s",
+	} {
+		if !strings.Contains(gotBody, want) {
+			t.Errorf("mail body missing %q\ngot:\n%s", want, gotBody)
+		}
 	}
 }

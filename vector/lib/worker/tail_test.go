@@ -175,6 +175,34 @@ func TestTailErrorUnwrapAndSummary(t *testing.T) {
 	if msg != want {
 		t.Errorf("Error() =\n%q\nwant:\n%q", msg, want)
 	}
+
+	// Joined errors: SummaryError must preserve all sibling errors while stripping tails.
+	err2 := errors.New("finalize repo failed")
+	tb2 := NewTailBuffer(4)
+	fmt.Fprint(tb2, "gamma\n")
+	wrapped2 := tb2.WrapError("releases:22-kde", errors.New("ostree commit failed"))
+
+	joinedMixed := errors.Join(wrapped, err2)
+	sumMixed := SummaryError(joinedMixed)
+	if !errors.Is(sumMixed, sentinel) || !errors.Is(sumMixed, err2) {
+		t.Errorf("SummaryError(joinedMixed) = %v, want both %v and %v", sumMixed, sentinel, err2)
+	}
+	if strings.Contains(sumMixed.Error(), "alpha") {
+		t.Errorf("SummaryError(joinedMixed) leaked tail: %q", sumMixed.Error())
+	}
+
+	joinedTails := errors.Join(wrapped, wrapped2)
+	sumTails := SummaryError(joinedTails)
+	if !strings.Contains(sumTails.Error(), "exit status 1") || !strings.Contains(sumTails.Error(), "ostree commit failed") {
+		t.Errorf("SummaryError(joinedTails) = %q, want both underlying errors", sumTails.Error())
+	}
+	if strings.Contains(sumTails.Error(), "alpha") || strings.Contains(sumTails.Error(), "gamma") {
+		t.Errorf("SummaryError(joinedTails) leaked tail: %q", sumTails.Error())
+	}
+
+	if SummaryError(nil) != nil {
+		t.Error("SummaryError(nil) must return nil")
+	}
 }
 
 func TestTailBufferConcurrentWrites(t *testing.T) {

@@ -183,11 +183,31 @@ func (e *TailError) Error() string {
 }
 
 // SummaryError returns the underlying concise error without trailing worker
-// output when err wraps a *TailError; otherwise it returns err unchanged.
+// output when err wraps one or more *TailError values (including via
+// errors.Join); otherwise it returns err unchanged.
 func SummaryError(err error) error {
-	var te *TailError
-	if errors.As(err, &te) {
-		return te.Err
+	if err == nil {
+		return nil
 	}
-	return err
+	var te *TailError
+	if !errors.As(err, &te) {
+		return err
+	}
+	if direct, ok := err.(*TailError); ok {
+		return SummaryError(direct.Err)
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		subs := multi.Unwrap()
+		summarized := make([]error, 0, len(subs))
+		for _, sub := range subs {
+			if s := SummaryError(sub); s != nil {
+				summarized = append(summarized, s)
+			}
+		}
+		return errors.Join(summarized...)
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return SummaryError(inner)
+	}
+	return te.Err
 }
