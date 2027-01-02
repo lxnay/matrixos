@@ -933,15 +933,15 @@ func TestWipeWorkspaceCacheRespectsLock(t *testing.T) {
 	if err := os.WriteFile(ws, []byte("ws"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := acquireWorkspaceLock(cacheDir)
+	unlock, err := acquireWorkspaceLock(cacheDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := r.WipeWorkspaceCache(cacheDir); err == nil {
-		_ = lock.Close()
+		unlock()
 		t.Fatal("expected WipeWorkspaceCache to fail while workspace.lock is held")
 	}
-	_ = lock.Close()
+	unlock()
 	if err := r.WipeWorkspaceCache(cacheDir); err != nil {
 		t.Fatalf("expected WipeWorkspaceCache to succeed after lock release: %v", err)
 	}

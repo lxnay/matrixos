@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"matrixos/vector/lib/filesystems"
 )
 
 const (
@@ -173,27 +174,19 @@ func stage0RunDir(cacheDir string) (string, error) {
 	return runDir, nil
 }
 
-func acquireWorkspaceLock(cacheDir string) (*os.File, error) {
+func acquireWorkspaceLock(cacheDir string) (func(), error) {
 	runDir, err := stage0RunDir(cacheDir)
 	if err != nil {
 		return nil, err
 	}
-	lockPath := filepath.Join(runDir, "workspace.lock")
-	if info, err := os.Lstat(lockPath); err == nil && !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing non-regular lock file: %s", lockPath)
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := filesystems.TryAcquireFileLock(filepath.Join(runDir, "workspace.lock"), 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open workspace lock %s: %w", lockPath, err)
-	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		if errors.Is(err, filesystems.ErrFileLockHeld) {
 			return nil, errors.New("workspace.img is currently in use by another Stage 0 session (close any open shell or build first)")
 		}
-		return nil, fmt.Errorf("failed to lock workspace: %w", err)
+		return nil, err
 	}
-	return f, nil
+	return unlock, nil
 }
 
 func parseChrootsSentinel(line string) ([]ChrootEntry, bool) {

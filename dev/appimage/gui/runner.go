@@ -1133,11 +1133,11 @@ func wipeWorkspaceCacheFile(cacheDir string, clearCompileState bool) error {
 	if !exists {
 		return nil
 	}
-	wsLock, err := acquireWorkspaceLock(cleanDir)
+	unlockWS, err := acquireWorkspaceLock(cleanDir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = wsLock.Close() }()
+	defer unlockWS()
 	ws, _, err := statRegularWorkspace(cleanDir)
 	if err != nil {
 		if errors.Is(err, errWorkspaceNotFound) {
@@ -1173,7 +1173,7 @@ type preparedRun struct {
 	logPath      string
 	logF         *os.File
 	cfgShare     string
-	wsLock       *os.File
+	wsUnlock     func()
 	shellSock    string
 	qemuArgs     []string
 	useKVM       bool
@@ -1194,8 +1194,8 @@ func (p *preparedRun) close() {
 			_ = os.Remove(p.shellSock)
 		}
 	}
-	if p.wsLock != nil {
-		_ = p.wsLock.Close()
+	if p.wsUnlock != nil {
+		p.wsUnlock()
 	}
 }
 
@@ -1215,13 +1215,13 @@ func (r *Stage0Runner) prepareStage0Run(action string, cfg BuilderConfig, start 
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create output dir: %w", err)
 	}
-	wsLock, err := acquireWorkspaceLock(cfg.CacheDir)
+	wsUnlock, err := acquireWorkspaceLock(cfg.CacheDir)
 	if err != nil {
 		return nil, err
 	}
 	p := &preparedRun{
-		useKVM: cfg.UseKVM && pf.KVMAvailable,
-		wsLock: wsLock,
+		useKVM:   cfg.UseKVM && pf.KVMAvailable,
+		wsUnlock: wsUnlock,
 	}
 
 	wsDisk := filepath.Join(cfg.CacheDir, "workspace.img")

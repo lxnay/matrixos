@@ -1,6 +1,7 @@
 package filesystems
 
 import (
+	"errors"
 	"fmt"
 	"matrixos/vector/lib/runner"
 	"os"
@@ -1337,5 +1338,58 @@ func TestAcquireFileLock_NoOverlap(t *testing.T) {
 
 	if maxActive > 1 {
 		t.Fatalf("lock did not provide mutual exclusion: maxActive=%d", maxActive)
+	}
+}
+
+func TestTryAcquireFileLock(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "nonblock.lock")
+
+	unlock1, err := TryAcquireFileLock(lockPath, 0o600)
+	if err != nil {
+		t.Fatalf("first TryAcquireFileLock failed: %v", err)
+	}
+	defer unlock1()
+
+	info, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", lockPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("lock mode = %o, want 0600", info.Mode().Perm())
+	}
+
+	if unlock2, err := TryAcquireFileLock(lockPath, 0o600); !errors.Is(err, ErrFileLockHeld) {
+		if unlock2 != nil {
+			unlock2()
+		}
+		t.Fatalf("contended TryAcquireFileLock err = %v, want ErrFileLockHeld", err)
+	}
+
+	unlock1()
+	unlock1() // double unlock must be safe
+
+	unlock3, err := TryAcquireFileLock(lockPath, 0o600)
+	if err != nil {
+		t.Fatalf("TryAcquireFileLock after unlock failed: %v", err)
+	}
+	unlock3()
+
+	// Symlink and directory paths must be rejected.
+	symPath := filepath.Join(dir, "sym.lock")
+	if err := os.Symlink(lockPath, symPath); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	if unlock, err := TryAcquireFileLock(symPath, 0o600); err == nil {
+		unlock()
+		t.Fatal("expected symlink lock path to be rejected")
+	}
+	subDir := filepath.Join(dir, "dir.lock")
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	if unlock, err := TryAcquireFileLock(subDir, 0o600); err == nil {
+		unlock()
+		t.Fatal("expected directory lock path to be rejected")
 	}
 }

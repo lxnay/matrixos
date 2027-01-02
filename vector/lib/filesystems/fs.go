@@ -723,6 +723,68 @@ func PrintBlockDeviceInfo(w io.Writer, blockDevice string) error {
 	return nil
 }
 
+// ErrFileLockHeld is returned by TryAcquireFileLock when another holder
+// currently owns the exclusive flock on the target file.
+var ErrFileLockHeld = errors.New("file lock is held")
+
+func tryFlockExclusive(f *os.File) error {
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return ErrFileLockHeld
+		}
+		return err
+	}
+}
+
+func unlockFile(f *os.File) func() {
+	// Explicitly LOCK_UN before closing: flock(2) is tied to the open file
+	// description, so a concurrently forked child that has not yet called
+	// execve (closing O_CLOEXEC fds) would otherwise keep the lock held after
+	// f.Close() in the parent.
+	return sync.OnceFunc(func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	})
+}
+
+// TryAcquireFileLock acquires a non-blocking exclusive flock on the regular
+// file at path (creating it with perm if absent, refusing symlinks and
+// non-regular files) and returns an idempotent unlock function. If another
+// holder already owns the lock, it returns ErrFileLockHeld immediately.
+func TryAcquireFileLock(path string, perm os.FileMode) (func(), error) {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing non-regular lock file: %s", path)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, perm)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open lock file %s: %w", path, err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("failed to stat lock file %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("refusing non-regular lock file: %s", path)
+	}
+	if err := tryFlockExclusive(f); err != nil {
+		_ = f.Close()
+		if errors.Is(err, ErrFileLockHeld) {
+			return nil, fmt.Errorf("%s: %w", path, ErrFileLockHeld)
+		}
+		return nil, fmt.Errorf("failed to acquire lock on %s: %w", path, err)
+	}
+	return unlockFile(f), nil
+}
+
 // AcquireFileLock acquires an exclusive flock on the file at path,
 // creating it if necessary, and returns an unlock function that
 // releases the lock and closes the file.
@@ -738,28 +800,22 @@ func AcquireFileLock(path string, timeout time.Duration) (func(), error) {
 
 	deadline := time.Now().Add(timeout)
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := tryFlockExclusive(f)
 		if err == nil {
 			break
 		}
-		if errors.Is(err, syscall.EINTR) {
-			continue
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
-			f.Close()
+		if !errors.Is(err, ErrFileLockHeld) {
+			_ = f.Close()
 			return nil, fmt.Errorf("failed to acquire lock on %s: %w", path, err)
 		}
 		if time.Now().After(deadline) {
-			f.Close()
+			_ = f.Close()
 			return nil, fmt.Errorf("timed out waiting for lock on %s", path)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	return sync.OnceFunc(func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}), nil
+	return unlockFile(f), nil
 }
 
 // EnsureLockDir ensures the lock directory exists.

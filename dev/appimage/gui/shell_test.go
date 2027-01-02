@@ -7,9 +7,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -136,11 +138,11 @@ func TestBuildTerminalCommand(t *testing.T) {
 
 func TestAcquireWorkspaceLockAndRunDirPerms(t *testing.T) {
 	cacheDir := t.TempDir()
-	lock1, err := acquireWorkspaceLock(cacheDir)
+	unlock1, err := acquireWorkspaceLock(cacheDir)
 	if err != nil {
 		t.Fatalf("first acquireWorkspaceLock failed: %v", err)
 	}
-	defer lock1.Close()
+	defer unlock1()
 
 	runInfo, err := os.Stat(filepath.Join(cacheDir, "run"))
 	if err != nil {
@@ -150,17 +152,48 @@ func TestAcquireWorkspaceLockAndRunDirPerms(t *testing.T) {
 		t.Fatalf("run dir mode = %o, want 0700", runInfo.Mode().Perm())
 	}
 
-	if lock2, err := acquireWorkspaceLock(cacheDir); err == nil {
-		_ = lock2.Close()
+	if unlock2, err := acquireWorkspaceLock(cacheDir); err == nil {
+		unlock2()
 		t.Fatal("expected second acquireWorkspaceLock to fail while held")
 	}
-	_ = lock1.Close()
+	unlock1()
+	// Idempotent double unlock must be safe.
+	unlock1()
 
-	lock3, err := acquireWorkspaceLock(cacheDir)
+	unlock3, err := acquireWorkspaceLock(cacheDir)
 	if err != nil {
-		t.Fatalf("expected acquireWorkspaceLock after close to succeed: %v", err)
+		t.Fatalf("expected acquireWorkspaceLock after unlock to succeed: %v", err)
 	}
-	_ = lock3.Close()
+	unlock3()
+}
+
+func TestAcquireWorkspaceLockConcurrentForkExec(t *testing.T) {
+	cacheDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	const workers = 4
+	var ready, wg sync.WaitGroup
+	ready.Add(workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ready.Done()
+			for ctx.Err() == nil {
+				_ = exec.CommandContext(ctx, "/bin/sh", "-c", "true").Run()
+			}
+		}()
+	}
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	ready.Wait()
+
+	for i := range 500 {
+		if err := wipeWorkspaceCacheFile(cacheDir, false); err != nil {
+			t.Fatalf("iteration %d: wipeWorkspaceCacheFile failed during concurrent fork/exec: %v", i, err)
+		}
+	}
 }
 
 func TestStreamAttachOutputStripsSplitSentinel(t *testing.T) {

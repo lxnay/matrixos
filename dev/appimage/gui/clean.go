@@ -918,10 +918,7 @@ func cleanHostTargetsWithCtx(ctx context.Context, cacheDir, outputDir, localRepo
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var (
-		layout seederCacheLayout
-		wsLock *os.File
-	)
+	var layout seederCacheLayout
 	needSeederCaches := slices.Contains(ordered, "host-binpkgs") ||
 		slices.Contains(ordered, "host-distfiles") ||
 		slices.Contains(ordered, "host-downloads")
@@ -935,11 +932,11 @@ func cleanHostTargetsWithCtx(ctx context.Context, cacheDir, outputDir, localRepo
 			return 0, 0, err
 		}
 		if cacheExists {
-			wsLock, err = acquireWorkspaceLock(cleanCache)
-			if err != nil {
-				return 0, 0, err
+			unlockWS, lockErr := acquireWorkspaceLock(cleanCache)
+			if lockErr != nil {
+				return 0, 0, lockErr
 			}
-			defer func() { _ = wsLock.Close() }()
+			defer unlockWS()
 		}
 	}
 	wsExclude := workspaceExcludePath(cacheDir)
