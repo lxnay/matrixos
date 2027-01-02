@@ -102,23 +102,35 @@ h2 { margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase; letter-spac
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 400px 1fr;
+  grid-template-columns: 420px 1fr;
   gap: 12px;
   padding: 8px 12px;
 }
 
 .panel { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
-.config-panel { overflow-y: auto; padding-right: 4px; gap: 6px; }
-.config-panel .card { padding: 7px 10px; }
-.config-panel h2 { margin-bottom: 4px; }
-.config-panel .field { gap: 2px; margin-bottom: 4px; }
+.config-panel { overflow-y: auto; padding-right: 4px; gap: 5px; }
+.config-panel .card { padding: 6px 9px; }
+.config-panel h2 { margin-bottom: 3px; }
+.config-panel .field { gap: 2px; margin-bottom: 3px; }
 .config-panel input[type="text"],
 .config-panel input[type="password"],
 .config-panel input[type="number"] { padding: 3px 7px; }
 .config-panel select { padding-top: 3px; padding-bottom: 3px; }
-.config-panel .inline-check { margin-top: 3px; }
-.config-panel .inline-check + .field { margin-top: 3px; }
-.config-panel .checks-grid { gap: 3px; margin-top: 3px; }
+.config-panel .btn-small { padding: 3px 8px; }
+.config-panel .chips { gap: 4px; }
+.config-panel .chip { padding: 2px 6px; font-size: 11px; }
+.config-panel .inline-check { margin-top: 2px; font-size: 12px; }
+.config-panel .inline-check + .field { margin-top: 2px; }
+.config-panel .checks-grid { gap: 2px 4px; margin-top: 2px; font-size: 12px; }
+.config-panel .checks-stack { gap: 3px; font-size: 12px; }
+.config-panel .knob-row { margin-bottom: 3px; }
+.config-panel .disk-kvm-row { margin-bottom: 3px; }
+.config-panel .workspace-space-row { margin-top: 2px; }
+.config-panel .action-row { margin-top: 4px; gap: 5px; }
+.config-panel .keys-action-row { align-items: center; }
+.config-panel .keys-action-row .inline-check { margin-top: 0; margin-right: auto; gap: 4px; white-space: nowrap; }
+.config-panel .keys-action-row .btn-small { padding: 3px 6px; }
+.config-panel details.vm-extra-details { margin-top: 5px; padding-top: 4px; }
 
 .tabs {
   display: flex;
