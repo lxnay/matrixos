@@ -9,6 +9,8 @@ logs/
 conf/*.conf.d/
 dev/docker/.env
 vector/bin/
+dev/skill-eval/skill-eval
+dev/skill-eval/out/
 build/seeders/*/portage/savedconfig/
 screenshots/
 dev/appimage/screenshots/

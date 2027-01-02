@@ -50,6 +50,6 @@ go test -race ./vector/...
 ./dev/test.sh
 ```
 
-- `./dev/test.sh` runs Go tests for `vector/`, `dev/docker/`, `dev/appimage/stage0/`, and the standalone `dev/appimage/gui/` Go module, BATS shell tests, and AppImage live tests automatically when `out/appimage/matrixOS-Builder-x86_64.AppImage` exists (pass `--no-live` to skip or `--live` to require them).
+- `./dev/test.sh` runs Go tests for `vector/`, `dev/docker/`, `dev/appimage/stage0/`, `dev/appimage/gui/`, and standalone `dev/skill-eval/`, BATS shell tests, and AppImage live tests automatically when `out/appimage/matrixOS-Builder-x86_64.AppImage` exists (pass `--no-live` to skip or `--live` to require them).
 - When `dev/appimage/gui/` or `dev/appimage/packaging/` changes: also run `go -C dev/appimage/gui vet -tags "desktop,production,webkit2_41" ./...` and `go -C dev/appimage/gui test -race ./...`, rebuild (`./dev/appimage/build.sh`), and run `./dev/appimage/test.sh --ui` (or `./dev/test.sh`) — zero GTK markup/critical warnings and zero JSC signal-override warnings.
 - When `dev/appimage/stage0/` or Stage 0 integration changes: rebuild (`./dev/appimage/build.sh`) and run `./dev/appimage/test.sh --live` (or `./dev/test.sh --live`).

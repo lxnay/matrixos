@@ -20,10 +20,7 @@ Tickable checklist of GUI pipeline gaps and planned improvements.
 - [x] **#14 — Post-build desktop notifications** (`c505383`): Best-effort `notify-send` alert on Build, Flash, and Convert completion when the window is unfocused.
 - [x] **#15 — Reproducible config sharing**: **Share Config** button in the topbar copies a sanitized INI profile via `RenderSanitizedConfig` (sharing `renderPortableConfig` with `SaveConfig`/`SaveSessionConfig`), redacting `EncryptionKey`, URL credentials, host-specific paths, and sensitive `ExtraSections` keys.
 - [x] **Agent Skill static lint & AGENTS.md sync rule** (`3aad3ca`): `dev/skills_test.bats` (run by `./dev/test.sh`), Hard Rule 9 in `AGENTS.md`, and on-demand agent-as-judge procedure in `.agents/references/review-and-verification.md`.
-
-## Deferred
-
-- [ ] **Automated Agent Skill Judge Harness (microVM, standalone)**: Self-contained, forkable directory (extractable to its own repo for reuse across projects) that runs performer + judge skill evaluations inside a clean, ephemeral microVM with only the agent CLIs wired, repo checked out, and API keys or a host-to-microVM TCP pipe — eliminating host side effects. *(Static lint `dev/skills_test.bats`, `AGENTS.md` Rule 9, and the on-demand rubric in `.agents/references/review-and-verification.md` remain in place.)*
+- [x] **Automated Agent Skill Judge Harness (microVM, standalone)**: Implemented in self-contained, zero-dependency `dev/skill-eval/` (forkable Go 1.27.0 module + ephemeral QEMU/KVM microVM builder under `dev/skill-eval/vm/`, read-only 9p tracked-file `git archive HEAD` snapshot, loopback allowlist HTTP/CONNECT proxy with `-netdev user,restrict=on`, `0600` ephemeral secret share, isolated host judge CLI, and starter matrixOS cases in `dev/skill-eval/examples/matrixos-skills.json`).
 
 ## Dropped
 

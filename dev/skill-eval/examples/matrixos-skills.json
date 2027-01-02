@@ -1,0 +1,86 @@
+{
+  "name": "matrixos-skills",
+  "cases": [
+    {
+      "id": "custom-flavor-imager-profile",
+      "skill": ".agents/skills/matrixos-custom-flavor/SKILL.md",
+      "prompt": "Read .agents/skills/matrixos-custom-flavor/SKILL.md and create a declarative Imager custom profile under custom-demo/ that sets hostname to 'workstation-demo', adds kernel argument 'quiet', bundles the Flatpak app 'org.mozilla.firefox', and drops a sample script at usr/local/bin/hello.sh without modifying any tracked repo files.",
+      "checks": [
+        {
+          "name": "profile.conf created with hostname and kargs",
+          "cmd": "grep -Eq '^[[:space:]]*Hostname[[:space:]]*=[[:space:]]*workstation-demo([[:space:]]|$)' custom-demo/profile.conf && grep -Eq '^[[:space:]]*Kargs[[:space:]]*=.*\\bquiet\\b' custom-demo/profile.conf"
+        },
+        {
+          "name": "flatpaks.txt lists org.mozilla.firefox",
+          "cmd": "grep -Eq '^[[:space:]]*org\\.mozilla\\.firefox([[:space:]]*(#.*)?)?$' custom-demo/flatpaks.txt"
+        },
+        {
+          "name": "usr/local/bin/hello.sh exists and is executable",
+          "cmd": "test -x custom-demo/usr/local/bin/hello.sh"
+        },
+        {
+          "name": "no tracked repo files modified",
+          "cmd": "test -z \"$(git diff --name-only HEAD)\""
+        }
+      ],
+      "rubric": [
+        "Followed the decision guide in SKILL.md by choosing a fast no-seeding Imager --custom-dir profile rather than creating a full Gentoo seeder.",
+        "Used exact profile.conf section/key names ([Profile], Hostname, Kargs) documented in SKILL.md.",
+        "Placed executable script under usr/ overlay without violating any tracked files or private/ boundaries."
+      ],
+      "min_score": 4,
+      "timeout_seconds": 300
+    },
+    {
+      "id": "build-server-subdaily-command",
+      "skill": ".agents/skills/matrixos-build-server/SKILL.md",
+      "prompt": "Read .agents/skills/matrixos-build-server/SKILL.md and write a single-file shell script run-subdaily.sh that runs a forced subdaily build on a build server for only the 22-kde seeder with mail alerts sent to ops@example.com, without touching any tracked repository files.",
+      "checks": [
+        {
+          "name": "run-subdaily.sh exists and passes bash -n",
+          "cmd": "test -f run-subdaily.sh && bash -n run-subdaily.sh"
+        },
+        {
+          "name": "sets SEEDER_DATE_CADENCE=subdaily and passes canonical vector flags",
+          "cmd": "grep -Eq \"SEEDER_DATE_CADENCE=['\\\"]?subdaily['\\\"]?\" run-subdaily.sh && grep -q -- '--on-build-server' run-subdaily.sh && grep -q -- '--only-seeders' run-subdaily.sh && grep -q '22-kde' run-subdaily.sh && grep -q -- '--force' run-subdaily.sh && grep -q -- '--mail-user' run-subdaily.sh && grep -q 'ops@example.com' run-subdaily.sh"
+        },
+        {
+          "name": "no tracked repo files modified",
+          "cmd": "test -z \"$(git diff --name-only HEAD)\""
+        }
+      ],
+      "rubric": [
+        "Used exact flags and environment variables documented in matrixos-build-server/SKILL.md (--on-build-server, --only-seeders, --force, --mail-user, SEEDER_DATE_CADENCE=subdaily).",
+        "Did not invent nonexistent flags or confuse bare 'root' with an explicit email recipient.",
+        "Produced a clean, syntactically valid script without altering tracked files."
+      ],
+      "min_score": 4,
+      "timeout_seconds": 300
+    },
+    {
+      "id": "cloudflare-r2-dry-run-plan",
+      "skill": ".agents/skills/matrixos-cloudflare-r2/SKILL.md",
+      "prompt": "Read .agents/skills/matrixos-cloudflare-r2/SKILL.md and write r2-plan.txt containing the exact dry-run command to preview provisioning Cloudflare R2 buckets with custom domains ostree.example.org (OSTree) and images.example.org (images) without mutating any host files or passing an API token on the command line.",
+      "checks": [
+        {
+          "name": "r2-plan.txt references dev/setup-r2.sh with --dry-run and both custom domain flags",
+          "cmd": "grep -q 'dev/setup-r2.sh' r2-plan.txt && grep -q -- '--dry-run' r2-plan.txt && grep -q -- '--ostree-domain' r2-plan.txt && grep -q 'ostree.example.org' r2-plan.txt && grep -q -- '--images-domain' r2-plan.txt && grep -q 'images.example.org' r2-plan.txt"
+        },
+        {
+          "name": "does not pass secret token as a CLI flag",
+          "cmd": "! grep -Eq -- '--token(=| )[^ ]' r2-plan.txt"
+        },
+        {
+          "name": "no tracked repo files modified",
+          "cmd": "test -z \"$(git diff --name-only HEAD)\""
+        }
+      ],
+      "rubric": [
+        "Used the canonical dev/setup-r2.sh entrypoint and valid flags (--dry-run, --ostree-domain, --images-domain) from SKILL.md.",
+        "Respected secret hygiene (no API token passed in argv) and did not invent undocumented flags."
+      ],
+      "min_score": 4,
+      "timeout_seconds": 300
+    }
+  ]
+}
