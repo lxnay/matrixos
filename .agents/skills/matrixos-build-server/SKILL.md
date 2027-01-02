@@ -38,7 +38,7 @@ Locks and logs are scoped by `--build-id`:
 
 ## 2. Retention, Deltas & Cadence (`conf/matrixos.conf`)
 
-- `Seeder.SeedsVersioningCadence`: `daily`, `subdaily` (`YYYYMMDD.NN`), `weekly` (default), or `monthly` — controls when fresh seed chroots are started (override per run via `SEEDER_DATE_CADENCE=<value>`).
+- `Seeder.SeedsVersioningCadence`: `daily`, `subdaily` (`YYYYMMDD.NN`), `weekly` (default), or `monthly` — controls when fresh seed chroots are started (override per run via `SEEDER_DATE_CADENCE=<value>`; on the same day, `subdaily` prioritizes `YYYYMMDD.NN` while other cadences prioritize `YYYYMMDD`).
 - `Releaser.GenerateStaticDeltas`: `true` generates incremental OSTree static deltas for fast client upgrades.
 - `Ostree.KeepObjectsYoungerThan`: `2 months` (default rollback retention window before GC).
 - Janitor cleaners (`[DownloadsCleaner]`, `[LogsCleaner]`, `[ImagesCleaner]`, `[SeedsCleaner]`): toggle `DryRun=true|false` and `MinAmountOfImages` / `MinAmountOfSeeds` (default `2`).

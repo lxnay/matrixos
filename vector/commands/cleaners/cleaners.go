@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"matrixos/vector/lib/config"
+	"matrixos/vector/lib/seeder"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,14 +15,28 @@ import (
 )
 
 // compareDateVersion compares date version strings in YYYYMMDD or YYYYMMDD.NN
-// format (absent suffix sorts before .01 .. .99).
-func compareDateVersion(a, b string) int {
-	baseA, sufA, _ := strings.Cut(a, ".")
-	baseB, sufB, _ := strings.Cut(b, ".")
+// format. Newer 8-digit base dates always sort higher; on the same base date,
+// preferSubdaily puts .NN after un-suffixed (subdaily priority), while false
+// puts un-suffixed after .NN (daily/weekly/monthly priority).
+func compareDateVersion(a, b string, preferSubdaily bool) int {
+	baseA, sufA, hasSubA := strings.Cut(a, ".")
+	baseB, sufB, hasSubB := strings.Cut(b, ".")
 	numA, _ := strconv.Atoi(baseA)
 	numB, _ := strconv.Atoi(baseB)
 	if c := cmp.Compare(numA, numB); c != 0 {
 		return c
+	}
+	if hasSubA != hasSubB {
+		if preferSubdaily {
+			if hasSubA {
+				return 1
+			}
+			return -1
+		}
+		if !hasSubA {
+			return 1
+		}
+		return -1
 	}
 	subA, _ := strconv.Atoi(sufA)
 	subB, _ := strconv.Atoi(sufB)
@@ -58,6 +73,14 @@ func (c *baseCleaner) isDryRunKey(key string) (bool, error) {
 		return false, err
 	}
 	return val == "true", nil
+}
+
+func (c *baseCleaner) preferSubdaily() bool {
+	if c.cfg == nil {
+		return false
+	}
+	cadence, err := seeder.NewSeederConfig(c.cfg).SeedsVersioningCadence()
+	return err == nil && cadence == "subdaily"
 }
 
 func deletePaths(paths []string, stdout, stderr io.Writer) error {

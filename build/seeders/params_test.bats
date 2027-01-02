@@ -422,6 +422,16 @@ teardown() {
         touch "${SEEDER_CHROOTS_DIR}/${name}/phases/done-prefix_myseeder"
     done
     local latest
+    SEEDER_DATE_CADENCE="subdaily"
+    latest=$(bedrock_params.find_latest_chroot_dir "myseeder" 2>/dev/null)
+    [ "${latest}" = "${SEEDER_CHROOTS_DIR}/bedrock-20250611.02" ]
+
+    SEEDER_DATE_CADENCE="daily"
+    latest=$(bedrock_params.find_latest_chroot_dir "myseeder" 2>/dev/null)
+    [ "${latest}" = "${SEEDER_CHROOTS_DIR}/bedrock-20250611" ]
+
+    # Newer base date still beats an older day even if only subdaily exists for it.
+    rm -rf "${SEEDER_CHROOTS_DIR}/bedrock-20250611"
     latest=$(bedrock_params.find_latest_chroot_dir "myseeder" 2>/dev/null)
     [ "${latest}" = "${SEEDER_CHROOTS_DIR}/bedrock-20250611.02" ]
 }

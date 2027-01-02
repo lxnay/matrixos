@@ -168,7 +168,7 @@ func TestSortChrootDirs_StrictWeakOrderAndBasenameMatching(t *testing.T) {
 			"/chroots/invalid",
 			"/chroots/bedrock-20260101",
 		}
-		got := sortChrootDirs(dirs)
+		got := sortChrootDirs(dirs, false)
 		if got[len(got)-1] != "/chroots/bedrock-20260103" {
 			t.Fatalf("newest chroot was not sorted last (would be marked for deletion): got %v", got)
 		}
@@ -182,7 +182,7 @@ func TestSortChrootDirs_StrictWeakOrderAndBasenameMatching(t *testing.T) {
 			"/build/run-20260101/chroots/bedrock-20260105",
 			"/build/run-20260101/chroots/bedrock-20260102",
 		}
-		got := sortChrootDirs(dirs)
+		got := sortChrootDirs(dirs, false)
 		if got[0] != "/build/run-20260101/chroots/bedrock-20260102" ||
 			got[1] != "/build/run-20260101/chroots/bedrock-20260105" {
 			t.Fatalf("sortChrootDirs matched ancestor date instead of basename: got %v", got)

@@ -15,7 +15,7 @@ var (
 	ChrootDirNamePattern = regexp.MustCompile(`([a-zA-Z0-9_]+)-([0-9]{8}(?:\.[0-9]{2})?)$`)
 )
 
-func sortChrootDirs(dirs []string) []string {
+func sortChrootDirs(dirs []string, preferSubdaily bool) []string {
 	slices.SortStableFunc(dirs, func(a, b string) int {
 		matchesA := ChrootDirNamePattern.FindStringSubmatch(filepath.Base(a))
 		matchesB := ChrootDirNamePattern.FindStringSubmatch(filepath.Base(b))
@@ -30,7 +30,7 @@ func sortChrootDirs(dirs []string) []string {
 		if !hasB {
 			return 1
 		}
-		return compareDateVersion(matchesA[2], matchesB[2])
+		return compareDateVersion(matchesA[2], matchesB[2], preferSubdaily)
 	})
 	return dirs
 }
@@ -158,7 +158,7 @@ func (c *SeedsCleaner) Run() error {
 			continue
 		}
 
-		sortedChrootDirs := sortChrootDirs(consideredDirs)
+		sortedChrootDirs := sortChrootDirs(consideredDirs, c.preferSubdaily())
 		for _, chrootDir := range sortedChrootDirs {
 			fmt.Fprintf(c.stdout, "[%s|sorted] Dir: %s\n", info.Name, chrootDir)
 		}

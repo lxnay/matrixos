@@ -246,7 +246,7 @@ func TestSortChrootDirs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sortChrootDirs(tt.input)
+			got := sortChrootDirs(tt.input, false)
 			if len(got) != len(tt.expected) {
 				t.Fatalf("Length mismatch: got %d, want %d", len(got), len(tt.expected))
 			}
@@ -660,15 +660,27 @@ func TestSortChrootDirs_Subdaily(t *testing.T) {
 		"/chroots/bedrock-20270101",
 		"/chroots/bedrock-20270101.01",
 	}
-	want := []string{
+	wantSubdaily := []string{
 		"/chroots/bedrock-20270101",
 		"/chroots/bedrock-20270101.01",
 		"/chroots/bedrock-20270101.02",
 		"/chroots/bedrock-20270101.10",
 		"/chroots/bedrock-20270102",
 	}
-	got := sortChrootDirs(in)
-	if !slices.Equal(got, want) {
-		t.Fatalf("sortChrootDirs() = %v, want %v", got, want)
+	gotSubdaily := sortChrootDirs(slices.Clone(in), true)
+	if !slices.Equal(gotSubdaily, wantSubdaily) {
+		t.Fatalf("sortChrootDirs(preferSubdaily=true) = %v, want %v", gotSubdaily, wantSubdaily)
+	}
+
+	wantDaily := []string{
+		"/chroots/bedrock-20270101.01",
+		"/chroots/bedrock-20270101.02",
+		"/chroots/bedrock-20270101.10",
+		"/chroots/bedrock-20270101",
+		"/chroots/bedrock-20270102",
+	}
+	gotDaily := sortChrootDirs(slices.Clone(in), false)
+	if !slices.Equal(gotDaily, wantDaily) {
+		t.Fatalf("sortChrootDirs(preferSubdaily=false) = %v, want %v", gotDaily, wantDaily)
 	}
 }

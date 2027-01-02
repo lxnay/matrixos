@@ -121,7 +121,29 @@ bedrock_params._find_select_chroot_dirs_for_derived_seeder() {
         if [ -n "${want_all_chroots}" ]; then
             echo "${valid_dirs[@]}"  # does not handle spaces. but come on!
         else
-            local latest_dir="${valid_dirs[-1]}"
+            local cadence="${SEEDER_DATE_CADENCE:-weekly}"
+            local latest_dir="" best_key="" ver="" key=""
+            for d in "${valid_dirs[@]}"; do
+                name="$(basename "${d}")"
+                ver="${name#"${chroot_name_prefix}-"}"
+                if [ "${cadence}" = "subdaily" ]; then
+                    if [[ "${ver}" == *.* ]]; then
+                        key="${ver%.*}.1.${ver##*.}"
+                    else
+                        key="${ver}.0.00"
+                    fi
+                else
+                    if [[ "${ver}" == *.* ]]; then
+                        key="${ver%.*}.0.${ver##*.}"
+                    else
+                        key="${ver}.1.00"
+                    fi
+                fi
+                if [ -z "${best_key}" ] || [[ "${key}" > "${best_key}" ]]; then
+                    best_key="${key}"
+                    latest_dir="${d}"
+                fi
+            done
             echo "${latest_dir}"
         fi
     )

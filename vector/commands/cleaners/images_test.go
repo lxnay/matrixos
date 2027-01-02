@@ -266,37 +266,74 @@ func TestImageFileNamePattern(t *testing.T) {
 }
 
 func TestImagesCleaner_SubdailyRetention(t *testing.T) {
-	imgDir := t.TempDir()
-	for _, name := range []string{
-		"matrixos_test-20270101.img.zst",
-		"matrixos_test-20270101.01.img.zst",
-		"matrixos_test-20270101.02.img.zst",
-		"matrixos_test-20270101.10.img.zst",
-	} {
-		if err := os.WriteFile(filepath.Join(imgDir, name), nil, 0o644); err != nil {
+	t.Run("SubdailyCadencePrefersSubdaily", func(t *testing.T) {
+		imgDir := t.TempDir()
+		for _, name := range []string{
+			"matrixos_test-20270101.img.zst",
+			"matrixos_test-20270101.01.img.zst",
+			"matrixos_test-20270101.02.img.zst",
+			"matrixos_test-20270101.10.img.zst",
+		} {
+			if err := os.WriteFile(filepath.Join(imgDir, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := &config.MockConfig{Items: map[string][]string{
+			"Imager.ImagesDir":                {imgDir},
+			"ImagesCleaner.MinAmountOfImages": {"2"},
+			"ImagesCleaner.DryRun":            {"false"},
+			"Seeder.SeedsVersioningCadence":   {"subdaily"},
+		}}
+		cleaner := &ImagesCleaner{}
+		if err := cleaner.Init(cfg, os.Stdout, os.Stderr); err != nil {
 			t.Fatal(err)
 		}
-	}
-	cfg := &config.MockConfig{Items: map[string][]string{
-		"Imager.ImagesDir":                {imgDir},
-		"ImagesCleaner.MinAmountOfImages": {"2"},
-		"ImagesCleaner.DryRun":            {"false"},
-	}}
-	cleaner := &ImagesCleaner{}
-	if err := cleaner.Init(cfg, os.Stdout, os.Stderr); err != nil {
-		t.Fatal(err)
-	}
-	if err := cleaner.Run(); err != nil {
-		t.Fatal(err)
-	}
-	for _, keep := range []string{"matrixos_test-20270101.02.img.zst", "matrixos_test-20270101.10.img.zst"} {
-		if _, err := os.Stat(filepath.Join(imgDir, keep)); err != nil {
-			t.Errorf("expected newest subdaily image %s to be kept: %v", keep, err)
+		if err := cleaner.Run(); err != nil {
+			t.Fatal(err)
 		}
-	}
-	for _, drop := range []string{"matrixos_test-20270101.img.zst", "matrixos_test-20270101.01.img.zst"} {
-		if _, err := os.Stat(filepath.Join(imgDir, drop)); !os.IsNotExist(err) {
-			t.Errorf("expected older image %s to be removed (err=%v)", drop, err)
+		for _, keep := range []string{"matrixos_test-20270101.02.img.zst", "matrixos_test-20270101.10.img.zst"} {
+			if _, err := os.Stat(filepath.Join(imgDir, keep)); err != nil {
+				t.Errorf("expected newest subdaily image %s to be kept: %v", keep, err)
+			}
 		}
-	}
+		for _, drop := range []string{"matrixos_test-20270101.img.zst", "matrixos_test-20270101.01.img.zst"} {
+			if _, err := os.Stat(filepath.Join(imgDir, drop)); !os.IsNotExist(err) {
+				t.Errorf("expected older image %s to be removed (err=%v)", drop, err)
+			}
+		}
+	})
+
+	t.Run("DailyCadencePrefersDailyOverSameDaySubdaily", func(t *testing.T) {
+		imgDir := t.TempDir()
+		for _, name := range []string{
+			"matrixos_test-20270101.img.zst",
+			"matrixos_test-20270101.01.img.zst",
+			"matrixos_test-20270101.02.img.zst",
+		} {
+			if err := os.WriteFile(filepath.Join(imgDir, name), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := &config.MockConfig{Items: map[string][]string{
+			"Imager.ImagesDir":                {imgDir},
+			"ImagesCleaner.MinAmountOfImages": {"1"},
+			"ImagesCleaner.DryRun":            {"false"},
+			"Seeder.SeedsVersioningCadence":   {"daily"},
+		}}
+		cleaner := &ImagesCleaner{}
+		if err := cleaner.Init(cfg, os.Stdout, os.Stderr); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleaner.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(imgDir, "matrixos_test-20270101.img.zst")); err != nil {
+			t.Errorf("expected daily image to be kept under daily cadence: %v", err)
+		}
+		for _, drop := range []string{"matrixos_test-20270101.01.img.zst", "matrixos_test-20270101.02.img.zst"} {
+			if _, err := os.Stat(filepath.Join(imgDir, drop)); !os.IsNotExist(err) {
+				t.Errorf("expected same-day subdaily image %s to be removed under daily cadence (err=%v)", drop, err)
+			}
+		}
+	})
 }

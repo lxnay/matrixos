@@ -171,8 +171,9 @@ func (c *ImagesCleaner) Run() error {
 		}
 
 		// Sort dates by newest to oldest!
+		preferSubdaily := c.preferSubdaily()
 		slices.SortFunc(dates, func(a, b string) int {
-			return compareDateVersion(b, a)
+			return compareDateVersion(b, a, preferSubdaily)
 		})
 		dates = dates[minAmountOfImages:]
 
